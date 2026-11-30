@@ -13,7 +13,7 @@ enum NativePDFOutline {
     enum Entry {case free,direct(Int,Int),compressed(Int,Int)}
     struct Object {let value:Data;let stream:Data?}
     typealias Scanner=PDFInformationRevision.Scanner
-    static func failure(_ detail:String)->ReaderFailure {ReaderFailure("PDF目录保存失败："+detail+"。未替换原文件。")}
+    static func failure(_ detail:String)->ReaderFailure {ReaderFailure("PDF保存失败："+detail+"。未替换原文件。")}
     static func integer(_ data:Data?)->Int? {data.flatMap {Int(String(decoding:$0,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines))}}
     static func ref(_ data:Data?)throws->Ref {
         guard let data else {throw failure("缺少对象引用")};var s=Scanner(data:data,at:0)
@@ -249,6 +249,100 @@ enum NativePDFOutline {
         return items
     }
 
+    private struct Revision {
+        let pdf: Source
+        var revision = Data("\n".utf8)
+        var locations: [(Int, Int, Int)] = []
+
+        mutating func append(_ number: Int, _ generation: Int, _ value: Data) throws {
+            let offset = pdf.data.count + revision.count
+            guard offset < 10_000_000_000 else { throw failure("文件过大") }
+            locations.append((number, generation, offset))
+            revision.append(Data("\(number) \(generation) obj\n".utf8))
+            revision.append(value)
+            revision.append(Data("\nendobj\n".utf8))
+        }
+
+        mutating func write(root: Ref, info: Int, newSize: Int, to target: URL) throws {
+            let xref=pdf.data.count+revision.count
+            if pdf.usesXrefStreams {
+                // Consolidate the resolved cross-reference entries in this revision.
+                // Quartz does not reliably follow chains mixing tables and streams.
+                let xrefObject=newSize
+                var resolved:[Int:(Int,Int,Int)]=[:]
+                for (number,entry) in pdf.entries {
+                    switch entry {
+                    case .free:resolved[number]=(0,0,65535)
+                    case .direct(let offset,let generation):resolved[number]=(1,offset,generation)
+                    case .compressed(let stream,let index):resolved[number]=(2,stream,index)
+                    }
+                }
+                for (number,generation,offset) in locations+[(xrefObject,0,xref)] {resolved[number]=(1,offset,generation)}
+                resolved[0]=(0,0,65535)
+                let records=resolved.map {($0.key,$0.value.0,$0.value.1,$0.value.2)}.sorted {$0.0<$1.0}
+                var bytes=Data(),index:[Int]=[],i=0
+                while i<records.count {
+                    var j=i+1;while j<records.count && records[j].0==records[j-1].0+1 {j += 1}
+                    index += [records[i].0,j-i]
+                    for entry in records[i..<j] {
+                        bytes.append(UInt8(entry.1));let offset=UInt64(entry.2)
+                        for shift in Swift.stride(from:56,through:0,by:-8) {bytes.append(UInt8(truncatingIfNeeded:offset>>shift))}
+                        for shift in Swift.stride(from:24,through:0,by:-8) {bytes.append(UInt8(truncatingIfNeeded:entry.3>>shift))}
+                    };i=j
+                }
+                var header=Data("<< /Type /XRef /Size \(xrefObject+1) /Root \(root.text) /Info \(info) 0 R /W [1 8 4] /Index [".utf8)
+                header.append(Data(index.map(String.init).joined(separator:" ").utf8));header.append(Data("]".utf8))
+                if let id=pdf.trailer["ID"] {header.append(Data(" /ID ".utf8));header.append(id)}
+                header.append(Data(" /Length \(bytes.count) >>\nstream\n".utf8));header.append(bytes);header.append(Data("\nendstream".utf8))
+                try append(xrefObject,0,header)
+                revision.append(Data("startxref\n\(xref)\n%%EOF\n".utf8))
+            } else {
+                revision.append(Data("xref\n".utf8));let sorted=locations.sorted {$0.0<$1.0};var i=0
+                while i<sorted.count {
+                    var j=i+1;while j<sorted.count && sorted[j].0==sorted[j-1].0+1 {j += 1}
+                    revision.append(Data("\(sorted[i].0) \(j-i)\n".utf8))
+                    for entry in sorted[i..<j] {revision.append(Data(String(format:"%010lld %05d n \n",Int64(entry.2),entry.1).utf8))};i=j
+                }
+                revision.append(Data("trailer\n<< /Size \(newSize) /Root \(root.text) /Info \(info) 0 R /Prev \(pdf.lastXref)".utf8))
+                if let id=pdf.trailer["ID"] {revision.append(Data(" /ID ".utf8));revision.append(id)}
+                revision.append(Data(" >>\nstartxref\n\(xref)\n%%EOF\n".utf8))
+            }
+            guard FileManager.default.createFile(atPath:target.path,contents:nil) else {throw failure("无法创建临时结果")}
+            let handle=try FileHandle(forWritingTo:target);defer {try? handle.close()}
+            try handle.truncate(atOffset:0);try handle.write(contentsOf:pdf.data);try handle.write(contentsOf:revision);try handle.synchronize()
+        }
+    }
+
+    private static func information(_ attributes: [AnyHashable: Any], in pdf: Source) throws -> Data {
+        // Keep unedited Info values as PDF objects (names, dates, references,
+        // arrays, etc.). PDFKit exposes names such as Trapped as plain strings.
+        let managed=Set(NativeDocumentMetadata.mapping.values).union([NativeDocumentMetadata.key])
+        var infoFields:[String:Data]=[:]
+        if let old=pdf.trailer["Info"],old != Data("null".utf8) {
+            infoFields=try dict(old.starts(with:Data("<<".utf8)) ? old:pdf.object(ref(old)).value)
+        }
+        infoFields=infoFields.filter {!managed.contains(decodedName($0.key))}
+        for (key,value) in attributes {
+            let name=(key.base as? PDFDocumentAttribute)?.rawValue ?? String(describing:key)
+            if managed.contains(name) {infoFields[name]=Data(try PDFInformationRevision.encoded(value).utf8)}
+        }
+        var infoData=Data("<<\n".utf8)
+        for key in infoFields.keys.sorted() {infoData.append(Data(("/"+key+" ").utf8));infoData.append(infoFields[key]!);infoData.append(10)}
+        infoData.append(Data(">>".utf8))
+        return infoData
+    }
+
+    // Update only Info, retaining the original catalog, pages and outline.
+    static func writeInformation(_ attributes: [AnyHashable: Any], from source: URL, to target: URL) throws {
+        guard source.standardizedFileURL != target.standardizedFileURL else { throw failure("临时目标与原文件相同") }
+        let pdf = try Source(source)
+        let root = try ref(pdf.trailer["Root"])
+        let info = pdf.size
+        var revision = Revision(pdf: pdf)
+        try revision.append(info, 0, information(attributes, in: pdf))
+        try revision.write(root: root, info: info, newSize: info + 1, to: target)
+    }
+
     static func write(_ chapters:[BookChapter],attributes:[AnyHashable:Any],from source:URL,to target:URL)throws {
         guard source.standardizedFileURL != target.standardizedFileURL else {throw failure("临时目标与原文件相同")}
         let pdf=try Source(source),root=try ref(pdf.trailer["Root"]);var catalog=try dict(pdf.object(root).value)
@@ -282,37 +376,19 @@ enum NativePDFOutline {
         var descendants=[Int](repeating:0,count:chapters.count)
         for i in chapters.indices.reversed() {descendants[i]=children[i,default:[]].reduce(0){$0+1+descendants[$1]}}
         func reference(_ i:Int)->String {"\(i<0 ? outlines:nodeStart+i) 0 R"}
-        var revision=Data("\n".utf8),locations:[(Int,Int,Int)]=[]
-        func append(_ number:Int,_ generation:Int = 0,_ value:Data)throws {
-            let offset=pdf.data.count+revision.count;guard offset<10_000_000_000 else {throw failure("文件过大")}
-            locations.append((number,generation,offset));revision.append(Data("\(number) \(generation) obj\n".utf8));revision.append(value);revision.append(Data("\nendobj\n".utf8))
-        }
-        // Keep unedited Info values as PDF objects (names, dates, references,
-        // arrays, etc.). PDFKit exposes names such as Trapped as plain strings.
-        let managed=Set(NativeDocumentMetadata.mapping.values).union([NativeDocumentMetadata.key])
-        var infoFields:[String:Data]=[:]
-        if let old=pdf.trailer["Info"],old != Data("null".utf8) {
-            infoFields=try dict(old.starts(with:Data("<<".utf8)) ? old:pdf.object(ref(old)).value)
-        }
-        infoFields=infoFields.filter {!managed.contains(decodedName($0.key))}
-        for (key,value) in attributes {
-            let name=(key.base as? PDFDocumentAttribute)?.rawValue ?? String(describing:key)
-            if managed.contains(name) {infoFields[name]=Data(try PDFInformationRevision.encoded(value).utf8)}
-        }
-        var infoData=Data("<<\n".utf8)
-        for key in infoFields.keys.sorted() {infoData.append(Data(("/"+key+" ").utf8));infoData.append(infoFields[key]!);infoData.append(10)}
-        infoData.append(Data(">>".utf8));try append(info,0,infoData)
+        var revision = Revision(pdf: pdf)
+        try revision.append(info, 0, information(attributes, in: pdf))
         catalog=catalog.filter {decodedName($0.key) != "Outlines"}
         catalog["Outlines"]=Data("\(outlines) 0 R".utf8)
         var rootData=Data("<<\n".utf8)
         for key in catalog.keys.sorted() {rootData.append(Data(("/"+key+" ").utf8));rootData.append(catalog[key]!);rootData.append(10)}
-        rootData.append(Data(">>".utf8));try append(root.number,root.generation,rootData)
+        rootData.append(Data(">>".utf8));try revision.append(root.number,root.generation,rootData)
         func branch(_ i:Int, collapsed: Bool = false)->String {
             guard let list=children[i],let first=list.first,let last=list.last else {return ""}
             let count = i < 0 ? chapters.count : descendants[i] * (collapsed ? -1 : 1)
             return " /First \(reference(first)) /Last \(reference(last)) /Count \(count)"
         }
-        try append(outlines,0,Data(("<< /Type /Outlines"+branch(-1)+" >>").utf8))
+        try revision.append(outlines,0,Data(("<< /Type /Outlines"+branch(-1)+" >>").utf8))
         for (i,chapter) in chapters.enumerated() {
             let siblings=children[parents[i]]!,position=siblings.firstIndex(of:i)!
             let sourceItem = chapter.pdfOutlineIndex.map { original[$0] }
@@ -330,54 +406,9 @@ enum NativePDFOutline {
                 }
             }
             node.append(Data(" >>".utf8))
-            try append(nodeStart+i,0,node)
+            try revision.append(nodeStart+i,0,node)
         }
-        let xref=pdf.data.count+revision.count
-        if pdf.usesXrefStreams {
-            // Consolidate the resolved cross-reference entries in this revision.
-            // Quartz does not reliably follow chains mixing tables and streams.
-            let xrefObject=newSize
-            var resolved:[Int:(Int,Int,Int)]=[:]
-            for (number,entry) in pdf.entries {
-                switch entry {
-                case .free:resolved[number]=(0,0,65535)
-                case .direct(let offset,let generation):resolved[number]=(1,offset,generation)
-                case .compressed(let stream,let index):resolved[number]=(2,stream,index)
-                }
-            }
-            for (number,generation,offset) in locations+[(xrefObject,0,xref)] {resolved[number]=(1,offset,generation)}
-            resolved[0]=(0,0,65535)
-            let records=resolved.map {($0.key,$0.value.0,$0.value.1,$0.value.2)}.sorted {$0.0<$1.0}
-            var bytes=Data(),index:[Int]=[],i=0
-            while i<records.count {
-                var j=i+1;while j<records.count && records[j].0==records[j-1].0+1 {j += 1}
-                index += [records[i].0,j-i]
-                for entry in records[i..<j] {
-                    bytes.append(UInt8(entry.1));let offset=UInt64(entry.2)
-                    for shift in Swift.stride(from:56,through:0,by:-8) {bytes.append(UInt8(truncatingIfNeeded:offset>>shift))}
-                    for shift in Swift.stride(from:24,through:0,by:-8) {bytes.append(UInt8(truncatingIfNeeded:entry.3>>shift))}
-                };i=j
-            }
-            var header=Data("<< /Type /XRef /Size \(xrefObject+1) /Root \(root.text) /Info \(info) 0 R /W [1 8 4] /Index [".utf8)
-            header.append(Data(index.map(String.init).joined(separator:" ").utf8));header.append(Data("]".utf8))
-            if let id=pdf.trailer["ID"] {header.append(Data(" /ID ".utf8));header.append(id)}
-            header.append(Data(" /Length \(bytes.count) >>\nstream\n".utf8));header.append(bytes);header.append(Data("\nendstream".utf8))
-            try append(xrefObject,0,header)
-            revision.append(Data("startxref\n\(xref)\n%%EOF\n".utf8))
-        } else {
-        revision.append(Data("xref\n".utf8));let sorted=locations.sorted {$0.0<$1.0};var i=0
-        while i<sorted.count {
-            var j=i+1;while j<sorted.count && sorted[j].0==sorted[j-1].0+1 {j += 1}
-            revision.append(Data("\(sorted[i].0) \(j-i)\n".utf8))
-            for entry in sorted[i..<j] {revision.append(Data(String(format:"%010lld %05d n \n",Int64(entry.2),entry.1).utf8))};i=j
-        }
-        revision.append(Data("trailer\n<< /Size \(newSize) /Root \(root.text) /Info \(info) 0 R /Prev \(pdf.lastXref)".utf8))
-        if let id=pdf.trailer["ID"] {revision.append(Data(" /ID ".utf8));revision.append(id)}
-        revision.append(Data(" >>\nstartxref\n\(xref)\n%%EOF\n".utf8))
-        }
-        guard FileManager.default.createFile(atPath:target.path,contents:nil) else {throw failure("无法创建临时结果")}
-        let handle=try FileHandle(forWritingTo:target);defer {try? handle.close()}
-        try handle.write(contentsOf:pdf.data);try handle.write(contentsOf:revision);try handle.synchronize()
+        try revision.write(root: root, info: info, newSize: newSize, to: target)
         if !preserved.isEmpty {
             let result = try Source(target)
             let saved = try outlineItems(in: result, catalog: dict(result.object(ref(result.trailer["Root"])).value))

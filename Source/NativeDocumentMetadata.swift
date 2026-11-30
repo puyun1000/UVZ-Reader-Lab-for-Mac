@@ -61,17 +61,19 @@ enum NativeDocumentMetadata {
     }
     static func quote(_ text: String) -> String { String(decoding:try! JSONEncoder().encode(text),as:UTF8.self) }
     static func savePDF(_ pdf: PDFDocument,attributes: [AnyHashable:Any],from source: URL,to target: URL,expected: [String:String]?) throws {
-        pdf.documentAttributes = attributes
         let pageCount = pdf.pageCount
-        guard pdf.write(to:target) else { throw ReaderFailure("PDF图书信息写入失败，未替换原文件。") }
         func valid() -> Bool {
             guard let check = PDFDocument(url:target),check.pageCount == pageCount else { return false }
             return expected.map { pdfValues(check) == $0 } ?? true
         }
-        if valid() { return }
-        // Missing Info dictionaries can make PDFKit silently discard new values.
-        // Append only metadata to the original bytes instead of recompressing pages.
-        try PDFInformationRevision.write(attributes,source:source,target:target)
+        do {
+            try NativePDFOutline.writeInformation(attributes, from: source, to: target)
+        } catch {
+            // PDFKit remains available for source structures the incremental writer cannot parse.
+            pdf.documentAttributes = attributes
+            guard pdf.write(to: target), valid() else { throw error }
+            return
+        }
         guard valid() else { throw ReaderFailure("PDF图书信息回读校验失败，未替换原文件。") }
     }
 
@@ -130,9 +132,7 @@ extension BookArchive {
     var storesNativeInformation: Bool { ["pdf","djvu","djv"].contains(url.pathExtension.lowercased()) }
 }
 
-/// A metadata-only incremental PDF revision. The original byte stream is retained
-/// verbatim, including all page images, catalog objects, annotations and outlines.
-/// Handles both classic xref tables and xref-stream trailers, including /Prev.
+/// Shared syntax for reading and writing PDF dictionaries in incremental revisions.
 enum PDFInformationRevision {
     struct Scanner {
         let data: Data
@@ -221,50 +221,5 @@ enum PDFInformationRevision {
             guard number.doubleValue.isFinite else { throw ReaderFailure("PDF原有信息包含无效数值。") };return number.stringValue
         }
         throw ReaderFailure("PDF原有信息包含暂不支持的数据类型，未覆盖原文件。")
-    }
-    static func write(_ attributes: [AnyHashable:Any],source: URL,target: URL) throws {
-        let data=try Data(contentsOf:source,options:.mappedIfSafe)
-        guard let marker=data.range(of:Data("startxref".utf8),options:.backwards,in:max(0,data.count-65536)..<data.count) else { throw ReaderFailure("PDF缺少有效交叉引用，未覆盖原文件。") }
-        var end=Scanner(data:data,at:marker.upperBound)
-        guard let last=Int(end.token()),last>=0,last<data.count else { throw ReaderFailure("PDF交叉引用位置无效。") }
-        var at=last,seen=Set<Int>(),size=0,root:String?,identifier:Data?,finished=false
-        for _ in 0..<64 {
-            guard seen.insert(at).inserted,at>=0,at<data.count else { throw ReaderFailure("PDF交叉引用链异常。") }
-            var scanner=Scanner(data:data,at:at)
-            if scanner.token()=="xref" {
-                guard let trailer=data.range(of:Data("trailer".utf8),in:scanner.at..<data.count) else { throw ReaderFailure("PDF缺少尾部字典。") };scanner.at=trailer.upperBound
-            } else {
-                scanner.at=at
-                guard Int(scanner.token()) != nil,Int(scanner.token()) != nil,scanner.token()=="obj" else { throw ReaderFailure("PDF交叉引用流无效。") }
-            }
-            let entries=try scanner.dictionary()
-            func raw(_ key:String) -> String? { entries[key].map {String(decoding:data[$0],as:UTF8.self)} }
-            guard entries["Encrypt"] == nil else { throw ReaderFailure("加密PDF不支持直接改写信息。") }
-            if let value=raw("Size"),let n=Int(value) { size=max(size,n) }
-            if root==nil { root=raw("Root") };if identifier==nil {identifier=entries["ID"].map {Data(data[$0])}}
-            guard let previous=raw("Prev") else { finished=true;break }
-            guard let previous=Int(previous) else { throw ReaderFailure("PDF交叉引用链位置无效。") };at=previous
-        }
-        guard finished,let root,size>0,size<1_000_000_000 else { throw ReaderFailure("PDF缺少可用文档根或对象计数。") }
-        let parts=root.split(whereSeparator:{$0.isWhitespace})
-        guard parts.count==3,let object=Int(parts[0]),object>0,object<size,Int(parts[1]) != nil,parts[2]=="R" else { throw ReaderFailure("PDF文档根引用无效。") }
-        var lines:[String]=[]
-        for (key,value) in attributes {
-            let name=(key.base as? PDFDocumentAttribute)?.rawValue ?? String(describing:key)
-            let escaped=name.utf8.map { byte -> String in
-                if byte>=33 && byte<=126 && !Array("#/%()<>[]{}".utf8).contains(byte) {return String(UnicodeScalar(byte))}
-                return String(format:"#%02X",byte)
-            }.joined()
-            lines.append("/"+escaped+" "+(try encoded(value)))
-        }
-        let info="\n\(size) 0 obj\n<<\n"+lines.sorted().joined(separator:"\n")+"\n>>\nendobj\n"
-        let offset=data.count+1,xref=data.count+info.utf8.count
-        guard offset<10_000_000_000 else { throw ReaderFailure("PDF文件超过本版信息保存限制。") }
-        let trailer="xref\n\(size) 1\n"+String(format:"%010lld 00000 n \n",Int64(offset))+"trailer\n<< /Size \(size+1) /Root \(root) /Info \(size) 0 R /Prev \(last)"
-        var suffix=Data((info+trailer).utf8)
-        if let identifier { suffix.append(Data(" /ID ".utf8));suffix.append(identifier) }
-        suffix.append(Data(" >>\nstartxref\n\(xref)\n%%EOF\n".utf8))
-        let handle=try FileHandle(forWritingTo:target);defer {try? handle.close()}
-        try handle.truncate(atOffset:0);try handle.write(contentsOf:data);try handle.write(contentsOf:suffix);try handle.synchronize()
     }
 }

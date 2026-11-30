@@ -4,7 +4,7 @@ Pass --source PATH to repeat the same transaction on a real PDF without
 modifying it. No source path or page text is included in the report.
 """
 from pathlib import Path
-import hashlib, json, os, shutil, subprocess, sys, tempfile
+import hashlib, json, os, shutil, subprocess, sys, tempfile, zlib
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 from PIL import Image
@@ -26,6 +26,32 @@ def outline(r):
    if isinstance(x,list):visit(x,level+1)
    else:out.append((x.title,r.get_destination_page_number(x),level))
  visit(r.outline);return out
+
+def compressed_catalog_pdf():
+ raw=bytearray(b'%PDF-1.5\n')
+ records=[(0,0,255),(2,6,0)]
+ def add(number, body):
+  records.append((1,len(raw),0))
+  raw.extend(f'{number} 0 obj\n'.encode()+body+b'\nendobj\n')
+ add(2,b'<< /Type /Pages /Count 1 /Kids [3 0 R] >>')
+ add(3,b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 480] /Contents 4 0 R /Resources << >> >>')
+ add(4,b'<< /Length 0 >>\nstream\n\nendstream')
+ # Object 5 is free. The catalog is indexed as a type-2 entry.
+ records.append((0,0,0))
+ catalog=zlib.compress(b'1 0 << /Type /Catalog /Pages 2 0 R >>')
+ add(6,f'<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length {len(catalog)} >>\nstream\n'.encode()+catalog+b'\nendstream')
+ offset=len(raw)
+ records.append((1,offset,0))
+ previous=bytes(6)
+ rows=[]
+ for kind,value,generation in records:
+  current=bytes([kind])+value.to_bytes(4,'big')+bytes([generation])
+  rows.append(b'\x02'+bytes((a-b)%256 for a,b in zip(current,previous)))
+  previous=current
+ xref=zlib.compress(b''.join(rows))
+ add(7,f'<< /Type /XRef /Size 8 /Root 1 0 R /W [1 4 1] /Filter /FlateDecode /DecodeParms << /Columns 6 /Predictor 12 >> /Length {len(xref)} >>\nstream\n'.encode()+xref+b'\nendstream')
+ raw.extend(f'startxref\n{offset}\n%%EOF\n'.encode())
+ return bytes(raw)
 
 def main():
  checks=[]
@@ -80,6 +106,20 @@ def main():
     assert path.read_bytes().startswith(data)
     assert PdfReader(path).metadata.title=='信息字典测试'
     checks.append('missing Info: '+('incremental revision and xref stream' if inherited else 'xref stream'))
+   path=root/'compressed-catalog.pdf';data=compressed_catalog_pdf();path.write_bytes(data)
+   assert PdfReader(path).metadata is None and len(PdfReader(path).pages)==1
+   for title in ('压缩目录结构测试','再次修订（测试）'):
+    previous=path.read_bytes()
+    values={'书名':title,'出版社':'示例出版社','备注':'自定义'}
+    plan.write_text(json.dumps(dict(stem=path.stem,metadata=values),ensure_ascii=False))
+    run('--update-information',path,plan)
+    assert run('--inspect',path)['metadata']==values
+    assert PdfReader(path).metadata.title==title
+    saved=path.read_bytes()
+    assert saved.startswith(previous)
+    offset=int(saved.rsplit(b'startxref',1)[1].split()[0])
+    assert b'/Type /XRef' in saved[offset:offset+100]
+   checks.append('missing Info: predicted xref stream with a compressed catalog, exact round trip on repeat save')
   conversion=root/'conversion.pdf';run('--convert-pdf',sample,conversion)
   assert PdfReader(conversion).metadata.title and run('--inspect',conversion)['metadata'].get('书名')
   checks.append('PDF conversion also retains new information when the source has no Info dictionary')
