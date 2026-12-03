@@ -239,7 +239,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         pageSummary.font = .systemFont(ofSize: 11); pageSummary.textColor = .secondaryLabelColor
         baseField.widthAnchor.constraint(equalToConstant: 56).isActive = true; baseField.delegate = self
         let base = NSStackView(views: [CenteredTextField(labelWithString: "正文第 1 页所在物理页"), baseField]); base.spacing = 6; base.isHidden = book.usesPDGNumbering
-        let split = makeButton("分离末尾页码", #selector(splitPageNumbers))
+        let split = makeButton("整理页码", #selector(splitPageNumbers))
         let tools = NSStackView(views: [base, TextConversion.button(for:textView), NSView(), makeButton("降一级", #selector(indentText)), makeButton("升一级", #selector(outdentText)), split]); tools.spacing = 6
         textView.setFrameSize(NSSize(width: 780, height: 400)); textView.minSize = NSSize(width: 0, height: 300); textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.delegate = self
@@ -319,7 +319,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         basePage = next; previewAddressing = PageAddressing(book, base: next); renderText()
     }
     @objc func splitPageNumbers() {
-        let updated = ContentsTextCodec.splitTrailingNumbers(textView.string)
+        let updated = ContentsOCRText.prepare(textView.string)
         textView.insertText(updated, replacementRange: NSRange(location: 0, length: (textView.string as NSString).length))
     }
     private func showPane(_ pane: NSView) {

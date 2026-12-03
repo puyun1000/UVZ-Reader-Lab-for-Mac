@@ -100,7 +100,7 @@ enum TextRecognition {
         let horizontal = try refined(image,options:options)
         let nativeText = horizontal.map(\.text).joined(separator:" ")
         let latin = nativeText.filter { $0.isASCII && $0.isLetter }.count
-        if nativeText.range(of:"[\\p{Han}\\p{Hiragana}\\p{Katakana}]",options:.regularExpression) == nil,latin>20,horizontal.filter({$0.text.count>=4}).count>=2 {
+        if (options.layout != "vertical" || options.language == "en-US"), nativeText.range(of:"[\\p{Han}\\p{Hiragana}\\p{Katakana}]",options:.regularExpression) == nil,latin>20,horizontal.filter({$0.text.count>=4}).count>=2 {
             // Vision already understands rotated Latin lines. Reflowing those letters would scramble words.
             return horizontal.map { .init(text:$0.text,box:$0.box,confidence:$0.confidence,vertical:$0.box.height>$0.box.width*2) }
         }
@@ -125,10 +125,27 @@ enum TextRecognition {
                 let crossings = horizontal.filter { $0.text.count>=4 && $0.confidence>=0.4 && $0.box.width>box.width*2 && $0.box.intersects(box) }
                 if crossings.count>=2 { continue }
             }
-            guard let row = reflow(image,column:column) else { continue }
-            let recognized = try request(row,options:options)
-            let text = ordered(recognized).map(\.text).joined().replacingOccurrences(of:"(?<=\\p{Han})\\s+(?=\\p{Han})",with:"",options:.regularExpression)
-            guard text.count>=3 else { continue }
+            guard let parts = verticalParts(image, column: column),
+                  let row = plainColumn(parts) ?? horizontalRow(parts.image, width: parts.width, height: parts.height, cells: parts.title) else { continue }
+            let columnOptions = RecognitionOptions(language: parts.hasLeader && options.language == "auto" ? "zh-Hant" : options.language, layout: options.layout)
+            var recognized = try request(row, options: columnOptions)
+            func joined(_ lines: [PageInspection.EvidenceLine]) -> String {
+                ordered(lines).map(\.text).joined().replacingOccurrences(
+                    of: #"(?<=\p{Han})\s+(?=\p{Han})"#, with: "", options: .regularExpression)
+            }
+            var text = joined(recognized)
+            if !parts.number.isEmpty {
+                if let numberImage = horizontalRow(parts.image, width: parts.width, height: parts.height, cells: parts.number) {
+                    let tail = try request(numberImage, options: columnOptions)
+                    if let first = ChinesePageNumber.parse(text), joined(tail).count >= 2, ChinesePageNumber.parse(joined(tail)) == nil {
+                        recognized = tail
+                        text = joined(tail) + "……" + first
+                    } else if let digits = pageDigits(parts, recognized: joined(tail), options: columnOptions) {
+                        text += "……" + digits
+                    }
+                }
+            }
+            guard text.count >= 2 && text.contains(where: \.isLetter) else { continue }
             let confidence = recognized.map(\.confidence).reduce(0,+)/Float(max(1,recognized.count))
             let box = CGRect(x:column.minX/CGFloat(image.width),y:1-column.maxY/CGFloat(image.height),width:column.width/CGFloat(image.width),height:column.height/CGFloat(image.height))
             // In automatic mode require actual vertical geometry. Horizontal body text is retained.
@@ -169,35 +186,213 @@ enum TextRecognition {
             guard let first = spans.first,let last = spans.last else { continue }
             let height = last.upperBound-first.lowerBound
             let glyphs = spans.filter {$0.count>=band.count/3 && $0.count<=band.count*2}
-            guard height>band.count*3,forced || (glyphs.count>=4 && Double(glyphs.count)/Double(spans.count)>0.65) else { continue }
+            let hasLeader = leader(in: rows, width: band.count) != nil
+            let longEnough = height > band.count * 3 || (forced && spans.count >= 2 && height > band.count * 2)
+            guard longEnough, forced || hasLeader || (glyphs.count >= 4 && Double(glyphs.count) / Double(spans.count) > 0.65) else { continue }
             // Projection memory uses the same top-left pixel order as CGImage cropping.
             let sx = CGFloat(image.width)/CGFloat(w),sy = CGFloat(image.height)/CGFloat(h)
             output.append(CGRect(x:CGFloat(band.lowerBound)*sx,y:CGFloat(first.lowerBound)*sy,width:CGFloat(band.count)*sx,height:CGFloat(height)*sy).insetBy(dx:-2,dy:-2).intersection(CGRect(x:0,y:0,width:image.width,height:image.height)))
         }
         return output.sorted {$0.minX>$1.minX}
     }
-    static func reflow(_ image: CGImage,column: CGRect) -> CGImage? {
-        guard let crop = image.cropping(to:column.integral),let (w,h,data) = pixels(crop,maxSide:2400) else { return nil }
-        var rows = [Int](repeating:0,count:h)
-        for y in 0..<h { for x in 0..<w where data[y*w+x]<160 { rows[y] += 1 } }
-        let spans = runs(rows,threshold:max(2,w/15),gap:max(1,w/8))
-        guard spans.count>=3,spans.count<=80 else { return nil }
-        // Internal strokes can produce short spans; combine into glyph-height cells.
-        var cells: [Range<Int>] = [],start = spans[0].lowerBound,end = spans[0].upperBound
+    private static func leader(in rows: [Int], width: Int) -> Range<Int>? {
+        let strokes = runs(rows, threshold: 1, gap: 0)
+        var chain: [Range<Int>] = [], longest: Range<Int>?
+        for stroke in strokes {
+            let small = stroke.count <= max(2, width / 4) && (rows[stroke].max() ?? 0) <= max(3, width / 4)
+            if let last = chain.last, stroke.lowerBound - last.upperBound > max(3, width / 2) { chain = [] }
+            if !small { chain = []; continue }
+            chain.append(stroke)
+            if chain.count >= 6, let first = chain.first {
+                let range = first.lowerBound..<stroke.upperBound
+                if range.count >= width * 2, range.count > (longest?.count ?? 0) { longest = range }
+            }
+        }
+        return longest
+    }
+
+    private struct VerticalParts {
+        let image: CGImage
+        let width: Int
+        let height: Int
+        let ink: [Int]
+        let hasLeader: Bool
+        let title: [Range<Int>]
+        let number: [Range<Int>]
+    }
+
+    private static func verticalParts(_ image: CGImage, column: CGRect) -> VerticalParts? {
+        guard let crop = image.cropping(to: column.integral),
+              let (width, height, data) = pixels(crop, maxSide: 2400) else { return nil }
+        var ink = [Int](repeating: 0, count: height)
+        for y in 0..<height {
+            for x in 0..<width where data[y * width + x] < 160 { ink[y] += 1 }
+        }
+        let dotted = leader(in: ink, width: width)
+        let strokes = runs(ink, threshold: max(1, width / 25), gap: 0)
+        let title = strokes.filter { $0.upperBound <= (dotted?.lowerBound ?? height) }
+        guard !title.isEmpty else { return nil }
+        let tall = title.filter { $0.count >= width / 2 }
+        let pairs = zip(tall, tall.dropFirst())
+        let distances = pairs.map { ($1.lowerBound + $1.upperBound - $0.lowerBound - $0.upperBound) / 2 }
+            .filter { $0 >= width * 2 / 3 && $0 <= width * 3 / 2 }.sorted()
+        let pitch = distances.isEmpty ? width : distances[distances.count / 2]
+        let titleCells = cells(title, pitch: pitch, anchor: tall.first, ink: ink)
+        let tail = dotted.map { band in strokes.filter { $0.lowerBound >= band.upperBound } } ?? []
+        let numberAnchor = tail.last.map { last in
+            let lastGlyph = tail.reversed().prefix(while: { last.upperBound - $0.lowerBound <= pitch * 7 / 10 }).reversed()
+            return (lastGlyph.first?.lowerBound ?? last.lowerBound)..<last.upperBound
+        }
+        let numberCells = cells(tail, pitch: pitch, anchor: numberAnchor, ink: ink)
+        guard (2...80).contains(titleCells.count) else { return nil }
+        return VerticalParts(image: crop, width: width, height: height, ink: ink, hasLeader: dotted != nil, title: titleCells, number: numberCells)
+    }
+
+    /// Choose baseline cuts through whitespace. A regular font pitch keeps the
+    /// disconnected strokes in glyphs such as 三 together, including page numbers.
+    private static func cells(_ strokes: [Range<Int>], pitch: Int, anchor: Range<Int>?, ink: [Int]) -> [Range<Int>] {
+        guard let first = strokes.first, let last = strokes.last, pitch >= 5 else { return strokes }
+        let ideal = anchor.map { ($0.lowerBound + $0.upperBound - pitch) / 2 } ?? first.lowerBound - pitch / 6
+        let start = ideal - ((ideal - first.lowerBound + pitch) / pitch) * pitch
+        var best: (Int, [Range<Int>])?
+        for delta in (-pitch / 4)...(pitch / 4) {
+            var slots = [Range<Int>](), penalty = abs(delta)
+            var at = start + delta
+            while at > first.lowerBound { at -= pitch }
+            var index = 0
+            while at < last.upperBound {
+                var lower = Int.max, upper = 0
+                while index < strokes.count, strokes[index].lowerBound < at + pitch {
+                    let stroke = strokes[index]
+                    let center = (stroke.lowerBound + stroke.upperBound) / 2
+                    if center >= at + pitch { break }
+                    lower = min(lower, stroke.lowerBound)
+                    upper = max(upper, stroke.upperBound)
+                    if stroke.lowerBound < at && at < stroke.upperBound { penalty += (ink[at] + 1) * 12 }
+                    if stroke.lowerBound < at + pitch && at + pitch < stroke.upperBound { penalty += (ink[at + pitch] + 1) * 12 }
+                    index += 1
+                }
+                if lower < upper {
+                    if upper - lower > pitch + 2 { penalty += 8 }
+                    slots.append(lower..<upper)
+                }
+                at += pitch
+            }
+            if index == strokes.count && (best == nil || penalty < best!.0) { best = (penalty, slots) }
+        }
+        return best?.1 ?? strokes
+    }
+
+    // Unruled columns use stroke grouping, which also handles text with
+    // deliberately wide spacing and Japanese kana of uneven height.
+    private static func plainColumn(_ parts: VerticalParts) -> CGImage? {
+        guard !parts.hasLeader else { return nil }
+        let spans = runs(parts.ink, threshold: max(2, parts.width / 15), gap: max(1, parts.width / 8))
+        guard (3...80).contains(spans.count), let first = spans.first else { return nil }
+        var cells: [Range<Int>] = [], start = first.lowerBound, end = first.upperBound
         for span in spans.dropFirst() {
-            if span.upperBound-start<=Int(Double(w)*1.05) { end = span.upperBound }
+            if span.upperBound - start <= Int(Double(parts.width) * 1.05) { end = span.upperBound }
             else { cells.append(start..<end); start = span.lowerBound; end = span.upperBound }
         }
         cells.append(start..<end)
-        let size = max(32,min(160,w)),padding = 6,canvasWidth = (size+padding)*cells.count+padding
-        guard let context = CGContext(data:nil,width:canvasWidth,height:size+padding*2,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-        context.setFillColor(gray:1,alpha:1);context.fill(CGRect(x:0,y:0,width:canvasWidth,height:size+padding*2))
-        for (index,cell) in cells.enumerated() {
-            let sy = CGFloat(crop.height)/CGFloat(h)
-            guard let glyph = crop.cropping(to:CGRect(x:0,y:CGFloat(cell.lowerBound)*sy,width:CGFloat(crop.width),height:CGFloat(cell.count)*sy)) else { continue }
-            let ratio = min(CGFloat(size)/CGFloat(glyph.width),CGFloat(size)/CGFloat(glyph.height)),gw = CGFloat(glyph.width)*ratio,gh = CGFloat(glyph.height)*ratio
-            context.draw(glyph,in:CGRect(x:CGFloat(padding+index*(size+padding))+(CGFloat(size)-gw)/2,y:CGFloat(padding)+(CGFloat(size)-gh)/2,width:gw,height:gh))
+        return horizontalRow(parts.image, width: parts.width, height: parts.height, cells: cells, enlarged: false)
+    }
+
+    private static func horizontalRow(_ crop: CGImage, width: Int, height: Int, cells: [Range<Int>], enlarged: Bool = true) -> CGImage? {
+        guard !cells.isEmpty, cells.count <= 80 else { return nil }
+        let size = enlarged ? max(46, min(128, width * 2)) : max(32, min(160, width))
+        let padding = 6, canvasWidth = (size + padding) * cells.count + padding
+        guard let context = CGContext(data: nil, width: canvasWidth, height: size + padding * 2, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: canvasWidth, height: size + padding * 2))
+        if enlarged { context.interpolationQuality = .high }
+        let scale = CGFloat(crop.height) / CGFloat(height)
+        for (index, cell) in cells.enumerated() {
+            let rect = CGRect(x: 0, y: CGFloat(cell.lowerBound) * scale, width: CGFloat(crop.width),
+                              height: CGFloat(cell.count) * scale).integral
+            guard let glyph = crop.cropping(to: rect) else { continue }
+            let ratio = min(CGFloat(size) / CGFloat(glyph.width), CGFloat(size) / CGFloat(glyph.height))
+            let w = CGFloat(glyph.width) * ratio, h = CGFloat(glyph.height) * ratio
+            context.draw(glyph, in: CGRect(x: CGFloat(padding + index * (size + padding)) + (CGFloat(size) - w) / 2,
+                                          y: CGFloat(padding) + (CGFloat(size) - h) / 2, width: w, height: h))
         }
         return context.makeImage()
+    }
+
+    private static func pageDigits(_ parts: VerticalParts, recognized: String, options: RecognitionOptions) -> String? {
+        guard (1...5).contains(parts.number.count) else { return nil }
+        let proposed = Array(ChinesePageNumber.parse(recognized) ?? "")
+        let digits = parts.number.enumerated().compactMap { index, cell -> String? in
+            let ink = Array(parts.ink[cell])
+            let strokes = runs(ink, threshold: max(1, parts.width / 5), gap: 0)
+            let edges = strokes.map { max(0, $0.lowerBound - 2)..<min(ink.count, $0.upperBound + 2) }
+            let bridge = ink.enumerated().reduce(0) { sum, entry in
+                edges.contains { $0.contains(entry.offset) } ? sum : sum + entry.element
+            }
+            if (1...3).contains(strokes.count), bridge <= parts.width / 5,
+               strokes.allSatisfy({ $0.count <= max(4, parts.width / 5) && (ink[$0].max() ?? 0) >= parts.width / 2 }) {
+                return String(strokes.count)
+            }
+            if proposed.count == parts.number.count { return String(proposed[index]) }
+            // Isolated glyphs are often skipped by Vision's text detector.
+            // A repeated strip supplies line geometry. Accept only agreement.
+            guard let strip = horizontalRow(parts.image, width: parts.width, height: parts.height, cells: [cell, cell, cell]),
+                  let observations = try? request(strip, options: options),
+                  let repeated = ChinesePageNumber.parse(observations.map(\.text).joined()),
+                  repeated.count == 3, Set(repeated).count == 1 else { return nil }
+            return repeated.first.map(String.init)
+        }
+        return digits.count == parts.number.count ? digits.joined() : nil
+    }
+}
+
+/// Converts common printed page numbers, both digit-by-digit (二〇三) and positional (二百零三).
+enum ChinesePageNumber {
+    static let characters = "〇零○一二兩两三四五六七八九十百千万萬壹貳贰參叁肆伍陸陆柒捌玖拾佰仟廿卅卌"
+
+    static func parse(_ text: String) -> String? {
+        let value = text.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+        guard (1...12).contains(value.count) else { return nil }
+        let groups = ["〇零○", "一壹", "二兩两貳贰", "三參叁", "四肆", "五伍", "六陸陆", "七柒", "八捌", "九玖"]
+        func digit(_ character: Character) -> Int? {
+            if character.isASCII { return character.wholeNumberValue }
+            return groups.firstIndex { $0.contains(character) }
+        }
+        let decimal = value.compactMap(digit)
+        if decimal.count == value.count, decimal.count <= 6 {
+            let number = Int(decimal.map(String.init).joined()) ?? 0
+            return number > 0 ? String(number) : nil
+        }
+        let units: [Character: Int] = ["十":10,"拾":10,"百":100,"佰":100,"千":1000,"仟":1000,"万":10000,"萬":10000]
+        let tens: [Character: Int] = ["廿":20,"卅":30,"卌":40]
+        var result = 0, section = 0, lastUnit = 10_000, pending: Int?, hasZero = false
+        for (index, character) in value.enumerated() {
+            if let digit = digit(character) {
+                guard pending == nil, digit != 0 || ((section > 0 || result > 0) && !hasZero) else { return nil }
+                if digit == 0 { hasZero = true }
+                else { pending = digit }
+            } else if let ten = tens[character], index == 0 {
+                section = ten
+                lastUnit = 10
+            } else if let unit = units[character] {
+                if unit == 10_000 {
+                    guard result == 0, section > 0 || pending != nil else { return nil }
+                    result = (section + (pending ?? 0)) * unit
+                    section = 0
+                    lastUnit = unit
+                } else {
+                    guard unit < lastUnit, pending != nil || (unit == 10 && index == 0) else { return nil }
+                    section += (pending ?? 1) * unit
+                    lastUnit = unit
+                }
+                pending = nil
+                hasZero = false
+            } else { return nil }
+        }
+        if pending != nil, lastUnit > 10, !hasZero { return nil }
+        let number = result + section + (pending ?? 0)
+        return (1...999_999).contains(number) ? String(number) : nil
     }
 }

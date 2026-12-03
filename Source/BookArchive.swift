@@ -577,6 +577,11 @@ extension BookArchive {
     }
     var isZip: Bool { loose == nil }
     var usesPDGNumbering: Bool { loose == nil || loose?.kind == "folder" || loose?.kind == "pdg" }
+    var indexedBodyPageCount: Int? {
+        guard usesPDGNumbering else { return nil }
+        let count = pages.lazy.filter { $0.key.group == 5 }.count
+        return count > 0 ? count : nil
+    }
     /// Saves both DAT files as one ZIP replacement, retaining compressed page bytes unchanged.
     @discardableResult func saveEdits(_ draft: BookEditDraft, backup: Bool = false, preserveDates: Bool = true, writeContents: Bool = true, writeInfo: Bool = true, inferPDFIdentities: Bool = true) throws -> [URL] {
         guard !isPDZ else{throw ReaderFailure("PDZ 以只读方式打开，可在转换工作台另存为 PDF。")}

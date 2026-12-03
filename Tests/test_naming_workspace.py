@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import zipfile
+import io
 
 from PIL import Image
 from reportlab.pdfgen import canvas
@@ -86,6 +88,30 @@ CIP核字
         assert first_suggestion['metadata']['数字版次'] == '第1版', first_suggestion
         assert first_suggestion['suggestedName'] == stem.removesuffix('（第2版）'), first_suggestion
 
+    source.write_text('书名：测试书\n出版地： — 上海\n定\n價\n６８０．００元\n形態項：XVI，312頁；20cm', encoding='utf8')
+    fields = run('--extract-metadata', str(source))['metadata']
+    assert (fields['出版地'], fields['页数'], fields['原书定价']) == ('上海', '312', '680.00'), fields
+    source.write_text('圖書在版編目（CIP）數據\n測試書／作者著.一上海：示例書局，2022.12\nISBN 9780306406157\nCIP核字', encoding='utf8')
+    assert run('--extract-metadata', str(source))['metadata']['出版地'] == '上海'
+    source.write_text('ISBN：9780306406157　原書定價：新臺幣 800 元', encoding='utf8')
+    fields = run('--extract-metadata', str(source))['metadata']
+    assert (fields['原书定价'], fields['币种']) == ('800', 'TWD'), fields
+
+    archive_dir = root / 'archive'
+    archive_dir.mkdir()
+    blank = io.BytesIO()
+    Image.new('RGB', (120, 180), 'white').save(blank, 'PNG')
+    archive = archive_dir / '样书_作者_出版社_2022.12_12345678.uvz'
+    with zipfile.ZipFile(archive, 'w') as z:
+        for page in ('cov001', 'leg001', '000001', '000002', 'att001', 'cov002'):
+            z.writestr(page + '.pdg', blank.getvalue())
+    record = run('--batch-propose', str(archive_dir), '--no-ocr')['books'][0]['proposal']
+    assert record['metadata']['页数'] == '2' and '2022.12' in record['metadata']['参考文献格式'], record
+    with zipfile.ZipFile(archive, 'a') as z:
+        z.writestr('BookInfo.dat', '书名=样书\n页数=99\n参考文献格式=原有引文')
+    record = run('--batch-propose', str(archive_dir), '--no-ocr')['books'][0]['proposal']
+    assert record['metadata']['页数'] == '99' and record['metadata']['参考文献格式'] == '原有引文', record
+
     path = books / 'vector.pdf'
     before = root / 'before.png'
     subprocess.run([EXE, '--render-page', path, '3', before], check=True)
@@ -100,4 +126,4 @@ CIP核字
     result = run('--inspect', str(saved))['metadata']
     for key in ('作者','参考文献格式','版本说明','数字版次','原书定价','出版地','形态项'):
         assert result[key] == suggestion['metadata'][key], (key, result)
-print(json.dumps(dict(passed=14, checks=['vector, scan, mixed and uncertain classifications', 'image DPI', 'explicit credits and colophon extraction', 'first edition retained in metadata and omitted from filename', 'second edition in filename', 'filename and additional metadata round trip'])))
+print(json.dumps(dict(passed=19, checks=['vector, scan, mixed and uncertain classifications', 'image DPI', 'explicit credits and colophon extraction', 'first edition retained in metadata and omitted from filename', 'second edition in filename', 'filename and additional metadata round trip', 'price labels, place separators, body count and dated citation'])))

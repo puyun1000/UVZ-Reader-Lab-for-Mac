@@ -188,10 +188,9 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     private(set) var templateWindow: NamingTemplateWindow?
     let finalName = CenteredTextField()
     private static let longKeys: Set<String> = ["参考文献格式", "摘要"]
-    let fields = BookMetadata.fields.filter { !BatchNamingWindow.longKeys.contains($0) }.map { _ in CenteredTextField() }
-    private let fieldKeys = BookMetadata.fields.filter { !BatchNamingWindow.longKeys.contains($0) }
+    let fields = BookMetadata.formFields.filter { !BatchNamingWindow.longKeys.contains($0) }.map { _ in CenteredTextField() }
+    private let fieldKeys = BookMetadata.formFields.filter { !BatchNamingWindow.longKeys.contains($0) }
     private let citationView = ChineseTextView(), abstractView = ChineseTextView()
-    private let proofEntry = NamingProofEntry()
     private var listExpanded = false
     private let folderLabel = CenteredTextField(labelWithString:"尚未选择文件夹")
     private let note = CenteredTextField(wrappingLabelWithString:"选择文件夹后逐本分析。候选建议不会自动改名，需勾选并应用。")
@@ -322,7 +321,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         evidence.hasVerticalScroller = true
         evidence.borderType = .bezelBorder
         evidence.heightAnchor.constraint(equalToConstant: 108).isActive = true
-        sources.addItems(withTitles: ["所有字段"] + BookMetadata.fields.map(BookMetadata.label))
+        sources.addItems(withTitles: ["所有字段"] + BookMetadata.formFields.map(BookMetadata.label))
         sources.target = self
         sources.action = #selector(sourceFilterChanged)
         let evidenceTools = NSStackView(views: [sources, NSView(), button("采用来源",#selector(adoptEvidence)),button("识别原文…",#selector(showSources))])
@@ -354,11 +353,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         ])
         naming.identifier = .init("book-naming-format")
         let information = verticalStack([detailHeading, detailScroll, NamingFormLayout.line(), naming], spacing: 8, leadingInset: 10)
-        proofEntry.read = { [weak self] key in self?.selectedItem?.proposal?.metadata[key] ?? "" }
-        proofEntry.write = { [weak self] key, value in self?.updateField(key, value: value, reflectEditor: true) }
-        let original = NamingFormLayout.column([
-            NamingFormLayout.heading("原页核对"), bookPreview, proofEntry
-        ])
+        let original = NamingFormLayout.column([NamingFormLayout.heading("原页核对"), bookPreview])
         bookPreview.titleVisible = false
         bookPreview.setContentHuggingPriority(.defaultLow, for: .vertical)
         comparisonSplit.isVertical = true
@@ -618,9 +613,6 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         abstractView.string = proposal?.metadata["摘要"] ?? ""
         citationView.isEditable = editable
         abstractView.isEditable = editable
-        proofEntry.adopt.isEnabled = editable
-        proofEntry.value.isEnabled = editable
-        proofEntry.refresh()
         updateEvidence(proposal)
         refreshPrecision(item)
         finalName.stringValue = item?.stem ?? ""; finalName.toolTip = item?.displayName; finalName.isEnabled = proposal != nil && item?.outcome == nil && !isApplying
@@ -671,10 +663,12 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     }
 
     private func updateEvidence(_ proposal: NamingProposal?) {
-        currentEvidence = (proposal?.evidence ?? []).filter { sourceField == nil || $0.field == sourceField }
+        currentEvidence = (proposal?.evidence ?? []).filter {
+            BookMetadata.formFields.contains($0.field) && (sourceField == nil || $0.field == sourceField)
+        }
         currentEvidence = currentEvidence.enumerated().sorted {
-            let first = BookMetadata.fields.firstIndex(of: $0.element.field) ?? BookMetadata.fields.count
-            let second = BookMetadata.fields.firstIndex(of: $1.element.field) ?? BookMetadata.fields.count
+            let first = BookMetadata.formFields.firstIndex(of: $0.element.field) ?? BookMetadata.formFields.count
+            let second = BookMetadata.formFields.firstIndex(of: $1.element.field) ?? BookMetadata.formFields.count
             return first == second ? $0.offset < $1.offset : first < second
         }.map(\.element)
         evidenceTable.reloadData()
@@ -682,13 +676,13 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
 
     @objc private func sourceFilterChanged() {
         let index = sources.indexOfSelectedItem - 1
-        sourceField = BookMetadata.fields.indices.contains(index) ? BookMetadata.fields[index] : nil
+        sourceField = BookMetadata.formFields.indices.contains(index) ? BookMetadata.formFields[index] : nil
         updateEvidence(selectedIndex.flatMap { items[$0].proposal })
     }
 
     func controlTextDidBeginEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField,
-              let key = field.identifier?.rawValue, let index = BookMetadata.fields.firstIndex(of: key) else { return }
+              let key = field.identifier?.rawValue, let index = BookMetadata.formFields.firstIndex(of: key) else { return }
         sources.selectItem(at: index + 1)
         sourceFilterChanged()
     }
@@ -794,6 +788,13 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
               item.outcome == nil, !isApplying else { return }
         let normalized = BookMetadata.canonical([key: value])[key] ?? value
         item.proposal?.metadata[key] = normalized.components(separatedBy: .newlines).joined(separator: " ")
+        if key == "参考文献格式" {
+            item.proposal?.automaticallyGeneratesCitation = false
+        } else if let info = item.proposal, info.automaticallyGeneratesCitation {
+            let citation = BookMetadata.citationDraft(info.metadata)
+            item.proposal?.metadata["参考文献格式"] = citation
+            citationView.string = citation ?? ""
+        }
         if reflectEditor {
             if let fieldIndex = fieldKeys.firstIndex(of: key) { fields[fieldIndex].stringValue = normalized }
             else if key == "摘要" { abstractView.string = normalized }
@@ -804,7 +805,6 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         reviewed.state = .on
         let stem = item.stem
         if finalName.stringValue != stem { finalName.stringValue = stem }
-        proofEntry.refresh()
         updateDetailNote(item)
         reloadEditedRows(index)
     }

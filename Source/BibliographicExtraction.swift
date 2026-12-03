@@ -18,7 +18,7 @@ enum BibliographicExtraction {
     static func isCopyright(_ text: String) -> Bool {
         text.range(of:"(?i)ISBN|在版[编編]目|[版版][权權]|出版品預行編目|copyright|all rights reserved|初版.*[発發]行|[発發]行[者所日]",options:.regularExpression) != nil
     }
-    static func clean(_ text: String) -> String { text.trimmingCharacters(in:CharacterSet(charactersIn:" \t\n.。—－-、,，;；")) }
+    static func clean(_ text: String) -> String { text.trimmingCharacters(in:CharacterSet(charactersIn:" \t\n.。—–―−－─-、,，;；")) }
     static func normalize(_ text: String) -> String {
         var value = text.precomposedStringWithCompatibilityMapping.replacingOccurrences(of:"\r",with:"\n")
         // Normalize labels only; retain traditional characters in bibliographic values.
@@ -67,7 +67,7 @@ enum BibliographicExtraction {
         var result: [String:String] = [:]
         let patterns: [(String,String)] = [
             ("书名","(?:书\\s*名|書\\s*名|タイトル|Title|Book Title)"),("作者","(?:作\\s*者|著\\s*者|编\\s*著|著\\s*译\\s*者|著者名|編者|Author(?:s)?|Written by)"),
-            ("丛书名","(?:丛\\s*书\\s*名|丛\\s*书|叢書名|シリーズ(?:名)?|Series)"),("出版社","(?:出\\s*版\\s*社|出版发行|出版者|[発發]行(?:所|者)|Publisher|Published by)"),
+            ("丛书名","(?:(?:丛|从)\\s*书\\s*名|丛\\s*书|叢書名|シリーズ(?:名)?|Series)"),("出版社","(?:出\\s*版\\s*社|出版发行|出版者|[発發]行(?:所|者)|Publisher|Published by)"),
             ("出版日期","(?:出版日期|出版时间|出版年月|初版日期|初版年月|初版|[発發]行(?:年月日|日)|Publication date|Date of publication|Published)"),("页数","(?:总页数|页数|ページ数|Pages|Page count)"),
             ("出版地","(?:出版地|出版地点)"),("形态项","(?:形态项|形态|形態項|形態)"),
             ("中图法分类号","(?:中图法分类号|中图分类号|中圖分類號)"),("主题词","(?:主题词|主題詞)"),
@@ -92,6 +92,30 @@ enum BibliographicExtraction {
         }
         return result
     }
+    static func priceFields(_ text: String) -> [String: String] {
+        let text = text.precomposedStringWithCompatibilityMapping
+        let label = #"(?i)(?:原[书書])?定\s*[价價]\s*[:：=]?\s*"#
+        let currency = #"人民币|人民幣|CNY|RMB|港币|港幣|HKD|HK\$|新台幣|新臺幣|台幣|臺幣|TWD|NT\$|USD|US\$|¥|\$"#
+        let amount = #"([0-9]{1,7}(?:\.[0-9]{1,2})?)"#
+        let pattern = label + "(?:(" + currency + #")\s*)?"# + amount
+            + #"(?![0-9.])\s*(?:("# + currency + #")|[元圆圓])?(?=\s|$|[，,。；;）)])"#
+        let matches = BookMetadata.captures(pattern,text).compactMap { entry -> (String, Decimal, String)? in
+            guard let value = Decimal(string: entry[1], locale: Locale(identifier: "en_US_POSIX")), value > 0 else { return nil }
+            let codes = ["人民币":"CNY","人民幣":"CNY","CNY":"CNY","RMB":"CNY","¥":"CNY",
+                         "港币":"HKD","港幣":"HKD","HKD":"HKD","HK$":"HKD",
+                         "新台幣":"TWD","新臺幣":"TWD","台幣":"TWD","臺幣":"TWD","TWD":"TWD","NT$":"TWD",
+                         "USD":"USD","US$":"USD"]
+            return (entry[1], value, codes[(entry[0].isEmpty ? entry[2] : entry[0]).uppercased()] ?? "")
+        }
+        guard let first = matches.first, matches.allSatisfy({ $0.1 == first.1 }) else { return [:] }
+        let currencies = Set(matches.map { $0.2 }.filter { !$0.isEmpty })
+        guard currencies.count <= 1 else { return [:] }
+        let amountText = matches.max { $0.0.count < $1.0.count }!.0
+        var fields = ["原书定价": amountText]
+        fields["币种"] = currencies.first
+        return fields
+    }
+
     static func analyse(_ text: String) -> BibliographicAnalysis {
         let normalized = normalize(text)
         let lines = normalized.components(separatedBy:.newlines).map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
@@ -125,7 +149,9 @@ enum BibliographicExtraction {
         // Remove only OCR line-wrap spaces, preserving Latin word boundaries.
         var cv: [String:String] = [:]
         if sawHeader {
-            let description = cip.components(separatedBy:"ISBN").first ?? cip
+            let description = (cip.components(separatedBy:"ISBN").first ?? cip)
+                .replacingOccurrences(of: #"([.。])\s*一(?=[\p{Han}]{2,16}\s*[:：])"#,
+                                      with: "$1—", options: .regularExpression)
             let publication = try? NSRegularExpression(pattern:"([\\p{Han}A-Za-z·]{2,20})\\s*[:：]\\s*([^,，/／—－=]{2,100})\\s*[,，]\\s*([12][0-9]{3})(?:\\s*[.年/-]\\s*(0?[1-9]|1[0-2])(?=[^0-9]|$)月?)?")
             if let match = publication?.firstMatch(in:description,range:NSRange(description.startIndex...,in:description)) {
                 let src = description as NSString, placeStart = match.range.location
@@ -167,20 +193,8 @@ enum BibliographicExtraction {
         if iv["页数"] == nil { iv["页数"] = outside.compactMap { first("^([1-9][0-9]{0,4})\\s*页$",$0) }.first }
         if iv["丛书名"] == nil { iv["丛书名"] = outside.first { $0.range(of:"^[\\p{Han}A-Za-z·]{2,50}(?:丛书|叢書|文库|文庫|书系|書系|论丛|論叢|文丛|文叢|大系|系列)$",options:.regularExpression) != nil } }
 
-        // Read the bibliographic statement verbatim and only infer a number
-        // from an explicit, unambiguous count. A PDF's page total is separate.
-        if let statement = iv["形态项"], iv["页数"] == nil {
-            iv["页数"] = first(#"^(?:(?:[IVXLCDM]+|[0-9]+)\s*[,，]\s*)?([1-9][0-9]{0,5})\s*[页頁]$"#, statement)
-        }
-        let priced = outside.compactMap { line -> [String]? in
-            if line.range(of: #"^(?:原书)?定价[ :：]*"#, options: .regularExpression) == nil { return nil }
-            return BookMetadata.captures(#"^(?:原书)?定价[ :：]*(?:(人民币|CNY|RMB|港币|HKD|NT\$|USD|US\$|￥|¥)\s*)?([0-9]+(?:\.[0-9]{1,2})?)\s*(元|圆|圓)?\s*$"#, line).first
-        }
-        if priced.count == 1, let price = priced.first {
-            iv["原书定价"] = price[1]
-            let currencies = ["人民币":"CNY", "CNY":"CNY", "RMB":"CNY", "港币":"HKD", "HKD":"HKD", "NT$":"TWD", "USD":"USD", "US$":"USD"]
-            iv["币种"] = currencies[price[0]]
-        }
+        iv = BookMetadata.canonical(iv)
+        iv.merge(priceFields(outside.joined(separator: "\n"))) { _, price in price }
         if let edition = editions.last, iv["数字版次"] == nil {
             let digits = ["一":"1","二":"2","三":"3","四":"4","五":"5","六":"6","七":"7","八":"8","九":"9","十":"10"]
             iv["数字版次"] = BookMetadata.numericEdition("第" + (digits[edition[2]] ?? edition[2]) + "版")

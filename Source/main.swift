@@ -356,6 +356,12 @@ if args.count == 2, args[1] == "--region-model-tests" {
         do { _ = try RegionGeometry.pixels(CGRect(x: 0,y: 0,width: 0.001,height: 0.001),width: 100,height: 100); throw ReaderFailure("tiny accepted") } catch let error as ReaderFailure where error.message != "tiny accepted" { checks.append("极小或无效范围拒绝识别") }
         try check(ContentsOCRText.prepare("第一章……12\n第二章 . . . 25\n第三章   36\n第四章 /74")=="第一章\t12\n第二章\t25\n第三章\t36\n第四章\t74","目录点线及空格页码分离，不推测目录层级")
         try check(ContentsOCRText.prepare("\t子项\t@15\n分组标题")=="\t子项\t@15\n分组标题","已有TAB、无跳转分组与物理页定位保持")
+        let scannedContents = "第一節（修訂）……（三十五）\n（六六） 卷首\n八十三　第二節\n\t校記 ── (２０３)\n一、 保留序號"
+        let organizedContents = "第一節（修訂）\t35\n卷首\t66\n第二節\t83\n\t校記\t２０３\n一、 保留序號"
+        try check(ContentsOCRText.prepare(scannedContents) == organizedContents.replacingOccurrences(of: "２０３", with: "203"),
+                  "目录点线、页码括号、前置页码和全角数字整理后保留标题与层级")
+        try check(ContentsOCRText.prepare("目錄 …… 二百零三\n（廿八）條例\n補遺（附註）") == "目錄\t203\n條例\t28\n補遺（附註）",
+                  "转换中文位值与旧式合数，保留标题自身的括注")
         let old = "已有目录\t1\n结尾目录\t2"
         let (value,range) = ContentsOCRText.inserting("识别目录\t3",into: old,at: 0)
         try check((old as NSString).replacingCharacters(in: range,with: value)=="识别目录\t3\n"+old,"识别结果插在光标所在行前，不覆盖选区或旧目录")

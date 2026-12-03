@@ -4,7 +4,8 @@ import Vision
 /// Canonical bibliographic fields; unknown BookInfo keys always survive editing.
 enum BookMetadata {
     static let fields = ["ISBN", "书名", "作者", "版本说明", "丛书名", "出版地", "出版社", "出版日期", "数字版次", "页数", "形态项", "原书定价", "币种", "中图法分类号", "主题词", "SS号", "DX号", "参考文献格式", "摘要"]
-    static let aliases = ["正文页数":"页数", "形态":"形态项", "定价":"原书定价", "中图分类号":"中图法分类号", "版次":"数字版次", "書名":"书名", "叢書名":"丛书名", "出版年月":"出版日期", "頁數":"页数", "總頁數":"页数", "內容簡介":"摘要", "年份": "出版日期", "出版时间": "出版日期", "丛书": "丛书名", "总页数": "页数", "内容提要": "摘要", "内容简介": "摘要", "ISBN号": "ISBN", "DXID": "DX号", "SSID": "SS号"]
+    static let formFields = fields.filter { $0 != "形态项" }
+    static let aliases = ["正文页数":"页数", "正文頁數":"页数", "形態項":"形态项", "原書定價":"原书定价", "參考文獻格式":"参考文献格式", "形态":"形态项", "定价":"原书定价", "中图分类号":"中图法分类号", "版次":"数字版次", "書名":"书名", "叢書名":"丛书名", "出版年月":"出版日期", "頁數":"页数", "總頁數":"页数", "內容簡介":"摘要", "年份": "出版日期", "出版时间": "出版日期", "丛书": "丛书名", "总页数": "页数", "内容提要": "摘要", "内容简介": "摘要", "ISBN号": "ISBN", "DXID": "DX号", "SSID": "SS号"]
     static func canonical(_ input: [String: String]) -> [String: String] {
         var output = input
         for (old, key) in aliases.sorted(by: { $0.key < $1.key }) where output[key, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -26,6 +27,15 @@ enum BookMetadata {
             let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
             output["版本说明"] = captures(#"^[（(](.+)[）)]$"#, clean).first?.first ?? clean
         }
+        if let place = output["出版地"] {
+            output["出版地"] = place.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "—–―−－─-")))
+        }
+        if output["页数", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let statement = output["形态项"],
+           let count = captures(#"^(?:(?:[IVXLCDM]+|[0-9]+)\s*[,，]\s*)?([1-9][0-9]{0,5})\s*[页頁](?:\s*[;；:,，：].*)?$"#,
+                                     statement.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines)).first?.first {
+            output["页数"] = count
+        }
         if let value = output["作者"] { output["作者"] = author(value) }
         return output
     }
@@ -36,8 +46,8 @@ enum BookMetadata {
         let author = info["作者"].flatMap { $0.isEmpty ? nil : $0 + ". " } ?? ""
         let publication = [info["出版地", default: ""], info["出版社", default: ""]]
             .filter { !$0.isEmpty }.joined(separator: "：")
-        let year = String(info["出版日期", default: ""].prefix(4))
-        let imprint = [publication, year].filter { !$0.isEmpty }.joined(separator: "，")
+        let date = info["出版日期", default: ""]
+        let imprint = [publication, date].filter { !$0.isEmpty }.joined(separator: "，")
         return author + title + version + "[M]." + (imprint.isEmpty ? "" : " " + imprint + ".")
     }
 
@@ -172,8 +182,11 @@ enum CopyrightMetadata {
             return Array(Set(book.pages.indices.prefix(10)).union(book.pages.indices.suffix(10))).sorted()
         }
         let copyright = book.pages.indices.filter { book.pages[$0].key.group == 2 }
-        if !copyright.isEmpty { return Array(copyright.prefix(4)) }
-        return Array(0..<min(6, book.pages.count))
+        var pages = copyright.isEmpty ? Array(book.pages.indices.prefix(6)) : Array(copyright.prefix(4))
+        if book.usesPDGNumbering, let back = book.pages.lastIndex(where: { $0.key.group == 7 }), !pages.contains(back) {
+            pages.append(back)
+        }
+        return pages
     }
     static func recognize(book: BookArchive, currentPage: Int? = nil, cached: [Int: String] = [:], options: RecognitionOptions = .saved) throws -> MetadataRecognition {
         var pages = candidates(book, currentPage: currentPage)
@@ -182,14 +195,23 @@ enum CopyrightMetadata {
         }
         var text = "", evidence: [NamingEvidence] = [], notes: [String] = [], visited: [Int] = []
         for page in pages {
+            let group = book.usesPDGNumbering ? book.pages[page].key.group : nil
             let image = try autoreleasepool { try book.pageImage(at:page) }
-            let lines = try BibliographicOCR.lines(image,options:options)
+            var pageOptions = options
+            if (group == 2 || group == 7), options.layout == "vertical" { pageOptions.layout = "auto" }
+            let lines = try BibliographicOCR.lines(image,options:pageOptions)
             if lines.contains(where:{$0.confidence<0.35}) { notes.append("物理第\(page+1)页部分文字识别不清，请核对原图") }
             let fresh = lines.map(\.text).joined(separator:"\n")
             let recognized = fresh.isEmpty ? cached[page] ?? "" : fresh
-            let role = book.usesPDGNumbering ? (book.pages[page].key.group == 0 ? "封面" : book.pages[page].key.group == 1 ? "书名页" : "版权页") : BibliographicExtraction.isCopyright(recognized) ? "版权页" : page == 0 ? "封面" : "书名页"
+            let role = group == 0 ? "封面" : group == 1 ? "书名页" : group == 7 ? "封底"
+                : group == 2 || BibliographicExtraction.isCopyright(recognized) ? "版权页"
+                : page == 0 ? "封面" : page == book.pages.count - 1 ? "书末候选页" : "书名页"
             visited.append(page+1); text += "—— \(role) · 物理第 \(page+1) 页 ——\n"+recognized+"\n"
-            if role == "版权页" || currentPage != nil {
+            if ["封底", "书末候选页"].contains(role) {
+                evidence += BibliographicExtraction.priceFields(recognized).map {
+                    NamingEvidence(field: $0.key, value: $0.value, source: role, page: page + 1, inferred: false)
+                }
+            } else if role == "版权页" || currentPage != nil {
                 let analysis = BibliographicExtraction.analyse(recognized)
                 notes += analysis.notes
                 evidence += analysis.evidence.map { NamingEvidence(field:$0.field,value:$0.value,source:$0.source,page:page+1,inferred:$0.inferred) }
@@ -198,7 +220,7 @@ enum CopyrightMetadata {
                 evidence += values.map { NamingEvidence(field:$0.key,value:$0.value,source:role,page:page+1,inferred:inferred.contains($0.key)) }
             }
         }
-        let ranking = ["CIP著录":0,"出版信息":1,"书名页":2,"封面":3]
+        let ranking = ["CIP著录":0,"出版信息":1,"封底":2,"书名页":3,"封面":4]
         evidence = evidence.enumerated().sorted { a,b in
             let x = ranking[a.element.source,default:4],y = ranking[b.element.source,default:4]
             return x != y ? x<y : a.offset<b.offset

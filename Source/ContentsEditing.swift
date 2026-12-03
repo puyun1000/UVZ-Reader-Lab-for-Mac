@@ -106,6 +106,8 @@ struct FilenameDraft {
     init(book: BookArchive) {
         let source = BookMetadata.canonical(book.metadata)
         metadata = source
+        if metadata["页数", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let count = book.indexedBodyPageCount { metadata["页数"] = String(count) }
         let explicitTitle = source["书名"].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         title = explicitTitle ?? book.title
         author = source["作者"] ?? ""; publisher = source["出版社"] ?? ""

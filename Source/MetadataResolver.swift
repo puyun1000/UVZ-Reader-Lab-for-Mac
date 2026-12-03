@@ -8,7 +8,7 @@ struct MetadataSelection {
 /// Select evidence by explicit bibliography and agreement, never by how much text OCR returned.
 enum MetadataResolver {
     static let storedSources: Set<String> = ["BookInfo.dat","文档信息","当前信息"]
-    static func credible(_ e: NamingEvidence) -> Bool { !e.inferred && ["CIP著录","出版信息","书名页","封面"].contains(e.source) }
+    static func credible(_ e: NamingEvidence) -> Bool { !e.inferred && ["CIP著录","出版信息","书名页","封面","封底","书末候选页","正文页面统计"].contains(e.source) }
     static func usable(_ key: String,_ value: String) -> Bool {
         let value = value.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !value.isEmpty,value.count<=2000 else { return false }
@@ -22,7 +22,7 @@ enum MetadataResolver {
     }
     static func weight(_ e: NamingEvidence) -> Double {
         if e.inferred { return e.source == "文件名" ? 0.6 : 0.7 }
-        switch e.source { case "CIP著录": return 5; case "出版信息": return 4.5; case "书名页": return 3.5; case "封面": return 2.5; default:return 2 }
+        switch e.source { case "CIP著录": return 5; case "出版信息": return 4.5; case "书名页": return 3.5; case "封面": return 2.5; case "封底", "书末候选页": return 3.5; case "正文页面统计": return 1; default:return 2 }
     }
     static func select(original: [String:String],evidence: [NamingEvidence],locked: Set<String> = []) -> MetadataSelection {
         var values = BookMetadata.canonical(original), explanations: [String:String] = [:], uncertain = Set<String>()

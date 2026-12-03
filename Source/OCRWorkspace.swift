@@ -128,7 +128,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
     let canvas = RegionCanvas(frame: .zero)
     let resultText = ChineseTextView()
     let pageField = CenteredTextField()
-    let splitOnImport = NSButton(checkboxWithTitle: "添加时分离末尾页码",target: nil,action: nil)
+    let splitOnImport = NSButton(checkboxWithTitle: "自动整理页码",target: nil,action: nil)
     let append = NSButton(checkboxWithTitle: "连续框选时追加结果",target: nil,action: nil)
     let split = NSSplitView()
     let imageScroll = NSScrollView()
@@ -161,7 +161,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
         canvas.onSelected = { [weak self] in self?.recognizeSelection() }
         let textScroll = ocrTextScroll(resultText,editable: true,font: .monospacedSystemFont(ofSize: 14,weight: .regular))
         append.state = .on; splitOnImport.state = .on
-        let resultTools = NSStackView(views: [append,TextConversion.button(for:resultText),NSView(),button("分离末尾页码",#selector(splitNumbers)),button("清空",#selector(clearResult))]); resultTools.spacing = 6
+        let resultTools = NSStackView(views: [append,TextConversion.button(for:resultText),NSView(),button("整理页码",#selector(splitNumbers)),button("清空",#selector(clearResult))]); resultTools.spacing = 6
         let right = NSStackView(views: [CenteredTextField(labelWithString: "识别结果（可编辑）"),textScroll,resultTools]); right.orientation = .vertical; right.alignment = .leading; right.spacing = 8
         for view in [textScroll,resultTools] { view.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true }
         split.isVertical = true; split.dividerStyle = .thin; split.delegate = self; split.addArrangedSubview(imageScroll); split.addArrangedSubview(right)
@@ -223,7 +223,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
         do {
             let cropped = try RegionGeometry.crop(image,rect: selection)
             invalidate(); recognizing = true; importButton.isEnabled = false
-            let current = token, appendText = append.state == .on, originalText = resultText.string, options = recognitionControls.options
+            let current = token, appendText = append.state == .on, cleanPages = splitOnImport.state == .on, originalText = resultText.string, options = recognitionControls.options
             status.stringValue = "正在识别框选区域（\(cropped.width) × \(cropped.height)）…"
             queue.addOperation { [weak self] in
                 let result = Result { try ContentsRegionRecognizer.recognize(cropped,options:options) }
@@ -231,7 +231,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
                     guard let self,!self.closed,self.token == current else { return }; self.recognizing = false; self.importButton.isEnabled = true
                     switch result {
                     case .success(let value):
-                        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let text = (cleanPages ? ContentsOCRText.prepare(value) : value).trimmingCharacters(in: .newlines)
                         guard !text.isEmpty else { self.status.stringValue = "该区域未识别到文字，请放大或重新框选。"; return }
                         let source = self.resultText.string as NSString
                         let shouldAppend = appendText || self.resultText.string != originalText
@@ -240,7 +240,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
                         self.resultText.insertText((shouldAppend && source.length > 0 ? "\n" : "")+text,replacementRange: insertion)
                         self.resultText.breakUndoCoalescing()
                         self.resultText.setSelectedRange(NSRange(location: (self.resultText.string as NSString).length,length: 0)); self.resultText.scrollRangeToVisible(self.resultText.selectedRange())
-                        self.status.stringValue = "已识别 \(text.count) 字，可校正、分离页码，或继续框选下一列；添加后仍是目录草稿。"
+                        self.status.stringValue = "已识别 \(text.count) 字，可校正、整理页码，或继续框选下一列；添加后仍是目录草稿。"
                     case .failure(let error): self.status.stringValue = error.localizedDescription
                     }
                 }
@@ -297,12 +297,51 @@ enum ContentsRegionRecognizer {
 /// OCR layout cleanup is explicit and reversible; hierarchy and uncertain page numbers remain for review.
 enum ContentsOCRText {
     static func prepare(_ input: String) -> String {
-        let text = input.replacingOccurrences(of: "\r\n",with: "\n").replacingOccurrences(of: "\r",with: "\n")
-        let dots = try! NSRegularExpression(pattern: "[.．·•…⋯。＿_](?:[ \\t]*[.．·•…⋯。＿_])+[ \\t]*((?:cov|bok|leg|fow|!|att|bac|@)?-?[0-9]+)[ \\t]*$",options: .caseInsensitive)
-        return ContentsTextCodec.splitTrailingNumbers(text.components(separatedBy: "\n").map { line in
-            let joined = dots.stringByReplacingMatches(in: line,range: NSRange(location: 0,length: (line as NSString).length),withTemplate: "\t$1")
-            return joined.replacingOccurrences(of: "[ \\t]*[/／][ \\t]*([0-9]+)[ \\t]*$",with: "\t$1",options: .regularExpression)
-        }.joined(separator: "\n")).replacingOccurrences(of: "[ \u{00a0}]+\t",with: "\t",options: .regularExpression)
+        let text = input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let leaders = #"[.．·•…⋯。_＿‐‑‒–—－─-]"#
+        let dotted = "(?:" + leaders + #"(?:[\p{Zs}\t]*"# + leaders + #")+|[…⋯])"#
+        let separator = #"(?:[\p{Zs}\t]*"# + dotted + #"[\p{Zs}\t]*|[\p{Zs}\t]*[/／][\p{Zs}\t]*|[\p{Zs}\t]+)"#
+        let token = #"(?:cov|bok|leg|fow|!|att|bac|@)?(?:[-−－]?[0-9０-９]{1,6}|["# + ChinesePageNumber.characters + #"]{1,12})"#
+        let parenthesized = #"[（(][\p{Zs}\t]*("# + token + #")[\p{Zs}\t]*[）)]"#
+        let suffix = #"^(.+?)(?:"# + separator + "(" + token + ")|(?:" + separator + ")?" + parenthesized + #")[\p{Zs}\t]*$"#
+        let prefix = #"^[\p{Zs}\t]*(?:"# + parenthesized + #"[\p{Zs}\t]*(?:"# + separator + ")?|(" + token + ")" + separator + #")(.+?)\s*$"#
+        let trailing = try! NSRegularExpression(pattern: suffix, options: .caseInsensitive)
+        let leading = try! NSRegularExpression(pattern: prefix, options: .caseInsensitive)
+        let trailingLeaders = try! NSRegularExpression(pattern: "[ \\t]*" + dotted + "[ \\t]*$")
+        let leadingLeaders = try! NSRegularExpression(pattern: "^[ \\t]*" + dotted + "[ \\t]*")
+        func normalized(_ raw: String) -> String? {
+            let text = raw.precomposedStringWithCompatibilityMapping.replacingOccurrences(of: "−", with: "-")
+            let type = String(text.prefix(while: { $0.isASCII && ($0.isLetter || "@!".contains($0)) }))
+            let value = String(text.dropFirst(type.count))
+            if Int(value) != nil { return type + value }
+            return ChinesePageNumber.parse(value).map { type + $0 }
+        }
+        func groups(_ pattern: NSRegularExpression, _ line: String) -> [String]? {
+            let source = line as NSString
+            guard let match = pattern.firstMatch(in: line, range: NSRange(location: 0, length: source.length)) else { return nil }
+            return (1..<match.numberOfRanges).map {
+                let range = match.range(at: $0)
+                return range.location == NSNotFound ? "" : source.substring(with: range)
+            }
+        }
+        func title(_ text: String, removing pattern: NSRegularExpression) -> String {
+            pattern.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        return text.components(separatedBy: "\n").map { line in
+            let indentation = line.prefix(while: { $0 == "\t" })
+            let body = String(line.dropFirst(indentation.count))
+            if body.hasSuffix("\t") { return line }
+            if let match = groups(trailing, body), let page = normalized(match[1].isEmpty ? match[2] : match[1]) {
+                let heading = title(match[0], removing: trailingLeaders)
+                if !heading.isEmpty { return String(indentation) + heading + "\t" + page }
+            }
+            if let match = groups(leading, body), let page = normalized(match[0].isEmpty ? match[1] : match[0]) {
+                let heading = title(match[2], removing: leadingLeaders)
+                if !heading.isEmpty { return String(indentation) + heading + "\t" + page }
+            }
+            return line
+        }.joined(separator: "\n")
     }
     static func inserting(_ text: String,into source: String,at caret: Int) -> (String,NSRange) {
         let value = source as NSString, location = min(value.length,max(0,caret))

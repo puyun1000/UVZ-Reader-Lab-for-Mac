@@ -171,11 +171,16 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                           "单本窗口左侧显示分组字段，右侧保留原页")
                 try check(nameRect.minX <= titleRect.minX + 5 && nameRect.width > originalRect.width && nameRect.maxY < originalRect.minY,
                           "单本命名及最终文件名横跨底部")
-                info.proofEntry.picker.selectItem(withTitle: "数字版次")
-                info.proofEntry.value.stringValue = "第１版"
-                info.proofEntry.adopt.performClick(nil)
+                let editionField = info.fields[info.keys.firstIndex(of: "数字版次")!]
+                editionField.stringValue = "第１版"
+                info.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: editionField))
+                let dateField = info.fields[info.keys.firstIndex(of: "出版日期")!]
+                dateField.stringValue = "2024.08"
+                info.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: dateField))
                 try check(info.metadataSnapshot["数字版次"] == "第1版" && !info.nameField.stringValue.contains("版"),
-                          "单本从原页区采用第一版，文件名省略版次")
+                          "单本文件名省略第一版")
+                try check(!info.keys.contains("形态项") && info.metadataSnapshot["参考文献格式"]?.contains("2024.08") == true,
+                          "单本表单统一正文页数，引文更新到出版月份")
                 try captureWorkflowWindow(info.window, to: output.deletingPathExtension().appendingPathExtension("single.png"))
                 info.close()
                 guard let url = batch?.items.first?.url else { throw ReaderFailure("缺少测试用 UVZ") }

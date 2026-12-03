@@ -11,7 +11,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     private var markedAtOpen: Bool { VectorFilename.hasMarker(book.url.deletingPathExtension().lastPathComponent) }
     let nameField = CenteredTextField(), templateField = CenteredTextField(), style = NSPopUpButton()
     private static let longFields = ["参考文献格式", "摘要"]
-    let keys = BookMetadata.fields.filter { !RenameSheet.longFields.contains($0) }
+    let keys = BookMetadata.formFields.filter { !RenameSheet.longFields.contains($0) }
     let fields: [NSTextField]
     let citationView = ChineseTextView(), abstractView = ChineseTextView(), recognitionText = ChineseTextView(), extractionText = ChineseTextView()
     let infoTable = NSTableView(), sourceTable = NSTableView(), infoSplit = NSSplitView()
@@ -26,7 +26,6 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     private let resetVector = NSButton(title: "恢复自动", target: nil, action: nil)
     private let templateHelp = CenteredTextField(wrappingLabelWithString: "")
     private let footerStatus = NSStackView()
-    let proofEntry = NamingProofEntry()
     let recognitionControls = RecognitionControls()
     private let recognizeButton = NSButton(title: "识别并交叉核对", target: nil, action: nil)
     private let saveButton = NSButton(title: "保存并重命名", target: nil, action: nil)
@@ -43,6 +42,8 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     private var namingStyles = NamingPreferences.styles()
     private(set) var templateWindow: NamingTemplateWindow?
     private var nameEdited = false
+    private var automaticallyGeneratesCitation = false
+    private var citationWasAutomatic = false
     private var autoChanges: [String:(String,String)] = [:]
     private var selectionExplanations: [String:String] = [:]
     private var uncertainKeys = Set<String>()
@@ -52,6 +53,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     var onClose: (() -> Void)?
     var metadataSnapshot: [String: String] {
         var values = Dictionary(uniqueKeysWithValues: zip(keys, fields.map(\.stringValue)))
+        values["形态项"] = original["形态项"]
         values["出版日期"] = BookMetadata.date(values["出版日期"] ?? "")
         for key in Self.longFields {
             values[key] = longValue(key).components(separatedBy: .newlines)
@@ -63,7 +65,8 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     init(book: BookArchive) {
         self.book = book
         let draft = FilenameDraft(book: book); original = draft.values
-        fields = BookMetadata.fields.filter { !RenameSheet.longFields.contains($0) }.map { CenteredTextField(string: draft.values[$0] ?? "") }
+        automaticallyGeneratesCitation = original["参考文献格式", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        fields = BookMetadata.formFields.filter { !RenameSheet.longFields.contains($0) }.map { CenteredTextField(string: draft.values[$0] ?? "") }
         custom = draft.values.keys.filter { !BookMetadata.fields.contains($0) }.sorted().map { ($0, draft.values[$0]!) }
         super.init()
         window.title = "图书信息与重命名 — " + book.title
@@ -107,18 +110,10 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         resultsButton.isEnabled = false
         let proof = column([
             row([heading("原页核对"), NSView(), button("识别此页", #selector(recognizeChosenPage)), resultsButton]),
-            originalPreview, proofEntry
+            originalPreview
         ])
         proof.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 0)
         originalPreview.titleVisible = false
-        proofEntry.read = { [weak self] key in self?.metadataSnapshot[key] ?? "" }
-        proofEntry.write = { [weak self] key, value in
-            guard let self else { return }
-            self.setValue(value, for: key)
-            self.editedKeys.insert(key)
-            self.refreshName()
-        }
-        proofEntry.refresh()
         originalPreview.setContentHuggingPriority(.defaultLow, for: .vertical)
         infoSplit.isVertical = true
         infoSplit.dividerStyle = .thin
@@ -307,6 +302,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         window.makeFirstResponder(nil)
         guard let draft = BookMetadata.citationDraft(metadataSnapshot) else { show(ReaderFailure("请先填写书名。")); return }
         citationView.string = draft
+        automaticallyGeneratesCitation = false
         editedKeys.insert("参考文献格式")
     }
 
@@ -358,7 +354,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         if notification.object as? NSTextField === templateField { style.selectItem(at:namingStyles.count); refreshName() }
         if notification.object as? NSTextField === nameField { nameEdited = true }
         if let field = notification.object as? NSTextField, let index = fields.firstIndex(where: { $0 === field }) {
-            editedKeys.insert(keys[index]); proofEntry.refresh(); refreshName()
+            editedKeys.insert(keys[index]); refreshName()
         }
     }
     func controlTextDidEndEditing(_ notification: Notification) {
@@ -385,6 +381,9 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     var selectedPattern: String { selectedStyleID == "draft" ? templateField.stringValue : NamingPreferences.pattern(selectedStyleID,metadata:metadataSnapshot) }
     @objc func styleChanged() { if selectedStyleID != "draft" { AppSettings().set(selectedStyleID,"namingStyle") }; nameEdited = false; refreshName() }
     private func refreshName() {
+        if automaticallyGeneratesCitation {
+            citationView.string = BookMetadata.citationDraft(metadataSnapshot) ?? ""
+        }
         let custom = selectedStyleID == "draft"
         templateField.isHidden = !custom
         templateHelp.isHidden = !custom
@@ -406,11 +405,15 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     }
     func textDidChange(_ notification: Notification) {
         if notification.object as? NSTextView === abstractView { editedKeys.insert("摘要") }
-        else if notification.object as? NSTextView === citationView { editedKeys.insert("参考文献格式") }
+        else if notification.object as? NSTextView === citationView {
+            automaticallyGeneratesCitation = false
+            editedKeys.insert("参考文献格式")
+        }
     }
     @objc func adoptSource() {
         guard recognitionSources.indices.contains(sourceTable.selectedRow) else { return }
         let e = recognitionSources[sourceTable.selectedRow]
+        if e.field == "参考文献格式" { automaticallyGeneratesCitation = false }
         setValue(e.value, for: e.field)
         if let page = e.page { originalPreview.showPage(page - 1); evidencePopover.performClose(nil) }
         editedKeys.insert(e.field); extracted[e.field] = e.value; selectionExplanations[e.field] = "手工采用"+e.source; uncertainKeys.remove(e.field); refreshName(); updateSummary(added:[])
@@ -418,6 +421,9 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     @objc func undoAutomatic() {
         for (key,pair) in autoChanges where !editedKeys.contains(key) {
             if (keys.firstIndex(of: key).map { fields[$0].stringValue } ?? longValue(key)) == pair.1 { setValue(pair.0, for: key) }
+        }
+        if !editedKeys.contains("参考文献格式"), autoChanges["参考文献格式"] != nil {
+            automaticallyGeneratesCitation = citationWasAutomatic
         }
         autoChanges = [:]; refreshName(); message.stringValue = "已撤回最近一次自动调整；手工修改保留。尚未保存的内容不会影响原书。"
     }
@@ -471,20 +477,25 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         for key in keys where book.metadata[key,default:""].isEmpty && !before[key,default:""].isEmpty && !editedKeys.contains(key) && !recognitionSources.contains(where:{$0.field == key && $0.source == "文件名"}) {
             recognitionSources.append(NamingEvidence(field:key,value:before[key]!,source:"文件名",page:nil,inferred:true))
         }
-        let selection = MetadataResolver.select(original:before,evidence:recognitionSources,locked:editedKeys)
+        var current = before
+        if automaticallyGeneratesCitation { current.removeValue(forKey: "参考文献格式") }
+        citationWasAutomatic = automaticallyGeneratesCitation
+        let selection = MetadataResolver.select(original: current, evidence: recognitionSources, locked: editedKeys)
         extracted = selection.values; selectionExplanations = selection.explanations; uncertainKeys = selection.uncertain; autoChanges = [:]
-        for (key,value) in selection.values where value != before[key,default:""] && !editedKeys.contains(key) {
+        for (key,value) in selection.values where BookMetadata.formFields.contains(key) &&
+            value != before[key,default:""] && !editedKeys.contains(key) {
+            if key == "参考文献格式" { automaticallyGeneratesCitation = false }
             autoChanges[key] = (before[key,default:""],value)
             setValue(value, for: key)
         }
         // Show actual evidence on demand, grouped by field. Low-quality layout guesses remain labelled.
         recognitionSources = recognitionSources.enumerated().sorted { a,b in let x = BookMetadata.fields.firstIndex(of:a.element.field) ?? 99,y = BookMetadata.fields.firstIndex(of:b.element.field) ?? 99; return x != y ? x<y : a.offset<b.offset }.map(\.element)
-        sourceTable.reloadData(); proofEntry.refresh(); refreshName(); updateSummary(added:Set(autoChanges.keys)); resultsButton.isEnabled = true
+        sourceTable.reloadData(); refreshName(); updateSummary(added:Set(autoChanges.keys)); resultsButton.isEnabled = true
         if let page = recognitionSources.first(where: { $0.page != nil && $0.source == "出版信息" })?.page { originalPreview.showPage(page - 1) }
         message.textColor = .secondaryLabelColor; message.stringValue = autoChanges.isEmpty ? "已自动比对；没有需要替换的字段。" : "已自动调整："+BookMetadata.fields.filter {autoChanges[$0] != nil}.joined(separator:"、")+"。请核对后保存，也可撤回调整。"
     }
     private func updateSummary(added: Set<String>) {
-        extractionText.string = BookMetadata.fields.compactMap { key -> String? in
+        extractionText.string = BookMetadata.formFields.compactMap { key -> String? in
             guard let value = extracted[key],!value.isEmpty else { return nil }
             let change = autoChanges[key].map { "\n    原值："+($0.0.isEmpty ? "空缺" : $0.0) } ?? ""
             return key+"："+value+change+"\n    "+(selectionExplanations[key] ?? "等待比对")+(uncertainKeys.contains(key) ? "；请核对" : "")
@@ -575,7 +586,7 @@ enum NamingFormLayout {
             heading("出版与形态"),
             pair(view("出版地"), view("出版社")),
             pair(view("出版日期"), view("数字版次")),
-            pair(view("页数"), view("形态项")),
+            view("页数"),
             pair(view("原书定价"), view("币种"))
         ])
         let classification = column([
@@ -627,43 +638,5 @@ final class NamingDisclosure: NSStackView {
     private func updateIndicator() {
         toggle.image = NSImage(systemSymbolName: body.isHidden ? "chevron.right" : "chevron.down",
                                accessibilityDescription: body.isHidden ? "折叠" : "已展开")
-    }
-}
-
-/// Enter a value while looking at its source page without leaving the preview.
-final class NamingProofEntry: NSStackView {
-    private let keys = ["出版日期", "数字版次", "作者", "原书定价", "页数"]
-    let picker = NSPopUpButton()
-    let value = CenteredTextField()
-    let adopt = NSButton(title: "采用", target: nil, action: nil)
-    var read: ((String) -> String)?
-    var write: ((String, String) -> Void)?
-
-    init() {
-        super.init(frame: .zero)
-        spacing = 7
-        alignment = .centerY
-        picker.addItems(withTitles: keys.map(BookMetadata.label))
-        picker.setAccessibilityLabel("当前核对字段")
-        picker.target = self
-        picker.action = #selector(refresh)
-        value.setAccessibilityLabel("原页核对值")
-        adopt.bezelStyle = .rounded
-        adopt.target = self
-        adopt.action = #selector(apply)
-        for view in [picker, value, adopt] { addArrangedSubview(view) }
-    }
-
-    required init(coder: NSCoder) { fatalError("init(coder:)") }
-
-    private var key: String? { keys.indices.contains(picker.indexOfSelectedItem) ? keys[picker.indexOfSelectedItem] : nil }
-
-    @objc func refresh() { if let key { value.stringValue = read?(key) ?? "" } }
-
-    @objc private func apply() {
-        guard let key else { return }
-        window?.makeFirstResponder(nil)
-        write?(key, value.stringValue)
-        refresh()
     }
 }

@@ -25,6 +25,7 @@ struct NamingProposal: Encodable {
     var fingerprint: String
     let selection: MetadataSelection
     var precision: PDFPrecision.Result? = nil
+    var automaticallyGeneratesCitation = false
     private enum CodingKeys: String, CodingKey {
         case metadata, evidence, pages, notes, originalMetadata, fingerprint, precision
     }
@@ -190,8 +191,14 @@ enum BatchNaming {
     }
     static func merge(original: [String:String], evidence: [NamingEvidence], pages: [NamingPage] = [], notes: [String] = [], fingerprint: String = "") -> NamingProposal {
         let original = BookMetadata.canonical(original)
-        let selection = MetadataResolver.select(original:original,evidence:evidence)
-        return NamingProposal(metadata:selection.values,evidence:evidence,pages:pages,notes:notes,originalMetadata:original,fingerprint:fingerprint,selection:selection)
+        var selection = MetadataResolver.select(original:original,evidence:evidence)
+        let generateCitation = selection.values["参考文献格式", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if generateCitation, let citation = BookMetadata.citationDraft(selection.values) {
+            selection.values["参考文献格式"] = citation
+            selection.explanations["参考文献格式"] = "根据图书信息生成"
+        }
+        return NamingProposal(metadata:selection.values,evidence:evidence,pages:pages,notes:notes,originalMetadata:original,
+                              fingerprint:fingerprint,selection:selection,automaticallyGeneratesCitation:generateCitation)
     }
     static func pageValues(_ lines: [PageInspection.EvidenceLine], role: String, anchors: [String:String]) -> ([String:String],Set<String>) {
         let text = TextRecognition.ordered(lines).map(\.text).joined(separator:"\n")
@@ -247,6 +254,7 @@ enum BatchNaming {
                 for (group,role) in [(0,"封面"),(1,"书名页"),(2,"版权页")] {
                     for index in indices.filter({book.pages[$0].key.group == group}).prefix(group == 2 ? 3 : group == 1 ? 2 : 1) { selected.append((index,role)) }
                 }
+                if let back = book.pages.lastIndex(where: { $0.key.group == 7 }) { selected.append((back, "封底")) }
                 if book.pages.filter({$0.key.group == 1}).count > 1 { notes.append("多张书名页，需核对卷册或合订信息") }
             }
             if source.pdf != nil {
@@ -264,7 +272,9 @@ enum BatchNaming {
                             return (native, [PageInspection.EvidenceLine](), true)
                         }
                         progress("识别\(declaredRole)（物理\(index+1)）")
-                        let lines = try BibliographicOCR.lines(source.image(at:index),options:options)
+                        var pageOptions = options
+                        if ["版权页", "封底"].contains(declaredRole), options.layout == "vertical" { pageOptions.layout = "auto" }
+                        let lines = try BibliographicOCR.lines(source.image(at:index),options:pageOptions)
                         return (TextRecognition.ordered(lines).map(\.text).joined(separator:"\n"),lines,false)
                     }
                     let (text,lines,textLayer) = page
@@ -278,6 +288,11 @@ enum BatchNaming {
                         let analysis = BibliographicExtraction.analyse(text)
                         notes += analysis.notes.map { "物理\(index+1)页："+$0 }
                         for value in analysis.evidence { evidence.append(NamingEvidence(field:value.field,value:value.value,source:value.source,page:index+1,inferred:value.inferred)) }
+                    } else if role == "封底" || (role == "候选页" && index == source.pageCount - 1) {
+                        let priceSource = role == "封底" ? role : "书末候选页"
+                        for (key, value) in BibliographicExtraction.priceFields(text) {
+                            evidence.append(NamingEvidence(field: key, value: value, source: priceSource, page: index + 1, inferred: false))
+                        }
                     } else if role != "候选页" {
                         let (values,inferred) = pageValues(lines,role:role,anchors:anchors)
                         for (key,value) in values where !value.isEmpty { evidence.append(NamingEvidence(field:key,value:value,source:role,page:index+1,inferred:inferred.contains(key))) }
@@ -296,6 +311,11 @@ enum BatchNaming {
         }.map(\.element)
         guard try fingerprint(url,cancelled:cancelled) == before else { throw ReaderFailure("图书在分析期间发生变化，请重新分析。") }
         if cancelled() { throw ReaderFailure("已停止分析。") }
+        if original["页数", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !evidence.contains(where: { $0.field == "页数" && MetadataResolver.usable("页数", $0.value) }),
+           let count = source.book?.indexedBodyPageCount {
+            evidence.append(NamingEvidence(field: "页数", value: String(count), source: "正文页面统计", page: nil, inferred: false))
+        }
         var proposal = merge(original:original,evidence:evidence,pages:pages,notes:notes,fingerprint:before)
         proposal.precision = precision
         return proposal
@@ -353,11 +373,11 @@ enum BatchNaming {
     }
     static func csv(_ items: [BatchNamingItem]) -> String {
         func quote(_ value: String) -> String { "\""+value.replacingOccurrences(of:"\"",with:"\"\"")+"\"" }
-        let headers = ["原路径","规范名称建议","最终名称","状态","核对提示"]+BookMetadata.fields
+        let headers = ["原路径","规范名称建议","最终名称","状态","核对提示"]+BookMetadata.formFields
         var rows = [headers.map(quote).joined(separator:",")]
         for item in items {
             let p = item.proposal
-            let values = [item.originalURL.path,p?.suggestedName ?? "",item.displayName,item.status,p?.reviewReasons.joined(separator:"；") ?? ""]+BookMetadata.fields.map { p?.metadata[$0] ?? "" }
+            let values = [item.originalURL.path,p?.suggestedName ?? "",item.displayName,item.status,p?.reviewReasons.joined(separator:"；") ?? ""]+BookMetadata.formFields.map { p?.metadata[$0] ?? "" }
             rows.append(values.map(quote).joined(separator:","))
         }
         return "\u{feff}"+rows.joined(separator:"\r\n")+"\r\n"
