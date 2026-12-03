@@ -1,7 +1,42 @@
 {
-  "auditedOn": "2026-11-30",
+  "auditedOn": "2026-12-03",
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
+    {
+      "version": "0.28.5",
+      "status": "original-release",
+      "sourceCommit": "0b9e4613a2ba6ea82647a4f50b0e1309a8829943",
+      "releaseId": 467176347,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.28.5",
+      "publishedAt": "2026-12-03T02:37:21Z",
+      "releaseNotes": "- 改善繁体竖排目录识别，将标题、引导点线和页码分别处理。自动整理目录时去掉点线和页码括号，将前置页码移到行尾，并将可辨认的汉字页码转成阿拉伯数字。\n- 单本与批量命名统一使用正文页数，缺少记录时根据已收录的 UVZ 正文页补填。出版地清理分隔破折号，并从版权页、封底等页面提取明确标出的原书定价。\n- 缺少参考文献格式时按当前图书信息生成，有出版月份时保留月份。简化两处原页核对区。\n\n通过 477 项功能检查、103 项原生界面检查和 13 项 Quick Look 控制器检查。\n\n适用于 Apple 芯片 Mac、macOS 14 或更新版本。临时签名，未经 Apple 公证。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.28.5-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "74eb537001e821012095663371aa287007d6f3dc33917253ed0f50e9835f58b9",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.28.5/UVZReaderLab-0.28.5-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.28.5-macOS-arm64.dmg",
+          "bytes": 13469245,
+          "sha256": "288d12deda3fed9f2b982c58f2f341ae209e3bdd6c01ac2038609e2283e40b65",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.28.5/UVZReaderLab-0.28.5-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.28.5-verification.json",
+          "bytes": 2393,
+          "sha256": "7b068aac8cf1fe052cb7e15048d752ab3f99b3b003e8972dffa15cc791e9e075",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.28.5/UVZReaderLab-0.28.5-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.28.5.zip",
+          "bytes": 20733743,
+          "sha256": "630913c07afa48261c99659a479e76001242f0e6637bb046e5a1eb5f8a6a6766",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.28.5/UVZReaderLab-0.28.5.zip"
+        }
+      ]
+    },
     {
       "version": "0.28.4",
       "status": "original-release",
