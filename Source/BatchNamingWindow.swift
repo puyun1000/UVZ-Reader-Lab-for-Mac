@@ -279,7 +279,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let listHint = CenteredTextField(labelWithString: "拖出选框可勾选多本")
         listHint.textColor = .secondaryLabelColor
         listHint.font = .systemFont(ofSize: 11)
-        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(), button("展开书单", #selector(toggleBookList))])
+        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(), button("检索与导入题录…", #selector(openCatalog)), button("展开书单", #selector(toggleBookList))])
         formatRow.spacing = 6
         let books = verticalStack([formatRow, list], spacing: 6)
         list.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -484,6 +484,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     }
     @objc func rescanFolder() { if let folder,!isApplying { loadFolder(folder) } }
     func loadFolder(_ url: URL) {
+        catalog?.close()
         guard !isApplying, !bookmarkFlowActive else { return }; stopAnalysis(); folder = url; folderLabel.stringValue = url.path; folderLabel.toolTip = url.path
         items = []; selectedIndex = nil; planIssues = [:]; lastPages = [:]; table.reloadData(); loadDetails()
         let token = UUID(), deep = recursive.state == .on; generation = token; isAnalysing = true; updateControls(); note.stringValue = "正在扫描文件夹…"
@@ -582,6 +583,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         guard notification.object as? NSTableView === table else { return }
         let next = items.indices.contains(table.selectedRow) ? table.selectedRow : nil
         guard selectedIndex != next else { return }
+        catalog?.close()
         if let url = bookPreview.url { lastPages[url] = bookPreview.page }
         window.makeFirstResponder(table)
         selectedIndex = next
@@ -786,6 +788,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     private func updateField(_ key: String, value: String, reflectEditor: Bool = false) {
         guard let index = selectedIndex, let item = selectedItem, item.proposal != nil,
               item.outcome == nil, !isApplying else { return }
+        item.manuallyEdited.insert(key)
         let normalized = BookMetadata.canonical([key: value])[key] ?? value
         item.proposal?.metadata[key] = normalized.components(separatedBy: .newlines).joined(separator: " ")
         if key == "参考文献格式" {
@@ -848,6 +851,49 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         guard let index = selectedIndex,let proposal = items[index].proposal,!proposal.pages.isEmpty,!window.hasDocumentDialog else { return }
         let controller = NamingSourceWindow(url:items[index].url,proposal:proposal); sourceWindow = controller
         controller.onClosed = { [weak self] in self?.sourceWindow = nil }; controller.show(on:window)
+    }
+    private(set) var catalog:CatalogWindow?
+    @objc func openCatalog(){
+        if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
+        guard let item=selectedItem,let before=item.proposal?.metadata,item.outcome==nil,!isApplying else {
+            note.stringValue="请先选择已分析且尚未保存的图书。";return
+        }
+        window.makeFirstResponder(nil)
+        let controller=CatalogWindow(fields:before,title:item.url.lastPathComponent,isBatch:true)
+        controller.onApply={ [weak self,weak item] values in
+            guard let self,let item,!self.closed,!self.isApplying,self.selectedItem===item,item.proposal?.metadata==before,item.outcome==nil else {return false}
+            for (k,v) in values { self.updateField(k,value:v,reflectEditor:true) }
+            self.updateControls()
+            return true
+        }
+        controller.onBatch={ [weak self,weak item] records in
+            guard let self,let item,self.selectedItem===item,!self.isApplying,!self.isAnalysing,!self.closed else {return "请等分析完成，并选中打开此窗口时的图书。"}
+            let changes=CatalogRecord.matchesForList(records,items:self.items)
+            guard !changes.isEmpty else {return "没有可安全补齐的缺项。请核对 ISBN、书名、版次或重复记录。"}
+            let dialog=NSAlert()
+            dialog.messageText="补齐 \(changes.count) 本书的草稿？"
+            dialog.informativeText="仅处理 ISBN 和书名相符、题录唯一且没有冲突的未勾选图书。跳过已核对项、已有值和推算的 SS 号。不会自动勾选或改写文件。"
+            let area=NSScrollView(frame:NSRect(x:0,y:0,width:440,height:165))
+            let summary=NSTextView(frame:area.bounds);summary.isEditable=false;summary.isVerticallyResizable=true
+            summary.textContainer?.widthTracksTextView=true
+            summary.string=changes.map{ self.items[$0.0].url.lastPathComponent+"\n"+$0.1.keys.sorted().map{BookMetadata.label($0)}.joined(separator:"、") }.joined(separator:"\n\n")
+            area.hasVerticalScroller=true;area.documentView=summary;dialog.accessoryView=area
+            dialog.addButton(withTitle:"补齐草稿");dialog.addButton(withTitle:"取消")
+            guard dialog.runModal() == .alertFirstButtonReturn else {return "已取消，草稿未变更。"}
+            for (i,values) in changes {
+                guard var info=self.items[i].proposal else {continue}
+                info.metadata.merge(values){_,new in new}
+                if values["参考文献格式"] != nil {info.automaticallyGeneratesCitation=false}
+                else if info.automaticallyGeneratesCitation {info.metadata["参考文献格式"]=BookMetadata.citationDraft(info.metadata)}
+                self.items[i].proposal=info
+            }
+            self.reloadRows(IndexSet(changes.map{$0.0}));self.loadDetails();self.updateControls()
+            self.note.stringValue="题录已补齐 \(changes.count) 本，请核对后勾选。"
+            self.catalog?.close()
+            return "完成"
+        }
+        controller.onClose={ [weak self] in self?.catalog=nil }
+        catalog=controller;controller.show(on:window)
     }
     @objc func supplementBookmarks() {
         guard !isApplying, !isAnalysing, !bookmarkFlowActive, !window.hasDocumentDialog,
@@ -1010,7 +1056,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     }
     @objc func closeWindow() {
         if bookmarkFlowActive { window.bringDocumentDialogForward(); return }
-        if isApplying { stop(); return }; closed = true; stopAnalysis(); bookPreview.load(nil); sourceWindow?.closeWindow(); templateWindow?.close(); window.orderOut(nil); onClosed?()
+        if isApplying { stop(); return }; closed = true; catalog?.close(); stopAnalysis(); bookPreview.load(nil); sourceWindow?.closeWindow(); templateWindow?.close(); window.orderOut(nil); onClosed?()
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { closeWindow(); return false }
 }

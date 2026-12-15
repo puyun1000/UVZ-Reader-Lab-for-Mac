@@ -84,7 +84,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         recognizeButton.target = self
         recognizeButton.action = #selector(recognizeCopyright)
         recognizeButton.bezelStyle = .rounded
-        let top = row([old, NSView(), recognizeButton, button("识别选项…", #selector(showRecognitionOptions))])
+        let top = row([old, NSView(), button("检索与导入题录…", #selector(openCatalog)), recognizeButton, button("识别选项…", #selector(showRecognitionOptions))])
 
         for (key, field) in zip(keys, fields) {
             field.delegate = self
@@ -390,6 +390,25 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         if !custom { templateField.stringValue = selectedPattern }
         if !nameEdited,let name = try? FilenameTemplate.render(selectedPattern,metadata:metadataSnapshot) { nameField.stringValue = name; if isPDF { updateVectorName() } }
     }
+    private(set) var catalog:CatalogWindow?
+    @objc func openCatalog(){
+        if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
+        guard !busy,!recognitionRunning else {message.stringValue="请等当前识别或保存完成。";return}
+        window.makeFirstResponder(nil)
+        let before=metadataSnapshot
+        let controller=CatalogWindow(fields:before,title:book.title)
+        controller.onApply={ [weak self] fields in
+            guard let self,!self.busy,!self.closed,!self.recognitionRunning,self.metadataSnapshot==before else {return false}
+            for (k,v) in fields { self.setValue(v,for:k);self.editedKeys.insert(k);self.autoChanges[k]=nil }
+            if fields["参考文献格式"] != nil {self.automaticallyGeneratesCitation=false}
+            self.refreshName()
+            self.footerStatus.isHidden=false;self.message.textColor = .secondaryLabelColor
+            self.message.stringValue="已填入 \(fields.count) 个题录字段，尚未保存。"
+            return true
+        }
+        controller.onClose={ [weak self] in self?.catalog=nil }
+        catalog=controller;controller.show(on:window)
+    }
     @objc func generateName() {
         window.makeFirstResponder(nil)
         do { nameField.stringValue = try FilenameTemplate.render(selectedPattern,metadata:metadataSnapshot); if isPDF { updateVectorName() }; nameEdited = false; message.textColor = .secondaryLabelColor; message.stringValue = "已更新最终文件名" }
@@ -522,7 +541,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
             AppSettings().set(keep, "preserveFileDates"); busy = false; close()
         } catch { show(error) }
     }
-    @objc func close() { guard !busy else { return }; closed = true; evidencePopover.performClose(nil); recognitionPopover.performClose(nil); reviewWindow?.window.close(); templateWindow?.close(); NativeDialog.dismiss(window); onClose?() }
+    @objc func close() { guard !busy else { return }; closed = true; catalog?.close(); evidencePopover.performClose(nil); recognitionPopover.performClose(nil); reviewWindow?.window.close(); templateWindow?.close(); NativeDialog.dismiss(window); onClose?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { close(); return false }
 }
 /// Shared layout for the editable book record in both naming windows.

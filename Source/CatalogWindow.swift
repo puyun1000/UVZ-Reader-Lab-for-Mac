@@ -1,0 +1,167 @@
+import AppKit
+
+/// One review window per draft. The parent checks the original target again on adoption.
+final class CatalogWindow:NSObject,NSWindowDelegate {
+    private final class TopClipView:NSClipView {override var isFlipped:Bool {true}}
+    typealias Fields = CatalogRecord.Fields
+    let window=ChineseWindow(contentRect:NSRect(x:0,y:0,width:880,height:600),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+    private let original:Fields
+    private let query=CenteredTextField()
+    private let results=NSPopUpButton()
+    private let list=NSScrollView()
+    var visibleFields:Int { choices.values.filter{ !$0.visibleRect.isEmpty }.count }
+    private let status=NSTextField(wrappingLabelWithString:"")
+    private let message=NSTextField(wrappingLabelWithString:"")
+    private let apply=NSButton(title:"填入草稿",target:nil,action:nil)
+    private let batch=NSButton(title:"匹配书单…",target:nil,action:nil)
+    private var choices=[String:NSButton]()
+    private var browser:CatalogBrowser?
+    private(set) var records=[CatalogRecord]()
+    var onApply:((Fields)->Bool)?
+    var onBatch:(([CatalogRecord])->String)?
+    var onClose:(()->Void)?
+    static func embed(_ view:NSView,in window:NSWindow) {
+        let box=NSView();window.contentView=box;box.addSubview(view);view.translatesAutoresizingMaskIntoConstraints=false
+        NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo:box.leadingAnchor,constant:18),
+            view.trailingAnchor.constraint(equalTo:box.trailingAnchor,constant:-18),
+            view.topAnchor.constraint(equalTo:box.topAnchor,constant:16),view.bottomAnchor.constraint(equalTo:box.bottomAnchor,constant:-16)])
+    }
+    init(fields:Fields,title:String,isBatch:Bool=false) {
+        original=fields
+        super.init()
+        window.title="检索与导入题录 — "+title;window.isReleasedWhenClosed=false;window.delegate=self
+        window.minSize=NSSize(width:760,height:480)
+        query.stringValue=CatalogRecord.isbn(fields["ISBN"]) ?? fields["书名"] ?? ""
+        query.placeholderString="ISBN 或书名";query.setAccessibilityLabel("检索词")
+        query.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        let top=NamingFormLayout.row([query,NSButton(title:"浙图读秀…",target:self,action:#selector(online)),
+            NSButton(title:"粘贴题录",target:self,action:#selector(pasteRecord)),
+            NSButton(title:"导入文件…",target:self,action:#selector(openFile))])
+        results.target=self;results.action = #selector(render)
+        results.cell?.lineBreakMode = .byTruncatingTail
+        results.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        results.addItem(withTitle:"等待题录");results.isEnabled=false
+        message.stringValue="可粘贴单条题录或带表头的表格，支持 UTF-8、GBK 文本和 BookInfo.dat。"
+        message.textColor = .secondaryLabelColor
+        list.contentView=TopClipView()
+        list.hasVerticalScroller=true;list.borderType = .bezelBorder;list.autohidesScrollers=true
+        list.heightAnchor.constraint(greaterThanOrEqualToConstant:130).isActive=true
+        let a=NamingFormLayout.heading("采用字段"),b=NamingFormLayout.heading("当前图书信息"),c=NamingFormLayout.heading("来源值")
+        let header=NamingFormLayout.row([a,b,c])
+        a.widthAnchor.constraint(equalToConstant:136).isActive=true;b.widthAnchor.constraint(equalTo:c.widthAnchor).isActive=true
+        status.stringValue="核实书名、版次与卷册后再采用。仅填入当前草稿，不会立即改写文件。"
+        status.textColor = .secondaryLabelColor
+        apply.target=self;apply.action = #selector(adopt);apply.isEnabled=false
+        batch.target=self;batch.action = #selector(matchBatch);batch.isHidden = !isBatch;batch.isEnabled=false
+        let cancel=NSButton(title:"取消",target:self,action:#selector(close));cancel.keyEquivalent="\u{1b}"
+        let footer=NamingFormLayout.row([batch,NSView(),cancel,apply])
+        let stack=NamingFormLayout.column([top,message,results,header,list,status,footer],spacing:12)
+        Self.embed(stack,in:window)
+    }
+    func show(on parent:NSWindow){NativeDialog.present(window,on:parent)}
+    @objc private func online(){
+        if let browser {browser.window.makeKeyAndOrderFront(nil);return}
+        let b=CatalogBrowser(term:query.stringValue);browser=b
+        b.onRecords={ [weak self] in self?.load($0) };b.onClose={ [weak self] in self?.browser=nil };b.show(on:window)
+    }
+    @objc private func pasteRecord(){
+        let text=NSPasteboard.general.string(forType:.string) ?? ""
+        let job=beginImport()
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let result=Result { try CatalogRecord.parse(text) }
+            DispatchQueue.main.async { self?.finishImport(result,job:job) }
+        }
+    }
+    private func beginImport()->UUID {
+        importID=UUID();records=[];choices=[:];results.removeAllItems();results.isEnabled=false
+        list.documentView=nil;status.stringValue=""
+        message.stringValue="正在读取题录…";apply.isEnabled=false;batch.isEnabled=false
+        return importID
+    }
+    private func finishImport(_ parsed:Result<[CatalogRecord],Error>,job:UUID){
+        guard importID==job,window.isVisible else {return}
+        do {load(try parsed.get())} catch {fail(error)}
+    }
+    private func fail(_ error:Error){
+        importID=UUID();records=[];results.removeAllItems();results.isEnabled=false;list.documentView=nil
+        choices=[:];apply.isEnabled=false;batch.isEnabled=false;message.stringValue=error.localizedDescription;status.stringValue=""
+    }
+    @objc private func openFile(){
+        let panel=NSOpenPanel();panel.title="导入 BookInfo.dat 或制表符题录";panel.allowsMultipleSelection=true
+        guard panel.runModal() == .OK else {return}
+        let urls=panel.urls
+        guard urls.count<=200 else {fail(ReaderFailure("每次最多选择 200 个文件。"));return}
+        let job=beginImport()
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let parsed=Result { () throws -> [CatalogRecord] in
+                var all=[CatalogRecord]()
+                for url in urls {
+                    let limits=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
+                    guard limits.isRegularFile==true,let size=limits.fileSize,size<=2097152,
+                          let text=BookArchive.legacyText(try Data(contentsOf:url)) else {throw ReaderFailure("请选择不超过 2 MB 的 UTF-8 或 GBK 题录文件。")}
+                    all += try CatalogRecord.parse(text)
+                    guard all.count<=2000 else {throw ReaderFailure("一次最多导入 2000 条题录。")}
+                }
+                return all
+            }
+            DispatchQueue.main.async { self?.finishImport(parsed,job:job) }
+        }
+    }
+    private var importID=UUID()
+    func load(_ input:[CatalogRecord]) {
+        importID=UUID();records=input;results.removeAllItems()
+        var hits=[Int]()
+        for (i,record) in input.enumerated() {
+            let desc=["书名","版本说明","作者","出版社","出版日期","数字版次","页数","ISBN"].compactMap{record.values[$0]}.joined(separator:" · ")
+            results.addItem(withTitle:"\(i+1)　"+record.source+" · "+(desc.isEmpty ? "编号信息":desc))
+            if record.matches(original) {hits.append(i)}
+        }
+        results.isEnabled = !input.isEmpty;batch.isEnabled = !input.isEmpty
+        if hits.count==1 {results.selectItem(at:hits[0])}
+        else if input.count>1 {results.addItem(withTitle:"请选择对应版本");results.selectItem(at:input.count);results.lastItem?.isEnabled=false}
+        render()
+    }
+    @objc func render() {
+        list.documentView=nil;choices=[:];apply.isEnabled=false
+        message.stringValue="共 \(records.count) 条题录。仅推荐补入缺项，覆盖现有值和采用推算的 SS 号须手动勾选。"
+        guard records.indices.contains(results.indexOfSelectedItem) else {status.stringValue="请选择要核对的版本。";return}
+        let record=records[results.indexOfSelectedItem], diff=record.conflicts(original)
+        let missing=record.missing(original)
+        let notices=[record.warning,diff.isEmpty ? "" : "请核对差异："+diff.joined(separator:"、"),record.inferredSS ? "SS 号由封面推算，需独立核实。":""].filter{!$0.isEmpty}
+        status.textColor=notices.isEmpty ? .secondaryLabelColor:.systemOrange
+        status.stringValue=notices.isEmpty ? "请核实卷册与版次。勾选后填入草稿，保存前仍可修改。":notices.joined(separator:" · ")
+        var rows=[NSView]()
+        for key in BookMetadata.formFields {
+            guard let new=record.values[key] else {continue}
+            let old=original[key] ?? ""
+            let check=NSButton(checkboxWithTitle:BookMetadata.label(key)+(key=="SS号" && record.inferredSS ? "（推算）":""),target:self,action:#selector(update))
+            check.widthAnchor.constraint(equalToConstant:130).isActive=true;choices[key]=check
+            check.isEnabled=old != new;check.state=(missing.contains(key) && diff.isEmpty && record.warning.isEmpty) ? .on:.off
+            let a=NSTextField(labelWithString:old.isEmpty ? "—":old), b=NSTextField(labelWithString:new)
+            for v in [a,b] {v.toolTip=v.stringValue;v.lineBreakMode = .byTruncatingTail;v.isSelectable=true;v.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)}
+            if old==new {b.textColor = .secondaryLabelColor} else if !old.isEmpty {b.textColor = .systemOrange}
+            let row=NamingFormLayout.row([check,a,b]);a.widthAnchor.constraint(equalTo:b.widthAnchor).isActive=true;row.heightAnchor.constraint(equalToConstant:26).isActive=true;rows.append(row)
+        }
+        let body=NamingFormLayout.column(rows,spacing:4)
+        body.translatesAutoresizingMaskIntoConstraints=false;list.documentView=body
+        NSLayoutConstraint.activate([body.leadingAnchor.constraint(equalTo:list.contentView.leadingAnchor,constant:6),body.topAnchor.constraint(equalTo:list.contentView.topAnchor,constant:5),body.widthAnchor.constraint(equalTo:list.contentView.widthAnchor,constant:-18)])
+        list.contentView.scroll(to:.zero);update()
+    }
+    @objc private func update(){apply.isEnabled=choices.values.contains{$0.state == .on}}
+    @objc func adopt(){
+        guard records.indices.contains(results.indexOfSelectedItem) else {return}
+        let record=records[results.indexOfSelectedItem]
+        let chosen=record.values.filter{choices[$0.key]?.state == .on}
+        guard !chosen.isEmpty else {return}
+        if !record.conflicts(original).isEmpty {
+            let alert=NSAlert();alert.messageText="确认采用这条题录？"
+            alert.informativeText="以下信息存在差异，请先核对版本和卷册。\n"+record.conflicts(original).joined(separator:"、")
+            alert.addButton(withTitle:"返回核对");alert.addButton(withTitle:"采用所选字段")
+            guard alert.runModal() == .alertSecondButtonReturn else {return}
+        }
+        if onApply?(chosen)==true {close()} else {status.stringValue="当前书或草稿已改变。请关闭此窗口后重新核对。"}
+    }
+    @objc private func matchBatch(){status.stringValue=onBatch?(records) ?? "请先读取书单。"}
+    @objc func close(){importID=UUID();browser?.close();NativeDialog.dismiss(window);onClose?()}
+    func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
+}

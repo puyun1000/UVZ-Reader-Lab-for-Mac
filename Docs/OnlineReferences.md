@@ -31,4 +31,4 @@
 
 作者另有[DuXiu iid v3 Decoder](https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS)，README说明利用离线代码本把112/128/144位十六进制IID映射为8位SSID，使用分段选择表与移位槽位映射。这属于元数据标识解析，不等同于目录、封面服务器源码，也不提供图书正文访问。
 
-代码本采用CC BY 4.0，要求保留作者Wenbin Fan署名、仓库链接与声明。本版没有捆绑或调用该代码本；未来如加入离线链接解码，应另行保留许可并提供可见署名。
+代码本采用CC BY 4.0，要求保留作者Wenbin Fan署名、仓库链接与声明。0.29.0 起，题录核对模块使用原始代码本和独立的 Swift 查表实现，署名见 README 与 ThirdPartyNotices.txt。推算的 SS 号只供对照，不默认选用，也不据此自动查询书签。

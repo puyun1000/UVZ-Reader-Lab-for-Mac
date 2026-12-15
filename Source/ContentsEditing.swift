@@ -104,7 +104,7 @@ struct FilenameDraft {
     var title: String, author: String, publisher: String, year: String, ss: String
     var metadata: [String: String] = [:]
     init(book: BookArchive) {
-        let source = BookMetadata.canonical(book.metadata)
+        let source = CatalogRecord.local(book.metadata)
         metadata = source
         if metadata["页数", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let count = book.indexedBodyPageCount { metadata["页数"] = String(count) }
@@ -114,10 +114,7 @@ struct FilenameDraft {
         let date = source["出版日期"] ?? ""
         year = BookMetadata.date(date)
         ss = source["SS号"] ?? ""
-        if ss.isEmpty, let range = book.url.deletingPathExtension().lastPathComponent.range(of: "[0-9]{8}$", options: .regularExpression) { ss = String(book.url.deletingPathExtension().lastPathComponent[range]) }
-        if ss.isEmpty {
-            ss=BookMetadata.captures("(?:^|_)([0-9]{8})(?:_|$)",book.url.deletingPathExtension().lastPathComponent).first?.first ?? ""
-        }
+        if ss.isEmpty { ss=CatalogRecord.filenameSS(book.url.deletingPathExtension().lastPathComponent) ?? "" }
         if explicitTitle == nil, !ss.isEmpty, title.hasSuffix(ss) {
             let stripped = String(title.dropLast(ss.count)).trimmingCharacters(in: CharacterSet(charactersIn: " _-"))
             if !stripped.isEmpty { title = stripped }

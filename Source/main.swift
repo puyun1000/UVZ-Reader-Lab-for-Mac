@@ -302,6 +302,32 @@ if args.count == 2,args[1] == "--naming-model-tests" {
  let suite = "UVZNamingTests."+UUID().uuidString, defaults = UserDefaults(suiteName:suite)!
  defer { defaults.removePersistentDomain(forName:suite) }
  do {
+  let dat=try CatalogRecord.parse("书名：甲：乙\r\nss号=12345678\nURL=https://book.duxiu.com/bookDetail.jsp?dxNumber=000006050222&other=value")
+  try check(dat.first?.values==["书名":"甲：乙","SS号":"12345678","DX号":"000006050222"],"题录保留前导零和标题冒号，忽略会话地址")
+  try check(CatalogRecord.local(["ss号":"12345678","dxNumber":"000012345678"])==["SS号":"12345678","DX号":"000012345678"],"内嵌编号别名")
+  try check(CatalogRecord.filenameSS("测试_9787030606020")==nil && CatalogRecord.filenameSS("书_20201231")==nil,"ISBN 和日期不生成 SS 号")
+  let table=try CatalogRecord.parse("书名\tISBN号\t作者\t出版社\t出版年\n乙\t9780306406157\t\t北京：甲社\t2020.4\n甲\t\t乙著\t\t")
+  try check(table.count==2 && table[0].matches(["书名":"乙","ISBN":"0-306-40615-2"]) && table[0].values["出版地"]=="北京","表格空列与 ISBN 换算")
+  try check(!table[0].matches(["书名":"乙 下册","ISBN":"9780306406157"]),"拒绝卷册不一致")
+  let iid="cef61f"+String(repeating:"0",count:10)+"13e828"+String(repeating:"0",count:10)+"8bda3"+String(repeating:"0",count:11)+"14"+String(repeating:"0",count:62)
+  let record=try CatalogPage.records(["state":"list","rows":[["fields":["书名":"《甲》"],"dx":["000006050222"],"iid":iid]]])[0]
+  try check(record.values["SS号"]=="11857706" && !record.missing([:]).contains("SS号"),"代码本随包且推算号不默认采用")
+  let mismatch=try CatalogPage.records(["state":"list","rows":[["fields":["书名":"《甲》"],"dx":["000006050222"],"iid":iid,"ambiguous":true]]])[0]
+  try check(mismatch.values["SS号"]==nil && mismatch.values["DX号"]==nil && !mismatch.warning.isEmpty,"错配封面不采用编号")
+  try check(CatalogRecord.local(["DX号":"","URL":"https://book.duxiu.com/bookDetail.jsp?dxNumber=000006050222"])["DX号"]=="000006050222","空白 DX 字段允许从同册链接补齐")
+  let suspicious=try CatalogRecord.parse("书名=甲\nURL=https://book.duxiu.com.invalid/bookDetail.jsp?dxNumber=000006050222")
+  try check(suspicious[0].values["DX号"]==nil,"不从不受支持的地址提取编号")
+  let item=BatchNamingItem(URL(fileURLWithPath:"sample.pdf"))
+  item.proposal=BatchNaming.merge(original:["书名":"乙","ISBN":"0306406152"],evidence:[])
+  let matches=CatalogRecord.matchesForList(table.reversed(),items:[item])
+  try check(matches.count==1 && matches.first?.1["出版社"]=="甲社" && matches.first?.1["ISBN"]==nil,"按等价 ISBN 和题名匹配倒序题录，只补空缺")
+  try check(CatalogRecord.matchesForList(table+table,items:[item]).isEmpty,"一号多条不批量自动采用")
+  item.manuallyEdited.insert("出版社")
+  try check(CatalogRecord.matchesForList(table,items:[item]).first?.1["出版社"]==nil,"保留手工清空的值")
+  item.reviewed=true
+  try check(CatalogRecord.matchesForList(table,items:[item]).isEmpty,"已核对草稿不参与自动匹配")
+  let duplicate=try CatalogRecord.parse("书名=甲\nDX号=000000100000\nURL=https://book.duxiu.com/bookDetail.jsp?dxNumber=000000200000")[0]
+  try check(!duplicate.warning.isEmpty && duplicate.values["DX号"]==nil,"链接与题录冲突时不填入编号")
   let automatic = NamingPreferences.automatic
   try check(NamingPreferences.pattern(automatic,metadata:["丛书名":"丛书"],defaults:defaults)==FilenameTemplate.presets[1],"有丛书名自动选择含丛书格式")
   try check(NamingPreferences.pattern(automatic,metadata:["丛书名":"  "],defaults:defaults)==FilenameTemplate.presets[0],"空丛书名自动选择无丛书格式")

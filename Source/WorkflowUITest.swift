@@ -46,6 +46,16 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                 reader.jump(1)
                 try check(reader.outline.selectedRow == -1, "阅读书签尚未覆盖的同类型起始页时不误选封面")
                 reader.jump(0)
+                let single=RenameSheet(book:book)
+                NativeDialog.present(single.window,on:reader.window)
+                single.openCatalog()
+                guard let dialog=single.catalog else {throw ReaderFailure("题录窗口未显示")}
+                dialog.load(try CatalogRecord.parse("书名=测试书\ndxNumber=000006050222"))
+                dialog.window.contentView?.layoutSubtreeIfNeeded()
+                try check(dialog.visibleFields==2,"题录对照行完整显示")
+                dialog.adopt()
+                try check(single.metadataSnapshot["DX号"]=="000006050222" && book.metadata["DX号"]==nil,"单本题录仅填入草稿")
+                single.close()
                 let controller=BookEditor(book:book);editor=controller;controller.show(on:reader.window)
                 controller.textView.string=String(repeating:"长目录文字",count:80)+"\t3\n无页码分组";controller.textView.refreshExtent();stage=1
             case 1:
@@ -89,6 +99,12 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                 batch=BatchNamingWindow();batch!.useOCR.state = .off;batch!.loadFolder(folder);stage=2
             case 2:
                 guard let batch,!batch.isAnalysing,!batch.items.isEmpty,batch.items.allSatisfy({$0.proposal != nil}) else {tick();return}
+                batch.table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)
+                batch.openCatalog()
+                guard let lookup=batch.catalog else {throw ReaderFailure("批量题录窗口未显示")}
+                lookup.load(try CatalogRecord.parse("DX号：000019025713"))
+                lookup.adopt()
+                try check(batch.items[0].proposal?.metadata["DX号"]=="000019025713" && batch.items[0].reviewed && batch.items[0].included,"批量逐条采用题录并勾选")
                 let item=batch.items[0];item.proposal!.metadata["书名"]="批量核对后书名";item.proposal!.metadata["作者"]="修订作者";item.proposal!.metadata["出版日期"]="2024.08";item.proposal!.metadata["自定义"]="核对值保留"
                 item.customName="批量保存与改名";item.included=true;item.reviewed=true
                 batch.preserveDates.state = .on;batch.applySelected();stage=3

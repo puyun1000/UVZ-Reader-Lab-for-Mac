@@ -60,6 +60,7 @@ final class BatchNamingItem {
     }
     private(set) var reviewReasons: [String] = []
     var included = false, reviewed = false
+    var manuallyEdited = Set<String>()
     var styleID = NamingPreferences.automatic
     var customName: String?
     var vectorOverride: Bool?
@@ -120,7 +121,10 @@ enum BatchNaming {
             values["丛书名"] = String(name[name.index(after:name.startIndex)..<end]); name = String(name[name.index(after:end)...])
         }
         var parts = name.components(separatedBy:"_")
-        if let last = parts.last,last.range(of:"^[0-9]{8}$",options:.regularExpression) != nil { values["SS号"] = parts.removeLast() }
+        if let ss = CatalogRecord.filenameSS(name) {
+            values["SS号"]=ss
+            if let i=parts.firstIndex(of:ss) { parts.remove(at:i) }
+        }
         if let last = parts.last {
             let date = BookMetadata.canonical(["出版日期": last])
             if date["出版日期", default: ""].range(of:"^[12][0-9]{3}(?:[.年/-](?:0?[1-9]|1[0-2])月?)?$",options:.regularExpression) != nil {
@@ -242,7 +246,7 @@ enum BatchNaming {
         let before = try fingerprint(url,cancelled:cancelled)
         if cancelled() { throw ReaderFailure("已停止分析。") }
         let source = try NamingSource(url)
-        let original = BookMetadata.canonical(source.metadata), nameValues = filenameValues(url)
+        let original = CatalogRecord.local(source.metadata), nameValues = filenameValues(url)
         var evidence = original.filter { BookMetadata.fields.contains($0.key) && !$0.value.isEmpty }.map { NamingEvidence(field:$0.key,value:$0.value,source:source.book?.usesPDGNumbering == true ? "BookInfo.dat" : "文档信息",page:nil,inferred:false) }
         let precision = source.pdf.map { PDFPrecision.inspect($0, cancelled: cancelled) }
         var notes: [String] = [], pages: [NamingPage] = [], selected: [(Int,String)] = []

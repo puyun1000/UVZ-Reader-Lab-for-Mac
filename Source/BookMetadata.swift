@@ -227,7 +227,7 @@ enum CopyrightMetadata {
         }.map(\.element)
         let proposal = BatchNaming.merge(original:[:],evidence:evidence,notes:notes)
         for key in BookMetadata.fields where evidence.contains(where:{$0.field == key && !BatchNaming.equivalent(key,$0.value,proposal.metadata[key,default:""])}) { notes.append(key+"的来源信息有差异，请逐项核对") }
-        let original = BookMetadata.canonical(book.metadata)
+        let original = CatalogRecord.local(book.metadata)
         for key in BookMetadata.fields where !original[key,default:""].isEmpty && !proposal.metadata[key,default:""].isEmpty && !BatchNaming.equivalent(key,original[key]!,proposal.metadata[key]!) { notes.append(key+"与原有图书信息不同，已参与自动比对") }
         let stored = original.filter { BookMetadata.fields.contains($0.key) && !$0.value.isEmpty }.map { NamingEvidence(field:$0.key,value:$0.value,source:book.usesPDGNumbering ? "BookInfo.dat" : "文档信息",page:nil,inferred:false) }
         return MetadataRecognition(values:MetadataResolver.select(original:original,evidence:stored+evidence).values,text:text,pages:visited,evidence:stored+evidence,notes:Array(Set(notes)).sorted())

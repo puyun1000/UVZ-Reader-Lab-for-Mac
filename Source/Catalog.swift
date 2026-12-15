@@ -1,0 +1,234 @@
+// Reader Lab, offline bibliographic identifier experiment.
+// Mapping data and profiles adapted from Wenbin Fan, CC BY 4.0.
+// https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS
+import Foundation
+
+struct CoverIndex {
+    struct Format {
+        let size: Int, slot: Int, tail: Int
+        var position: Int { size == 144 ? 54 : 48 }
+    }
+    static let formats = [Format(size:112,slot:1,tail:1), Format(size:128,slot:0,tail:0),
+        Format(size:128,slot:3,tail:1), Format(size:128,slot:4,tail:0),
+        Format(size:128,slot:5,tail:2), Format(size:144,slot:2,tail:0)]
+    static let tables = ["shared_3digit_selector6_by_shift_slot", "final_2digit_primary_selector5_by_shift_slot",
+        "final_2digit_fallback_selector5_by_shift_slot","final_2digit_fallback_c_selector5_by_shift_slot"]
+    enum Invalid: Error { case codebook }
+    private var keys = [[String:String]](repeating:[:],count:6)
+    private var lookups = [[String:String]]()
+
+    init(folder:URL) throws {
+        func table(_ name:String, rows:Int, columns:Int) throws -> [[String]] {
+            let data = try String(contentsOf:folder.appendingPathComponent(name + ".tsv"),encoding:.utf8)
+            let lines = data.split(whereSeparator: \.isNewline).map { $0.split(separator:"\t",omittingEmptySubsequences:false).map(String.init) }
+            guard lines.count == rows + 1, lines.allSatisfy({ $0.count == columns }) else { throw Invalid.codebook }
+            return lines
+        }
+        let map = try table("layout_slot_key_to_shift_slot",rows:10,columns:6)
+        guard map[0] == ["canonical_shift_slot","v3_112_slot_key","v3_144_slot_key","v3_128_fallback_a_slot_key",
+                         "v3_128_fallback_b_slot_key","v3_128_fallback_c_slot_key"] else { throw Invalid.codebook }
+        for row in map.dropFirst() {
+            for (i,k) in row.enumerated() {
+                guard k.count == 2, k.allSatisfy(\.isHexDigit), keys[i].updateValue(row[0],forKey:k) == nil else { throw Invalid.codebook }
+            }
+        }
+        for (i,name) in Self.tables.enumerated() {
+            var lookup = [String:String]()
+            let source = try table(name,rows:i == 0 ? 1000:100,columns:11)
+            guard Set(source[0].dropFirst()) == Set(keys[0].keys) else { throw Invalid.codebook }
+            for (index,row) in source.dropFirst().enumerated() {
+                guard row[0] == String(format:i == 0 ? "%03d":"%02d",index) else { throw Invalid.codebook }
+                for j in 1...10 {
+                    let entry = row[j]
+                    guard entry.count == (i == 0 ? 6:5),entry.allSatisfy(\.isHexDigit),
+                          lookup.updateValue(row[0],forKey:source[0][j]+entry) == nil else { throw Invalid.codebook }
+                }
+            }
+            lookups.append(lookup)
+        }
+    }
+
+    // Return all possible values. A candidate never authorizes a write.
+    func candidates(_ iid:String) -> Set<String> {
+        guard [112,128,144].contains(iid.utf8.count),iid.utf8.allSatisfy({(48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)}) else { return [] }
+        let bytes = Array(iid.lowercased().utf8)
+        func part(_ start:Int, _ count:Int) -> String { String(decoding:bytes[start..<(start+count)],as:UTF8.self) }
+        var values = Set<String>()
+        for f in Self.formats where bytes.count == f.size {
+            guard let k = keys[f.slot][part(f.position,2)], let a = lookups[0][k+part(0,6)],
+                  let b = lookups[0][k+part(16,6)], let c = lookups[1+f.tail][k+part(32,5)] else { continue }
+            if a+b+c != "00000000" { values.insert(a+b+c) }
+        }
+        return values
+    }
+}
+
+struct RecordIDs {
+    fileprivate(set) var ss = Set<String>(), dx = Set<String>(), inferred = Set<String>()
+    private(set) var linkDX = Set<String>()
+    var allDX:Set<String> { dx.union(linkDX) }
+    var conflict:Bool { allDX.count > 1 || ss.union(inferred).count > 1 }
+    static func digits(_ s:String, _ range:ClosedRange<Int>) -> Bool {
+        range.contains(s.utf8.count) && s.utf8.allSatisfy { (48...57).contains($0) } && s.contains { $0 != "0" }
+    }
+    mutating func readURL(_ text:String, index:CoverIndex?) {
+        guard text.utf8.count<=8192,
+          let u=URLComponents(string:text.replacingOccurrences(of:"&amp;",with:"&")),
+          ["http","https"].contains(u.scheme?.lowercased() ?? ""),u.user==nil,u.password==nil,u.port==nil,
+          let host=u.host?.lowercased(), let q=u.queryItems else { return }
+        let path=u.path.lowercased()
+        let proxy=host=="erm.zjlib.cn" && u.scheme=="https" && path.hasPrefix("/goto/")
+        let specific = path.range(of:"^/views/specific/[0-9]+/bookdetail[.]jsp$",options:.regularExpression) != nil
+        let detail = (["book.duxiu.com","book1.duxiu.com"].contains(host) && path=="/bookdetail.jsp")
+            || (["book.wxgjgx.zjlib.cn","book.dlib.superlib.net","book.ucdrs.superlib.net"].contains(host) && specific)
+            || (proxy && path.hasSuffix("/bookdetail.jsp"))
+        if detail {
+            for p in q where ["dxnumber","dxid"].contains(p.name.lowercased()) {
+                if let v=p.value, Self.digits(v,6...20) { linkDX.insert(v) }
+            }
+        }
+        if (proxy || host=="unicover.duxiu.com") && path.hasSuffix("/covernew.dll") {
+            let ids=q.filter{$0.name.lowercased()=="iid"}
+            if let index,ids.count==1,let v=ids[0].value { inferred.formUnion(index.candidates(v)) }
+        }
+    }
+}
+
+/// A result belongs to one edition. Only selected fields can reach a naming draft.
+struct CatalogRecord {
+    typealias Fields = [String:String]
+    var values: Fields
+    var inferredSS = false
+    var warning = ""
+    var source = "题录"
+    static let coverIndex = Bundle.main.resourceURL.flatMap { try? CoverIndex(folder:$0.appendingPathComponent("ReaderCatalog")) }
+    static let names = ["ss号":"SS号","ss號":"SS号","ssid":"SS号","dx号":"DX号","dx號":"DX号","dxnumber":"DX号","dxid":"DX号",
+        "isbn":"ISBN","isbn号":"ISBN","题名":"书名","书名":"书名","责任者":"作者","出版年":"出版日期","丛书名称":"丛书名",
+        "分类号":"中图法分类号","原价":"原书定价","价格":"原书定价","出版时间":"出版日期","内容摘要":"摘要","简介":"摘要"]
+    static func field(_ name:String)->String {
+        let k=name.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
+        return names[k.lowercased()] ?? BookMetadata.aliases[k] ?? k
+    }
+    static func local(_ input:Fields) -> Fields {
+        var out = input
+        for key in ["SS号","DX号"] {
+            let pairs = input.filter { field($0.key)==key }
+            let nonempty = Set(pairs.values.map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty})
+            if nonempty.count == 1, let value = nonempty.first, MetadataResolver.usable(key,value) {
+                for k in pairs.keys { out.removeValue(forKey:k) }
+                out[key] = value
+            }
+        }
+        if !input.contains(where:{field($0.key)=="DX号" && !$0.value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}) {
+            var ids=RecordIDs()
+            for (k,v) in input where ["url","试读链","详情链接"].contains(k.lowercased()) { ids.readURL(v,index:nil) }
+            if ids.linkDX.count==1 {out["DX号"]=ids.linkDX.first}
+        }
+        return BookMetadata.canonical(out)
+    }
+    static func filenameSS(_ stem:String)->String? {
+        let ids=Set(stem.components(separatedBy:"_").filter {
+            RecordIDs.digits($0,8...8) && $0.range(of:"^(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])$",options:.regularExpression)==nil
+        })
+        return ids.count==1 ? ids.first:nil
+    }
+    static func isbn(_ value:String?) -> String? {
+        guard let value,value.utf8.count<=60 else {return nil}
+        let num=value.uppercased().replacingOccurrences(of:"[-－\\s]",with:"",options:.regularExpression)
+        guard num.utf8.allSatisfy({(48...57).contains($0) || $0==88}),CopyrightMetadata.validISBN(num) else {return nil}
+        if num.count==13 { return num.hasPrefix("978") || num.hasPrefix("979") ? num:nil }
+        let stem="978"+num.prefix(9)
+        return (0...9).map{stem+String($0)}.first(where:CopyrightMetadata.validISBN)
+    }
+    static func parse(_ text:String) throws -> [CatalogRecord] {
+        guard text.utf8.count<=2*1024*1024 else {throw ReaderFailure("题录超过 2 MB，请分批导入。")}
+        let lines=text.components(separatedBy:.newlines).filter{!$0.trimmingCharacters(in:.whitespaces).isEmpty}
+        guard let first=lines.first else {throw ReaderFailure("请先复制题录或选择 BookInfo.dat。")}
+        var records=[CatalogRecord]()
+        if first.contains("\t") && first.components(separatedBy:"\t").map(field).contains("书名") {
+            let columns=first.components(separatedBy:"\t").map(field)
+            guard columns.contains("书名"),lines.count<=2001 else {throw ReaderFailure("请保留含书名的表头，每批最多 2000 条。")}
+            for line in lines.dropFirst() {
+                let cells=line.components(separatedBy:"\t")
+                guard cells.count==columns.count else {throw ReaderFailure("列数与表头不符，请检查空列或单元格内的换行。")}
+                if let record=try fromPairs(Array(zip(columns,cells))) { records.append(record) }
+            }
+        } else {
+            let pairs=lines.compactMap { line -> (String,String)? in
+                if line.lowercased().hasPrefix("https://") || line.lowercased().hasPrefix("http://") {return ("URL",line)}
+                guard let sep=line.firstIndex(where:{"=:：".contains($0)}) else {return nil}
+                return (field(String(line[..<sep])),String(line[line.index(after:sep)...]))
+            }
+            if let record=try fromPairs(pairs) {records=[record]}
+        }
+        guard !records.isEmpty else {throw ReaderFailure("未找到可用字段。支持单条题录、详情链接或带表头的制表符表格。")}
+        return records
+    }
+    static func fromPairs(_ pairs:[(String,String)]) throws -> CatalogRecord? {
+        var fields=Fields(), ids=RecordIDs()
+        for (key,raw) in pairs {
+            let v=raw.components(separatedBy:.newlines).joined(separator:" ").trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !v.isEmpty else {continue}
+            if ["url","试读链","详情链接","封面链接","封面"].contains(key.lowercased()) {
+                ids.readURL(v,index:coverIndex);continue
+            }
+            guard BookMetadata.fields.contains(key) else {continue}
+            guard fields[key]==nil || fields[key]==v else {throw ReaderFailure("同条题录中有多个不同的“"+key+"”，请分开导入。")}
+            fields[key]=v
+        }
+        if let v=fields["SS号"] {ids.ss.insert(v)}
+        if let v=fields["DX号"] {ids.dx.insert(v)}
+        var warnings=[String]()
+        if ids.conflict {fields.removeValue(forKey:"SS号");fields.removeValue(forKey:"DX号");warnings.append("编号冲突，已排除")}
+        else {fields["DX号"]=ids.allDX.first;fields["SS号"]=ids.ss.first ?? ids.inferred.first}
+        for key in ["SS号","DX号","ISBN"] {
+            if let v=fields[key], !(key=="ISBN" ? isbn(v) != nil : RecordIDs.digits(v,key=="SS号" ? 8...8 : 6...20)) {
+                fields.removeValue(forKey:key);warnings.append(key+" 无效，已排除")
+            }
+        }
+        if let publisher=fields["出版社"],let split=publisher.firstIndex(where:{"：:".contains($0)}),fields["出版地"]==nil {
+            fields["出版地"]=String(publisher[..<split]).trimmingCharacters(in:.whitespaces)
+            fields["出版社"]=String(publisher[publisher.index(after:split)...]).trimmingCharacters(in:.whitespaces)
+        }
+        if let pages=fields["页数"] {fields["页数"]=pages.trimmingCharacters(in:CharacterSet(charactersIn:" 页頁"))}
+        if let price=fields["原书定价"],let match=BookMetadata.captures(#"^(CNY|RMB|￥|¥|人民币)?\s*([0-9]+(?:\.[0-9]{1,2})?)\s*元?$"#,price).first {
+            fields["原书定价"]=match[1]
+            if !match[0].isEmpty || price.hasSuffix("元") { fields["币种"]=fields["币种"] ?? "CNY" }
+        }
+        if let title=fields["书名"],title.hasPrefix("《"),title.hasSuffix("》") {fields["书名"]=String(title.dropFirst().dropLast())}
+        for name in ["页数","出版日期"] {
+            if let v=fields[name],!MetadataResolver.usable(name,v) {fields[name]=nil;warnings.append(name+"格式待核对，已排除")}
+        }
+        let result=BookMetadata.canonical(fields).filter{BookMetadata.formFields.contains($0.key) && !$0.value.isEmpty}
+        if result.isEmpty {return nil}
+        return CatalogRecord(values:result,inferredSS:ids.ss.isEmpty && !ids.inferred.isEmpty,warning:warnings.joined(separator:" · "))
+    }
+    func conflicts(_ old:Fields) -> [String] {
+        ["ISBN","书名","作者","出版社","出版日期","版本说明","数字版次","SS号","DX号"].filter { key in
+            guard let a=old[key],let b=values[key],!a.isEmpty,!b.isEmpty else {return false}
+            if key=="ISBN",let x=Self.isbn(a),let y=Self.isbn(b) {return x != y}
+            if key=="SS号" || key=="DX号" {return a != b}
+            return !BatchNaming.equivalent(key,a,b)
+        }
+    }
+    func matches(_ old:Fields)->Bool {
+        guard warning.isEmpty,let a=old["书名"],let b=values["书名"],!a.isEmpty,a==b,
+              let id=Self.isbn(old["ISBN"]),id==Self.isbn(values["ISBN"]),conflicts(old).isEmpty else {return false}
+        return true
+    }
+    func missing(_ old:Fields)->Set<String> {
+        Set(values.keys.filter{ old[$0,default:""].isEmpty && !($0=="SS号" && inferredSS) })
+    }
+}
+
+extension CatalogRecord {
+    static func matchesForList(_ records:[CatalogRecord], items:[BatchNamingItem])->[(Int,Fields)] {
+        let byISBN=Dictionary(grouping:records){isbn($0.values["ISBN"]) ?? ""}
+        return items.enumerated().compactMap { i,item in
+            guard !item.included,!item.reviewed,item.outcome==nil,let old=item.proposal?.metadata,
+                  let id=isbn(old["ISBN"]),let group=byISBN[id],group.count==1,let row=group.first,row.matches(old) else {return nil}
+            let keys=row.missing(old).subtracting(item.manuallyEdited)
+            return keys.isEmpty ? nil:(i,row.values.filter{keys.contains($0.key)})
+        }
+    }
+}

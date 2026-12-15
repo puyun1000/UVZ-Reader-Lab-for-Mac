@@ -86,3 +86,10 @@ containing app Resources/DjVuLibre and the source distribution.
 PDZ container compatibility adapted from Axu UVZReader macOS 0.3.11, supplied by the user.
 Author: Axu. Source and adaptation notes are retained in ThirdParty/Axu.
 The macOS adapter uses system CommonCrypto. The source attribution for this component is separate from the 100apps MIT notice above.
+
+DuXiu iid v3 Decoder — Wenbin Fan
+https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Unmodified lookup tables and license in Resources/ReaderCatalog. Reader Lab uses
+a Swift implementation of the lookup profiles and reports candidates for review.
+No upstream userscript is included or executed.
