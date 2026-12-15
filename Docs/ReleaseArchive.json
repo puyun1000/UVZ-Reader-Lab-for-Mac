@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.30.0",
+      "status": "original-release",
+      "sourceCommit": "8bf16bad8492a2b65a3558d59a08616f8ca05fa8",
+      "releaseId": 482829576,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.30.0",
+      "publishedAt": "2026-12-15T07:34:03Z",
+      "releaseNotes": "- 单本图书信息新增“读秀检索”。优先用 ISBN 查询，必要时改查书名。检索结果与当前版本相符时，自动补齐草稿空项，支持撤回。通过“核对与导入”可比较来源、修改检索词、导入本地题录。\n- 批量规范命名新增“读秀检索书单”。逐本查询，可暂停、继续。已勾选、已核对和检索期间发生修改的草稿保留原值。多个版本、分页或编号冲突时留待核对，不自动勾选或改写原书。\n- 单本和书单共用浙图网页，登录后自动继续。在网站授权有效期内复用会话，可清除登录状态。重新启动或授权过期后仍可能需要登录。\n- 从图书详情补充出版项、分类、定价与内容提要等。核对详情页 DX 号和阅读链接中的 SS 号，可粘贴含同站回链的试读地址。封面推算值仍需人工确认。\n\n适用于 Apple 芯片 Mac，最低 macOS 14。临时签名，未经 Apple 公证。联网检索为实验功能，结果受图书馆授权、站点页面及书目数据影响。",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.30.0-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "9685e99a858aa69d07ca1fe2d0de42a2e3c196fa23247c215c2bb85348f3dcab",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.30.0/UVZReaderLab-0.30.0-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.30.0-macOS-arm64.dmg",
+          "bytes": 13667267,
+          "sha256": "ffa4f0a6d4897ffc1bc2e2b6e82e2641d8c856a8c43495e2c90aa6ed3ffbf0b6",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.30.0/UVZReaderLab-0.30.0-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.30.0-verification.json",
+          "bytes": 1786,
+          "sha256": "1544e53a8beec17cd837012f0e69a1af587f9d481626ae292c3b155b21af89b4",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.30.0/UVZReaderLab-0.30.0-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.30.0.zip",
+          "bytes": 21011908,
+          "sha256": "ca29fa8ed22f8486e4b1f3dcd2f17a6d1413aba4b77a24c4d957967158821972",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.30.0/UVZReaderLab-0.30.0.zip"
+        }
+      ]
+    },
+    {
       "version": "0.29.0",
       "status": "original-release",
       "sourceCommit": "14bed1158afaa85fd03d074c2a8b299954f4194f",
