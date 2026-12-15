@@ -279,7 +279,9 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let listHint = CenteredTextField(labelWithString: "拖出选框可勾选多本")
         listHint.textColor = .secondaryLabelColor
         listHint.font = .systemFont(ofSize: 11)
-        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(), button("检索与导入题录…", #selector(openCatalog)), button("展开书单", #selector(toggleBookList))])
+        onlineButton.target=self;onlineButton.action = #selector(searchList)
+        onlineButton.toolTip="依次向读秀提交书单中各书的 ISBN 或书名，自动补齐可确认的空白项，不改原文件"
+        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(),onlineButton, button("核对与导入…", #selector(openCatalog)), button("展开书单", #selector(toggleBookList))])
         formatRow.spacing = 6
         let books = verticalStack([formatRow, list], spacing: 6)
         list.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -484,6 +486,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     }
     @objc func rescanFolder() { if let folder,!isApplying { loadFolder(folder) } }
     func loadFolder(_ url: URL) {
+        pendingSearch=[];cancelLookup();onlineButton.title="读秀检索书单"
         catalog?.close()
         guard !isApplying, !bookmarkFlowActive else { return }; stopAnalysis(); folder = url; folderLabel.stringValue = url.path; folderLabel.toolTip = url.path
         items = []; selectedIndex = nil; planIssues = [:]; lastPages = [:]; table.reloadData(); loadDetails()
@@ -504,7 +507,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         }; queue.addOperation(operation)
     }
     @objc func analysePending() {
-        guard !isApplying,!isAnalysing,!bookmarkFlowActive else { return }
+        guard onlineTask==nil,!isApplying,!isAnalysing,!bookmarkFlowActive else { return }
         let pending = items.indices.filter { items[$0].proposal == nil && items[$0].outcome == nil }
         guard !pending.isEmpty else { note.stringValue = "所有项目均已分析；如需重新读取，请重新扫描文件夹。"; return }
         let inputs = pending.map { ($0,items[$0].url) }, token = UUID(), ocr = useOCR.state == .on, options = recognitionControls.options
@@ -604,7 +607,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let isFolder = item?.url.hasDirectoryPath == true || (try? item?.url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         let ext = item?.url.pathExtension ?? ""
         nameExtension.stringValue = isFolder || ext.isEmpty ? "" : "." + ext
-        supplementButton.isEnabled = item != nil && !isAnalysing && !isApplying && !bookmarkFlowActive
+        supplementButton.isEnabled = onlineTask==nil && item != nil && !isAnalysing && !isApplying && !bookmarkFlowActive
         let editable = proposal != nil && item?.outcome == nil && !isApplying
         for (index, key) in fieldKeys.enumerated() {
             fields[index].stringValue = proposal?.metadata[key] ?? ""
@@ -852,6 +855,69 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let controller = NamingSourceWindow(url:items[index].url,proposal:proposal); sourceWindow = controller
         controller.onClosed = { [weak self] in self?.sourceWindow = nil }; controller.show(on:window)
     }
+    private let onlineButton=NSButton(title:"读秀检索书单",target:nil,action:nil)
+    private var onlineTask:Task<Void,Never>?
+    private var pendingSearch=[Int]()
+    private func cancelLookup(){
+        guard let onlineTask else {return}
+        onlineTask.cancel();CatalogBrowser.shared.cancel(window)
+        finishLookup()
+    }
+    private func finishLookup(){
+        onlineTask=nil
+        onlineButton.title=pendingSearch.isEmpty ? "读秀检索书单":"继续检索"
+        updateControls()
+    }
+    @objc func searchList(){
+        if onlineTask != nil {cancelLookup();note.stringValue="已暂停，已补齐的草稿保留。";return}
+        guard !isApplying,!isAnalysing,!bookmarkFlowActive,!closed else {return}
+        if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
+        window.makeFirstResponder(nil)
+        if pendingSearch.isEmpty {pendingSearch=Array(items.indices.reversed())}
+        let total=pendingSearch.count
+        onlineButton.title="暂停检索"
+        onlineTask=Task { @MainActor [weak self] in
+            guard let self else {return}
+            var filled=0,review=0,skipped=0,empty=0
+            defer {if !Task.isCancelled {self.finishLookup()}}
+            while let i=self.pendingSearch.last,!Task.isCancelled,!self.closed {
+                let item=self.items[i]
+                guard let old=item.proposal?.metadata,item.outcome==nil else {
+                    skipped+=1;self.pendingSearch.removeLast();continue
+                }
+                if CatalogHits.terms(old).isEmpty {
+                    item.lookupStatus="缺检索词";skipped+=1;self.pendingSearch.removeLast()
+                    self.reloadRows(IndexSet(integer:i));continue
+                }
+                let prefix="读秀 \(total-self.pendingSearch.count+1)/\(total) · "
+                do {
+                    let hits=try await CatalogBrowser.shared.search(old,on:self.window){self.note.stringValue=prefix+$0}
+                    guard !Task.isCancelled,!self.closed,self.items.indices.contains(i),self.items[i]===item else {return}
+                    self.pendingSearch.removeLast()
+                    item.catalogRows=hits.records
+                    if hits.records.isEmpty {empty+=1;item.lookupStatus="未检索到"}
+                    else if item.reviewed || item.included || item.proposal?.metadata != old || self.catalog != nil && self.selectedItem===item {
+                        skipped+=1;item.lookupStatus="仅供核对"
+                    } else if let values=hits.additions(old,locked:item.manuallyEdited),var draft=item.proposal {
+                        draft.metadata.merge(values){_,new in new}
+                        if values["参考文献格式"] != nil {draft.automaticallyGeneratesCitation=false}
+                        else if draft.automaticallyGeneratesCitation {draft.metadata["参考文献格式"]=BookMetadata.citationDraft(draft.metadata)}
+                        item.proposal=draft
+                        self.planIssues[i]=nil
+                        item.lookupStatus=values.isEmpty ? "已匹配":"补齐 \(values.count) 项"
+                        if !values.isEmpty {filled+=1}
+                        if self.selectedItem===item {self.loadDetails()}
+                    } else {review+=1;item.lookupStatus="核对题录"}
+                    self.reloadRows(IndexSet(integer:i))
+                } catch {
+                    if !Task.isCancelled {self.note.stringValue=prefix+(error is CancellationError ? "已暂停，可继续检索。":error.localizedDescription)}
+                    return
+                }
+            }
+            if !Task.isCancelled {self.note.stringValue="本次共 \(total) 本 · 补齐 \(filled) · 无需补齐 \(total-filled-review-empty-skipped) · 待核对 \(review) · 未找到 \(empty) · 保留原稿或跳过 \(skipped)。请核对后勾选保存。"}
+        }
+        updateControls()
+    }
     private(set) var catalog:CatalogWindow?
     @objc func openCatalog(){
         if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
@@ -894,6 +960,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         }
         controller.onClose={ [weak self] in self?.catalog=nil }
         catalog=controller;controller.show(on:window)
+        if !item.catalogRows.isEmpty {controller.load(item.catalogRows)}
     }
     @objc func supplementBookmarks() {
         guard !isApplying, !isAnalysing, !bookmarkFlowActive, !window.hasDocumentDialog,
@@ -1008,7 +1075,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         table.reloadData(); updateControls(); return !input.isEmpty && planIssues.isEmpty
     }
     @objc func applySelected() {
-        guard !isApplying,!isAnalysing,!bookmarkFlowActive else { return }
+        guard onlineTask==nil,!isApplying,!isAnalysing,!bookmarkFlowActive else { return }
         if window.hasDocumentDialog { window.bringDocumentDialogForward(); return }
         guard checkNames() else { return }
         let input = requests(), token = UUID(), backup = false, dates = preserveDates.state == .on
@@ -1038,9 +1105,10 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let count = items.filter { $0.included && $0.proposal != nil && $0.outcome == nil }.count
         inclusionSummary.stringValue = "共 \(items.count) 本 · 已勾选 \(count) 本"
         applyButton.title = count == 0 ? "保存并改名" : "保存并改名 \(count) 本"
-        applyButton.isEnabled = !isAnalysing && !isApplying && !bookmarkFlowActive && count > 0
-        supplementButton.isEnabled = selectedIndex != nil && !isAnalysing && !isApplying && !bookmarkFlowActive
-        scanButton.isEnabled = !isAnalysing && !isApplying && !items.isEmpty; stopButton.isEnabled = isAnalysing || isApplying
+        onlineButton.isEnabled = !isAnalysing && !isApplying && !bookmarkFlowActive && !items.isEmpty
+        applyButton.isEnabled = onlineTask==nil && !isAnalysing && !isApplying && !bookmarkFlowActive && count > 0
+        supplementButton.isEnabled = onlineTask==nil && selectedIndex != nil && !isAnalysing && !isApplying && !bookmarkFlowActive
+        scanButton.isEnabled = onlineTask==nil && !isAnalysing && !isApplying && !items.isEmpty; stopButton.isEnabled = isAnalysing || isApplying
         recognitionControls.language.isEnabled = !isAnalysing && !isApplying; recognitionControls.layout.isEnabled = !isAnalysing && !isApplying
         uniformStyle.isEnabled = !isApplying; useOCR.isEnabled = !isAnalysing && !isApplying; recursive.isEnabled = !isAnalysing && !isApplying
         forcePDFOCR.isEnabled = useOCR.isEnabled && useOCR.state == .on
@@ -1056,7 +1124,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     }
     @objc func closeWindow() {
         if bookmarkFlowActive { window.bringDocumentDialogForward(); return }
-        if isApplying { stop(); return }; closed = true; catalog?.close(); stopAnalysis(); bookPreview.load(nil); sourceWindow?.closeWindow(); templateWindow?.close(); window.orderOut(nil); onClosed?()
+        if isApplying { stop(); return }; closed = true; cancelLookup();catalog?.close(); stopAnalysis(); bookPreview.load(nil); sourceWindow?.closeWindow(); templateWindow?.close(); window.orderOut(nil); onClosed?()
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { closeWindow(); return false }
 }

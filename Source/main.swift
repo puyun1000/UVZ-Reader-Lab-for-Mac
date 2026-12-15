@@ -317,6 +317,27 @@ if args.count == 2,args[1] == "--naming-model-tests" {
   try check(CatalogRecord.local(["DX号":"","URL":"https://book.duxiu.com/bookDetail.jsp?dxNumber=000006050222"])["DX号"]=="000006050222","空白 DX 字段允许从同册链接补齐")
   let suspicious=try CatalogRecord.parse("书名=甲\nURL=https://book.duxiu.com.invalid/bookDetail.jsp?dxNumber=000006050222")
   try check(suspicious[0].values["DX号"]==nil,"不从不受支持的地址提取编号")
+  let example="https://erm.zjlib.cn/goto/sample/n/jpgfs/book/base/12345678/test/preview.shtml?url=https%3A%2F%2Ferm.zjlib.cn%2Fgoto%2Fsample%2FbookDetail.jsp%3FdxNumber%3D000006050222"
+  let fromReader=try CatalogRecord.parse(example)[0]
+  try check(fromReader.values==["SS号":"12345678","DX号":"000006050222"] && !fromReader.inferredSS,"试读地址按路径和同站回链提取编号，不保留网址")
+  let wrongHost=example.replacingOccurrences(of:"%2Ferm.zjlib.cn",with:"%2Ferm.zjlib.cn.invalid")
+  try check(RecordIDs.readerPath(URL(string:wrongHost)!)==nil,"试读回链主机不符不采信")
+  try check(RecordIDs.readerPath(URL(string:example+"&url=other")!)==nil,"多个回链不采用")
+  let wrongID=try CatalogRecord.parse("书名=甲\nDX号=000006050333\n"+example)[0]
+  try check(wrongID.values["SS号"]==nil && !wrongID.warning.isEmpty,"同册编号冲突不补齐")
+  let baseline=["书名":"示例集第4辑","ISBN":"0306406152"]
+  let sample=CatalogRecord(values:["书名":"示例集 第四辑","ISBN":"9780306406157","作者":"甲著","出版社":"乙社","出版日期":"2022.04"])
+  let hits=CatalogHits(records:[sample])
+  try check(CatalogHits.terms(baseline)==["9780306406157","示例集第4辑"] && CatalogHits.terms(["SS号":"12345678","DX号":"000006050222"]).isEmpty,"只用 ISBN 和书名检索")
+  try check(hits.additions(baseline,locked:["作者"])==["出版社":"乙社","出版日期":"2022.04"],"卷次数字正规化且不覆盖手工清空的字段")
+  try check(hits.uniqueIndex(for:["书名":"示例集第三辑","ISBN":"0306406152"])==nil,"相同 ISBN 不混用不同辑次")
+  try check(CatalogHits(records:[sample,sample]).uniqueIndex(for:baseline)==nil && CatalogHits(records:[sample],partial:true).uniqueIndex(for:baseline)==nil,"重复题录和未读全的检索结果需要人工核对")
+  try check(hits.uniqueIndex(for:["书名":"示例集第四辑"])==nil && hits.uniqueIndex(for:["书名":"示例集第四辑","作者":"甲著","出版日期":"2022.04"])==0,"仅同名不补齐，作者和年月相符可补齐")
+  var enriched=record
+  enriched.mergeDetail(CatalogRecord(values:["书名":"甲","SS号":"11857706","DX号":"000006050222","出版社":"甲社"]))
+  try check(!enriched.inferredSS && enriched.values["出版社"]=="甲社" && enriched.missing([:]).contains("SS号"),"同册详情直读编号可确认封面推算值")
+  enriched.mergeDetail(CatalogRecord(values:["书名":"甲","DX号":"000006050333","页数":"350"]))
+  try check(enriched.values["页数"]==nil && !enriched.warning.isEmpty,"拒绝其他详情页字段")
   let item=BatchNamingItem(URL(fileURLWithPath:"sample.pdf"))
   item.proposal=BatchNaming.merge(original:["书名":"乙","ISBN":"0306406152"],evidence:[])
   let matches=CatalogRecord.matchesForList(table.reversed(),items:[item])

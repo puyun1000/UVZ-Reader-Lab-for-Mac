@@ -15,7 +15,9 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
     private let apply=NSButton(title:"填入草稿",target:nil,action:nil)
     private let batch=NSButton(title:"匹配书单…",target:nil,action:nil)
     private var choices=[String:NSButton]()
-    private var browser:CatalogBrowser?
+    private var usedBrowser=false
+    private var lookup:Task<Void,Never>?
+    private let search=NSButton(title:"检索",target:nil,action:nil)
     private(set) var records=[CatalogRecord]()
     var onApply:((Fields)->Bool)?
     var onBatch:(([CatalogRecord])->String)?
@@ -34,7 +36,9 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         query.stringValue=CatalogRecord.isbn(fields["ISBN"]) ?? fields["书名"] ?? ""
         query.placeholderString="ISBN 或书名";query.setAccessibilityLabel("检索词")
         query.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        let top=NamingFormLayout.row([query,NSButton(title:"浙图读秀…",target:self,action:#selector(online)),
+        search.target=self;search.action = #selector(online)
+        query.target=self;query.action = #selector(online)
+        let top=NamingFormLayout.row([query,search,NSButton(title:"浙图网页…",target:self,action:#selector(browse)),
             NSButton(title:"粘贴题录",target:self,action:#selector(pasteRecord)),
             NSButton(title:"导入文件…",target:self,action:#selector(openFile))])
         results.target=self;results.action = #selector(render)
@@ -60,9 +64,32 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
     }
     func show(on parent:NSWindow){NativeDialog.present(window,on:parent)}
     @objc private func online(){
-        if let browser {browser.window.makeKeyAndOrderFront(nil);return}
-        let b=CatalogBrowser(term:query.stringValue);browser=b
-        b.onRecords={ [weak self] in self?.load($0) };b.onClose={ [weak self] in self?.browser=nil };b.show(on:window)
+        if lookup != nil {cancelSearch();message.stringValue="已停止检索";return}
+        let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !term.isEmpty else {status.stringValue="请填写 ISBN 或书名";return}
+        let id=beginImport()
+        usedBrowser=true;search.title="停止"
+        lookup=Task { @MainActor [weak self] in
+            guard let self else {return}
+            defer {if self.importID==id {self.lookup=nil;self.search.title="检索"}}
+            do {
+                let hits=try await CatalogBrowser.shared.search(self.original,on:self.window,query:term){ self.message.stringValue=$0 }
+                guard self.importID==id,!Task.isCancelled else {return}
+                self.load(hits.records)
+            } catch {
+                if self.importID==id {self.message.stringValue=error is CancellationError ? "已停止检索":error.localizedDescription}
+            }
+        }
+    }
+    private func cancelSearch(){
+        lookup?.cancel();lookup=nil;search.title="检索"
+        if usedBrowser {CatalogBrowser.shared.cancel(window)}
+    }
+    @objc private func browse(){
+        cancelSearch()
+        usedBrowser=true
+        do {try CatalogBrowser.shared.browse(on:window){[weak self] in self?.load($0)}}
+        catch {status.stringValue=error.localizedDescription}
     }
     @objc private func pasteRecord(){
         let text=NSPasteboard.general.string(forType:.string) ?? ""
@@ -73,6 +100,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         }
     }
     private func beginImport()->UUID {
+        if lookup != nil {cancelSearch()}
         importID=UUID();records=[];choices=[:];results.removeAllItems();results.isEnabled=false
         list.documentView=nil;status.stringValue=""
         message.stringValue="正在读取题录…";apply.isEnabled=false;batch.isEnabled=false
@@ -83,6 +111,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         do {load(try parsed.get())} catch {fail(error)}
     }
     private func fail(_ error:Error){
+        if lookup != nil {cancelSearch()}
         importID=UUID();records=[];results.removeAllItems();results.isEnabled=false;list.documentView=nil
         choices=[:];apply.isEnabled=false;batch.isEnabled=false;message.stringValue=error.localizedDescription;status.stringValue=""
     }
@@ -109,6 +138,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
     }
     private var importID=UUID()
     func load(_ input:[CatalogRecord]) {
+        lookup=nil;search.title="检索"
         importID=UUID();records=input;results.removeAllItems()
         var hits=[Int]()
         for (i,record) in input.enumerated() {
@@ -117,6 +147,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
             if record.matches(original) {hits.append(i)}
         }
         results.isEnabled = !input.isEmpty;batch.isEnabled = !input.isEmpty
+        if input.isEmpty {list.documentView=nil;apply.isEnabled=false;message.stringValue="未检索到题录，可更改检索词重试。";return}
         if hits.count==1 {results.selectItem(at:hits[0])}
         else if input.count>1 {results.addItem(withTitle:"请选择对应版本");results.selectItem(at:input.count);results.lastItem?.isEnabled=false}
         render()
@@ -162,6 +193,6 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         if onApply?(chosen)==true {close()} else {status.stringValue="当前书或草稿已改变。请关闭此窗口后重新核对。"}
     }
     @objc private func matchBatch(){status.stringValue=onBatch?(records) ?? "请先读取书单。"}
-    @objc func close(){importID=UUID();browser?.close();NativeDialog.dismiss(window);onClose?()}
+    @objc func close(){importID=UUID();cancelSearch();NativeDialog.dismiss(window);onClose?()}
     func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
 }

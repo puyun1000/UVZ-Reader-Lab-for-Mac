@@ -71,11 +71,31 @@ struct RecordIDs {
     static func digits(_ s:String, _ range:ClosedRange<Int>) -> Bool {
         range.contains(s.utf8.count) && s.utf8.allSatisfy { (48...57).contains($0) } && s.contains { $0 != "0" }
     }
+    // Verify the nested detail URL independently. A number elsewhere in the
+    // proxy prefix, filename, timestamp or query is never a book identifier.
+    static func readerPath(_ url:URL) -> (ss:String,dx:String)? {
+        guard let u=URLComponents(url:url,resolvingAgainstBaseURL:false),
+              u.scheme=="https",u.user==nil,u.password==nil,u.port==nil,let host=u.host?.lowercased(),
+              (host=="erm.zjlib.cn" && u.path.hasPrefix("/goto/")) || host.hasSuffix(".duxiu.com") || host.hasSuffix(".chaoxing.com") || host.hasSuffix(".superlib.net"),
+              let ss=BookMetadata.captures(#"/jpgfs/book/base/([0-9]{8})/"#,u.path).first?.first,
+              digits(ss,8...8) else {return nil}
+        let back=u.queryItems?.filter{$0.name.lowercased()=="url"} ?? []
+        guard back.count==1,let raw=back.first?.value,let link=URLComponents(string:raw),
+              link.path.lowercased().hasSuffix("/bookdetail.jsp"),link.host?.lowercased()==host,
+              link.scheme=="https",link.user==nil,link.password==nil,link.port==nil,
+              host != "erm.zjlib.cn" || link.path.hasPrefix("/goto/") else {return nil}
+        let dx=link.queryItems?.filter{["dxnumber","dxid"].contains($0.name.lowercased())} ?? []
+        guard dx.count==1,let id=dx.first?.value,digits(id,6...20) else {return nil}
+        return (ss,id)
+    }
     mutating func readURL(_ text:String, index:CoverIndex?) {
         guard text.utf8.count<=8192,
           let u=URLComponents(string:text.replacingOccurrences(of:"&amp;",with:"&")),
           ["http","https"].contains(u.scheme?.lowercased() ?? ""),u.user==nil,u.password==nil,u.port==nil,
           let host=u.host?.lowercased(), let q=u.queryItems else { return }
+        if let url=u.url,let identity=Self.readerPath(url) {
+            ss.insert(identity.ss);linkDX.insert(identity.dx);return
+        }
         let path=u.path.lowercased()
         let proxy=host=="erm.zjlib.cn" && u.scheme=="https" && path.hasPrefix("/goto/")
         let specific = path.range(of:"^/views/specific/[0-9]+/bookdetail[.]jsp$",options:.regularExpression) != nil
@@ -121,7 +141,7 @@ struct CatalogRecord {
         }
         if !input.contains(where:{field($0.key)=="DX号" && !$0.value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}) {
             var ids=RecordIDs()
-            for (k,v) in input where ["url","试读链","详情链接"].contains(k.lowercased()) { ids.readURL(v,index:nil) }
+            for (k,v) in input where ["url","试读链","试读链接","全文阅读链接","详情链接"].contains(k.lowercased()) { ids.readURL(v,index:nil) }
             if ids.linkDX.count==1 {out["DX号"]=ids.linkDX.first}
         }
         return BookMetadata.canonical(out)
@@ -169,7 +189,7 @@ struct CatalogRecord {
         for (key,raw) in pairs {
             let v=raw.components(separatedBy:.newlines).joined(separator:" ").trimmingCharacters(in:.whitespacesAndNewlines)
             guard !v.isEmpty else {continue}
-            if ["url","试读链","详情链接","封面链接","封面"].contains(key.lowercased()) {
+            if ["url","试读链","试读链接","全文阅读链接","详情链接","封面链接","封面"].contains(key.lowercased()) {
                 ids.readURL(v,index:coverIndex);continue
             }
             guard BookMetadata.fields.contains(key) else {continue}
@@ -230,5 +250,91 @@ extension CatalogRecord {
             let keys=row.missing(old).subtracting(item.manuallyEdited)
             return keys.isEmpty ? nil:(i,row.values.filter{keys.contains($0.key)})
         }
+    }
+}
+
+/// One result set for one submitted query. Keep candidates available for manual review.
+struct CatalogHits {
+    typealias Fields = CatalogRecord.Fields
+    var records: [CatalogRecord]
+    var partial = false
+
+    static func terms(_ fields: Fields) -> [String] {
+        var terms = CatalogRecord.isbn(fields["ISBN"]).map { [$0] } ?? []
+        let title = fields["书名",default:""].trimmingCharacters(in:.whitespacesAndNewlines)
+        if !title.isEmpty, title.count <= 180, !title.contains("/"), !title.contains("\\"),
+           !title.contains("://"), !title.contains(where: { $0.isNewline }),
+           !RecordIDs.digits(title,6...20), !terms.contains(title) { terms.append(title) }
+        return terms
+    }
+
+    // Match volume numbers without dropping them. Distinct volumes can share an ISBN.
+    static func titleKey(_ title:String) -> String {
+        var value = PageInspection.normalized(title)
+        guard value.contains("第") else {return value}
+        for n in (1...99).reversed() {
+            let digits = Array("零一二三四五六七八九")
+            let chinese = (n>=20 ? String(digits[n/10]) : "") + (n>=10 ? "十" : "") + (n%10==0 ? "" : String(digits[n%10]))
+            let part = "第"+chinese
+            if value.contains(part) {
+                value = value.replacingOccurrences(of:part+"(?=[辑卷册部集编篇])",with:"第\(n)",options:.regularExpression)
+            }
+        }
+        return value
+    }
+    func uniqueIndex(for fields:Fields) -> Int? {
+        guard !partial,!records.isEmpty else {return nil}
+        let title = Self.titleKey(fields["书名",default:""])
+        let isbn = CatalogRecord.isbn(fields["ISBN"])
+        let eligible = records.indices.filter { i in
+            let row = records[i], r = row.values
+            guard row.warning.isEmpty, !r["书名",default:""].isEmpty,
+                  row.conflicts(fields).allSatisfy({$0=="书名"}),
+                  title.isEmpty || title==Self.titleKey(r["书名",default:""]) else {return false}
+            for key in ["页数","丛书名"] {
+                if let a=fields[key],!a.isEmpty,let b=r[key],!b.isEmpty,!BatchNaming.equivalent(key,a,b) {return false}
+            }
+            if let isbn {return isbn == CatalogRecord.isbn(r["ISBN"])}
+            guard !title.isEmpty,fields["ISBN",default:""].isEmpty else {return false}
+            if let dx=r["DX号"],dx == fields["DX号"] {return true}
+            if !row.inferredSS,let ss=r["SS号"],ss==fields["SS号"] {return true}
+            let same = ["作者","出版社","出版日期"].filter {
+                guard let a=fields[$0],let b=r[$0],!a.isEmpty,!b.isEmpty else {return false}
+                return BatchNaming.equivalent($0,a,b)
+            }
+            return same.count>=2
+                || (same.count>=1 && r["SS号"] != nil && r["SS号"]==fields["SS号"])
+        }
+        return eligible.count == 1 ? eligible.first : nil
+    }
+    func additions(_ fields:Fields, locked:Set<String>) -> Fields? {
+        guard let i=uniqueIndex(for:fields) else {return nil}
+        let record=records[i]
+        var keys=record.missing(fields).subtracting(locked)
+        // Do not mix an existing price with an unrelated currency.
+        if !keys.contains("原书定价") {keys.remove("币种")}
+        if let local=fields["币种"],!local.isEmpty,let currency=record.values["币种"],local != currency {keys.remove("原书定价")}
+        return record.values.filter { keys.contains($0.key) }
+    }
+}
+
+extension CatalogRecord {
+    mutating func mergeDetail(_ detail:CatalogRecord) {
+        guard let dx=values["DX号"],detail.values["DX号"]==dx,
+              let title=values["书名"],let other=detail.values["书名"],
+              CatalogHits.titleKey(title)==CatalogHits.titleKey(other) else {
+            warning="详情与检索结果不符";return
+        }
+        if let ss=detail.values["SS号"],let old=values["SS号"],ss != old {
+            values["SS号"]=nil;inferredSS=false;warning="阅读链接与封面编号冲突";return
+        }
+        guard detail.warning.isEmpty,detail.conflicts(values).isEmpty else {
+            warning="详情字段需核对";return
+        }
+        if detail.values["SS号"] != nil {
+            inferredSS=false
+            if warning=="封面编号未确定" {warning=""}
+        }
+        values.merge(detail.values){old,_ in old}
     }
 }

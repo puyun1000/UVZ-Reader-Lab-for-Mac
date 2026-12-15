@@ -14,6 +14,58 @@ enum CatalogPage {
         return ['book.wxgjgx.zjlib.cn','book.dlib.superlib.net','book.ucdrs.superlib.net'].includes(a.hostname)
           && /^\/views\/specific\/[0-9]+\/bookDetail\.jsp$/i.test(a.pathname);
       };
+      const codes = a => Array.from(new URL(a.href).searchParams)
+        .filter(([k,v]) => /^(dxNumber|dxid)$/i.test(k) && /^[0-9]{6,20}$/.test(v)).map(p=>p[1]);
+      const readIDs=(parent,dx)=>{
+        const ids=new Set();
+        for(const a of parent.querySelectorAll("a[href]")){
+          if(!visible(a)||!/(试读|全文阅读|在线阅读|阅读原文)/.test(a.innerText+a.title))continue;
+          // Some trial buttons wrap a relative readDetail.jsp in a window-opening handler.
+          // Never evaluate the handler or retain a full URL.
+          let raw=a.getAttribute("href").replace(/&amp;/g,"&");
+          if(/^javascript:/i.test(raw)){
+            const path=raw.match(/['"]([^'"]*readDetail\.jsp\?[^'"]+)['"]/i);
+            if(!path)continue;
+            raw=path[1];
+          }
+          let u;try{u=new URL(raw,location.href)}catch{continue}
+          if(!/^https?:$/.test(u.protocol)||u.username||u.password||u.port)continue;
+          if(!(u.hostname==='erm.zjlib.cn'&&u.protocol==='https:'&&u.pathname.startsWith('/goto/')) &&
+             !/^(?:[\w-]+\.)*(?:duxiu\.com|chaoxing\.com|superlib\.net|wxgjgx\.zjlib\.cn)$/.test(u.hostname))continue;
+          const params=Array.from(u.searchParams);
+          if(params.some(([k,v])=>/^(dxNumber|dxid)$/i.test(k)&&dx!==v))continue;
+          const pathID=u.pathname.match(/\/jpgfs\/book\/base\/([0-9]{8})\//);
+          if(pathID && u.searchParams.getAll('url').length===1){
+            try {
+              const back=new URL(u.searchParams.get("url"));
+              if(back.origin===u.origin && detail(back) && codes(back).length===1 && codes(back)[0]===dx)ids.add(pathID[1]);
+            } catch {}
+          }
+          for(const [k,v] of params)if(/^ssid$/i.test(k)&&/^\d{8}$/.test(v))ids.add(v);
+        }
+        return [...ids]
+      };
+      if(detail(location)){
+        const dx=codes(location);
+        const box=Array.from(document.querySelectorAll('dl')).find(e=>visible(e)&&/出版发行\s*[：:]|参考文献格式\s*[：:]/.test(e.innerText))||document.body;
+        if(dx.length!==1)return {state:"unknown",rows:[]};
+        const title=document.title.replace(/_图书搜索$/,'').trim();
+        const text=box.innerText.split(/图书概览|免责声明|参考文献与引证文献/)[0];
+        if(document.readyState==='loading'||!title||!/出版发行\s*[：:]|参考文献格式\s*[：:]/.test(text))return {state:"unknown",rows:[]};
+        const fields={"书名":title};
+        const matches=Array.from(text.matchAll(/(?:^|\n)\s*(作者|出版发行|I\s*S\s*B\s*N\s*号?|页数|开本|原书定价|丛书名|主题词|中图法分类号|内容提要|参考文献格式|装帧|正文语种)\s*[：:]\s*/gi));
+        matches.forEach((m,i)=>{
+          let k=m[1].replace(/\s/g,'').replace(/^ISBN号$/i,'ISBN'),v=text.slice(m.index+m[0].length,matches[i+1]?.index).trim().replace(/\s*\n\s*/g,'');
+          if(k==="出版发行"){
+            const pub=v.match(/^(.+?)\s*[,，]\s*(\d{4}(?:[.\/-]\d{1,2})?)$/);
+            if(pub){fields["出版社"]=pub[1];fields["出版日期"]=pub[2]}
+          }else if(k==="中图法分类号")fields[k]=v.split(/\s*[(（]/)[0];
+          else if(/^(作者|页数|原书定价|内容提要|主题词|参考文献格式|ISBN|丛书名)$/.test(k)&&v&&!/…$|\.{3}$/.test(v))fields[k]=v;
+        });
+        const trial=Array.from(document.links).some(a=>visible(a)&&/试读/.test(a.innerText)&&
+          /readDetail\.jsp/i.test(a.getAttribute('href'))&&a.getAttribute('href').includes("dxNumber="+dx[0]+"&"));
+        return {state:"detail",trial,rows:[{dx,ss:readIDs(box,dx[0]),fields}]};
+      }
       const anchors = Array.from(document.links).filter(a => visible(a) && detail(a));
       const titles = anchors.filter(a => /^《.+》$/u.test(a.innerText.trim()));
       if (!titles.length) {
@@ -21,8 +73,6 @@ enum CatalogPage {
                        || /系统登录|请使用账号进行登录/.test(document.body.innerText);
         return {state:login ? "login":"unknown",rows:[]};
       }
-      const codes = a => Array.from(new URL(a.href).searchParams)
-        .filter(([k,v]) => /^(dxNumber|dxid)$/i.test(k) && /^[0-9]{6,20}$/.test(v)).map(p=>p[1]);
       const extract = a => {
         const identifiers = new Set(codes(a));
         let parent = a.parentElement;
@@ -53,7 +103,7 @@ enum CatalogPage {
         }
         const fields = {"书名":a.innerText.trim()};
         const text=p.innerText.slice(0,16000);
-        const labels=/(?:^|\s)(作者|出版日期|出版社|页数|ISBN|丛书名称|主题词|中图分类号|简介|分类|获取|收藏馆|馆藏纸本)\s*[：:]\s*/gi;
+        const labels=/(?:^|\s)(作者|出版日期|出版社|页数|ISBN|丛书名(?:称)?|主题词|中图分类号|简介|分类|获取|收藏馆|馆藏纸本)\s*[：:]\s*/gi;
         const found=Array.from(text.matchAll(labels));
         found.forEach((m,i)=>{
           const key=m[1];
@@ -61,9 +111,10 @@ enum CatalogPage {
           const value=text.slice(m.index+m[0].length,found[i+1]?.index).trim().split('\n')[0].trim();
           if(value && !value.endsWith('...') && !value.endsWith('…') && !fields[key]) fields[key]=value;
         });
-        return {...extract(a),fields};
+        return {...extract(a),fields,ss:readIDs(p,codes(a)[0])};
       });
-      return {state:"list",rows};
+      const total=document.body.innerText.match(/相关\s*([\d,]+)\s*种/);
+      return {state:"list",rows,partial:!total||Number(total[1].replace(/,/g,''))!==rows.length};
     })()
     """#
 }
@@ -88,100 +139,346 @@ extension CatalogPage {
                 if guesses.count==1 {record.values["SS号"]=guesses.first; record.inferredSS=true}
                 else {record.warning="封面编号未确定"}
             }
+            let direct=Set((row["ss"] as? [String] ?? []).filter{RecordIDs.digits($0,8...8)})
+            if direct.count>1 || (record.inferredSS && !direct.isEmpty && !direct.contains(record.values["SS号"] ?? "")) {
+                record.values["SS号"]=nil;record.warning="阅读链接与其他编号冲突";record.inferredSS=false
+            } else if let ss=direct.first,record.values["DX号"] != nil {
+                record.values["SS号"]=ss;record.inferredSS=false
+                if record.warning=="封面编号未确定" {record.warning=""}
+            }
             return record
         }
     }
 }
 
+extension CatalogPage {
+    // Only ordinary, visible search controls are used. Authentication stays inside WebKit.
+    static let drive = #"""
+    const visible=e=>e && e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+    const all=s=>Array.from(document.querySelectorAll(s)).filter(visible);
+    if (!document.body) return "wait";
+    if (all('input[type=password],input[autocomplete=one-time-code]').length) return "login";
+    const text=document.body.innerText;
+    if (/访问过于频繁|访问频繁|操作频繁|安全验证|请输入验证码|拖动滑块|访问异常|请完成验证/.test(text.slice(0,1200))) return "verify";
+    if(location.hostname==='www.zjlib.cn'){
+      const name=all('.collection-name').find(e=>/^读秀(学术搜索|中文学术搜索)?$/.test(e.innerText.trim()));
+      const btn=name && Array.from(name.parentElement.querySelectorAll('button')).find(e=>visible(e)&&e.innerText.trim()==='立即访问');
+      if(btn && canEnter){btn.click();return "entered"}
+      return "wait"
+    }
+    if (!isBook) return "wait";
+    if (/系统登录|请使用账号进行登录|会话已过期|登录已失效/.test(text.slice(0,500)))return "expired";
+    if (mode==='detail') {
+      if (/\/bookDetail\.jsp$/i.test(location.pathname)) return "detail";
+      return "wait"
+    }
+    if (mode==='result') {
+      if(document.readyState==='loading')return "wait";
+      const sw=new URL(location.href).searchParams.get("sw");
+      if(sw!==term && document.title!==term+"_图书搜索")return "wait";
+      if(/相关\s*0\s*种|没有找到|没有检索到|找到相关图书\s*0\s*种|未检索到|未找到相关|找到检索词[^\n]{0,200}共\s*0\s*(条|种)|未搜索到/.test(text))return "empty";
+      if(all('a[href*="bookDetail.jsp"]').length)return "result";
+      return "wait"
+    }
+    const book=all('a').find(a=>a.innerText.trim()==='图书');
+    if(book && !document.getElementById("topsw") && !all('input[type=radio]').some(e=>e.id==='slt1')){
+      book.click();return "wait"
+    }
+    const input=all('input,textarea').find(e=>(e.id==='topsw'||e.placeholder==='请输入检索词')&&['text','search','textarea'].includes(e.type));
+    const button=all('input,button').find(e=>e.id==='ch_search'||e.value==='检索'||e.innerText?.trim()==='检索');
+    const radios=all('input[type=radio]');
+    const radio=radios.find(e=>e.id===field)||radios.find(e=>e.name.toLowerCase()==='field'&&e.value===field.slice(-1))||radios.find(e=>e.id==='slt0');
+    if(!input||!button||!radio||document.readyState==='loading')return "wait";
+    if(!radio.checked)radio.click();
+    if(!radio.checked)return "wait";
+    input.value=term;input.dispatchEvent(new Event('input',{bubbles:true}));
+    button.click();return "submitted";
+    """#
+
+    static let openDetail = #"""
+    let a=Array.from(document.links).find(a=>a.getClientRects().length && /^《.+》$/.test(a.innerText.trim()) &&
+      /\/bookDetail\.jsp$/i.test(a.pathname) && a.protocol==='https:' &&
+      ['erm.zjlib.cn','book.duxiu.com','book1.duxiu.com','book.wxgjgx.zjlib.cn'].includes(a.hostname) &&
+      Array.from(new URL(a.href).searchParams).some(([k,v])=>/^(dxNumber|dxid)$/i.test(k)&&v===dx));
+    if (!a)return false;
+    location.assign(a.href);return true;
+    """#
+}
+
+/// Keep one WebKit context and one search in flight. Closing the panel is independent
+/// of signing out. The site controls the lifetime of the persistent website data.
 final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDelegate {
-    static let portal="https://www.zjlib.cn/resource/digital"
-    private static var session=WKWebsiteDataStore.nonPersistent()
-    let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1120,height:760),styleMask:[.titled,.resizable,.closable],backing:.buffered,defer:false)
-    let web:WKWebView
-    let query=CenteredTextField()
+    static let shared=CatalogBrowser()
+    static let portal=URL(string:"https://www.zjlib.cn/resource/digital")!
+    private let store=WKWebsiteDataStore(forIdentifier:UUID(uuidString:"9C4E84E8-46AE-4D62-98EC-E4545AD065A2")!)
+    private let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1080,height:720),styleMask:[.titled,.resizable,.closable],backing:.buffered,defer:false)
     private let status=NSTextField(labelWithString:"")
-    private var serial=0
-    var onRecords:(([CatalogRecord])->Void)?
-    var onClose:(()->Void)?
-    init(term:String) {
+    private var web:WKWebView!
+    private weak var owner:NSWindow?
+    private var generation=0, committed=0
+    private var failure:String?
+    private var clearing=false
+    private var manual:(([CatalogRecord])->Void)?
+    private let read=NSButton(title:"采用本页题录",target:nil,action:nil)
+    private let stop=NSButton(title:"停止检索",target:nil,action:nil)
+    private var trialDX:String?
+    private var trialWeb:WKWebView?
+    private var trialResult:(ss:String,dx:String)?
+    private var lastQuery=Date.distantPast
+    private override init() {super.init();configure()}
+    private func configure() {
         let config=WKWebViewConfiguration()
-        config.websiteDataStore=Self.session
+        config.websiteDataStore=store;config.preferences.inactiveSchedulingPolicy = .none
         web=WKWebView(frame:.zero,configuration:config)
-        super.init()
         web.navigationDelegate=self;web.uiDelegate=self
         window.title="浙江图书馆 · 读秀检索";window.delegate=self;window.isReleasedWhenClosed=false
-        window.minSize=NSSize(width:800,height:550)
-        query.stringValue=term; query.placeholderString="ISBN 或书名"
-        query.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        window.minSize=NSSize(width:760,height:520)
         status.lineBreakMode = .byTruncatingTail
         status.textColor = .secondaryLabelColor
+        read.target=self;read.action = #selector(readPage)
+        stop.target=self;stop.action = #selector(close)
         let controls=NamingFormLayout.row([NSButton(title:"后退",target:self,action:#selector(back)),
-            NSButton(title:"浙图资源",target:self,action:#selector(home)),query,
-            NSButton(title:"带入读秀",target:self,action:#selector(fill)),
-            NSButton(title:"读取本页题录",target:self,action:#selector(readPage))])
-        let footer=NamingFormLayout.row([status,NSView(),NSButton(title:"清除会话",target:self,action:#selector(clearSession))])
-        let stack=NamingFormLayout.column([controls,web,footer],spacing:10)
-        CatalogWindow.embed(stack,in:window)
+            NSButton(title:"浙图资源",target:self,action:#selector(home)),NSView(),read,stop])
+        let footer=NamingFormLayout.row([status,NSView(),NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
+        CatalogWindow.embed(NamingFormLayout.column([controls,web,footer],spacing:10),in:window)
+        window.contentView?.layoutSubtreeIfNeeded()
     }
-    func show(on parent:NSWindow){NativeDialog.present(window,on:parent);home()}
-    @objc private func home(){web.load(URLRequest(url:URL(string:Self.portal)!))}
+    @objc private func home(){failure=nil;web.load(URLRequest(url:Self.portal))}
     @objc private func back(){if web.canGoBack {web.goBack()}}
     @objc private func clearSession(){
-        let session=web.configuration.websiteDataStore
-        Self.session = .nonPersistent()
-        session.removeData(ofTypes:WKWebsiteDataStore.allWebsiteDataTypes(),modifiedSince:.distantPast,completionHandler:{})
-        close()
+        clearing=true;close()
+        web.navigationDelegate=nil;web.uiDelegate=nil
+        window.contentView=nil;web=nil
+        store.removeData(ofTypes:WKWebsiteDataStore.allWebsiteDataTypes(),modifiedSince:.distantPast){[self] in
+            configure();clearing=false
+        }
     }
-    func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
+    private func present(_ hint:String) {
+        guard let owner else {return}
+        status.stringValue=hint
+        if !window.isVisible {NativeDialog.present(window,on:owner)}
+    }
+    private func hide(){if window.parent != nil {NativeDialog.dismiss(window)}}
+    func cancel(_ parent:NSWindow) {if parent===owner {close()}}
+    @objc private func close() {
+        generation+=1;trialWeb?.stopLoading();trialWeb=nil;trialDX=nil;trialResult=nil;web?.stopLoading()
+        hide();owner=nil;manual=nil
+        web?.configuration.preferences.inactiveSchedulingPolicy = .throttle
+    }
+    func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
+    private func reserve(_ parent:NSWindow) throws ->Int {
+        guard !clearing,owner==nil else {
+            if window.isVisible {window.makeKeyAndOrderFront(nil)}
+            throw ReaderFailure(clearing ? "正在清除登录状态，请稍后重试。" : "另一个窗口正在使用读秀，请先完成或停止检索。")
+        }
+        generation+=1;owner=parent
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
+        if web.url==nil || failure != nil || !isBook {home()}
+        return generation
+    }
+    func browse(on parent:NSWindow, receive:@escaping ([CatalogRecord])->Void) throws {
+        _=try reserve(parent)
+        manual=receive;read.isHidden=false;stop.title="关闭"
+        present("在图书列表或单本详情页点击“采用本页题录”。")
+    }
+    private var isBook:Bool {
+        guard let u=web?.url,u.scheme=="https",let h=u.host?.lowercased() else {return false}
+        return ["www.duxiu.com","book.duxiu.com","book1.duxiu.com","book.wxgjgx.zjlib.cn"].contains(h)
+            || (h=="erm.zjlib.cn" && u.path.hasPrefix("/goto/"))
+    }
+    @objc private func readPage(){
+        guard isBook else {status.stringValue="请进入图书检索结果或单本详情。";return}
+        let id=generation,version=committed
+        web.evaluateJavaScript(CatalogPage.inspect,in:nil,in:.defaultClient){[weak self] result in
+            guard let self,self.generation==id,self.committed==version,let receive=self.manual else {return}
+            do {
+                let rows=try CatalogPage.records(try result.get())
+                guard !rows.isEmpty else {throw ReaderFailure("未找到可用的题录。")}
+                self.close();receive(rows)
+            } catch {self.status.stringValue=error.localizedDescription}
+        }
+    }
+    func webView(_ w:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
         guard action.targetFrame?.isMainFrame != false else {decisionHandler(.allow);return}
-        guard let url=action.request.url,url.scheme=="https",let h=url.host?.lowercased(),
+        if let expected=trialDX,let u=action.request.url {
+            if let result=RecordIDs.readerPath(u) {
+                trialResult=result;decisionHandler(.cancel);return
+            }
+            let ids=URLComponents(url:u,resolvingAgainstBaseURL:false)?.queryItems?.filter{$0.name.lowercased()=="dxnumber"}
+            guard u.path.lowercased().hasSuffix("/readdetail.jsp"),ids?.count==1,ids?.first?.value==expected else {
+                decisionHandler(.cancel);return
+            }
+        }
+        guard let url=action.request.url,url.scheme=="https",url.user==nil,url.password==nil,url.port==nil,let h=url.host?.lowercased(),
               ["zjlib.cn","duxiu.com","chaoxing.com","superlib.net"].contains(where:{h==$0 || h.hasSuffix("."+$0)}) else {
-            status.stringValue="此跳转不在支持的安全访问范围内。可在浏览器登录后导入题录。"
+            status.stringValue="此跳转不在支持范围内。可从系统浏览器导入题录。"
             decisionHandler(.cancel);return
         }
         decisionHandler(.allow)
     }
-    func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for action:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {
-        if action.targetFrame==nil {webView.load(action.request)};return nil
-    }
-    func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!){serial+=1;status.stringValue="正在打开…"}
-    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){
-        window.title="读秀检索 · "+(web.url?.host ?? "")
-        status.stringValue="在浙图数字资源中选择读秀并登录，进入图书检索后带入检索词。只读取当前结果页。"
-    }
-    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){
-        if (error as NSError).code != NSURLErrorCancelled {status.stringValue="无法加载页面，请检查网络或改用导入题录。"}
-    }
-    private var ready:Bool {
-        guard !web.isLoading,let url=web.url,url.scheme=="https",let h=url.host?.lowercased(),
-              h=="www.duxiu.com" || h=="book.duxiu.com" || (h=="erm.zjlib.cn" && url.path.hasPrefix("/goto/")) else {
-            status.stringValue="请在浙图数字资源中打开读秀，等待图书页面加载完成。";return false
+    func webView(_ w:WKWebView,decidePolicyFor response:WKNavigationResponse,decisionHandler:@escaping (WKNavigationResponsePolicy)->Void) {
+        if trialDX != nil,response.isForMainFrame,let u=response.response.url,let result=RecordIDs.readerPath(u) {
+            trialResult=result;decisionHandler(.cancel);return
         }
-        return true
+        decisionHandler(.allow)
     }
-    @objc private func fill(){
-        let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard ready,!term.isEmpty else {return}
-        web.callAsyncJavaScript("""
-        const input=document.getElementById('topsw');
-        if (!input || !document.getElementById('ch_search') || !['text','search'].includes(input.type) || !input.getClientRects().length) return false;
-        input.value=term; input.focus(); input.dispatchEvent(new Event('input',{bubbles:true}));return true;
-        """,arguments:["term":term],in:nil,in:.defaultClient){[weak self] result in
-            self?.status.stringValue=(try? result.get() as? Bool)==true ? "已带入。ISBN 请选择全部字段，核对后点击网页的检索按钮。":"未找到读秀检索栏，请手动输入。"
+    func webView(_ w:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for action:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {
+        if action.targetFrame==nil && owner != nil {
+            if trialDX != nil {
+                let child=WKWebView(frame:web.bounds,configuration:configuration)
+                child.navigationDelegate=self;trialWeb=child
+                return child
+            }
+            w.load(action.request)
         }
+        return nil
     }
-    @objc private func readPage(){
-        guard ready else {return}
-        serial+=1;let request=serial
-        web.evaluateJavaScript(CatalogPage.inspect,in:nil,in:.defaultClient){[weak self] result in
-            guard let self,self.serial==request,self.window.isVisible else {return}
-            do {
-                let rows=try CatalogPage.records(try result.get())
-                guard !rows.isEmpty else {throw ReaderFailure("此页没有可用的题录。")}
-                self.onRecords?(rows);self.close()
-            } catch {self.status.stringValue=error.localizedDescription}
+    func webView(_ w:WKWebView,didCommit n:WKNavigation!){
+        guard w===web else {return}
+        committed+=1;window.title="读秀检索 · "+(w.url?.host ?? "")
+    }
+    func webView(_ w:WKWebView,didFailProvisionalNavigation n:WKNavigation!,withError e:Error){
+        guard w===web,trialDX==nil else {return}
+        let error=e as NSError
+        if error.domain=="WebKitErrorDomain" && error.code==102 {return} // stopped by navigation policy
+        if error.code != NSURLErrorCancelled {failure="无法连接，请检查网络后继续。";status.stringValue=failure!}
+    }
+    func webView(_ w:WKWebView,didFail n:WKNavigation!,withError e:Error){webView(w,didFailProvisionalNavigation:n,withError:e)}
+    func webViewWebContentProcessDidTerminate(_ w:WKWebView){if w===web {failure="网页已中断，请重新检索。"}}
+
+    @MainActor private func runScript(_ script:String, _ arguments:[String:Any]) async ->Any? {
+        await withCheckedContinuation { continuation in
+            web.callAsyncJavaScript(script,arguments:arguments,in:nil,in:.defaultClient) { result in
+                continuation.resume(returning:try? result.get())
+            }
         }
     }
-    func close(){serial+=1;web.stopLoading();NativeDialog.dismiss(window);onClose?()}
-    func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
+    @MainActor private func validate(_ id:Int) throws {
+        try Task.checkCancellation()
+        guard id==generation,owner != nil else {throw CancellationError()}
+        if let failure {throw ReaderFailure(failure)}
+    }
+    // Follow only the library's same-book trial entry. Stop at the redirect
+    // before rendering any book pages. Keep only the two validated identifiers.
+    @MainActor private func trial(_ dx:String,id:Int) async throws -> (ss:String,dx:String)? {
+        trialDX=dx;trialResult=nil
+        defer {if generation==id {trialWeb?.stopLoading();trialWeb=nil;trialDX=nil;trialResult=nil}}
+        let clicked=await runScript(#"""
+        const a=Array.from(document.links).find(a=>a.getClientRects().length&&/试读/.test(a.innerText)&&
+            /readDetail\.jsp/i.test(a.getAttribute('href'))&&a.getAttribute('href').includes("dxNumber="+dx+"&"));
+        if(!a)return false;
+        a.click();return true
+        """#,["dx":dx])
+        try validate(id)
+        guard clicked as? Bool==true else {return nil}
+        for _ in 0..<24 {
+            if let trialResult {return trialResult}
+            try await Task.sleep(nanoseconds:200_000_000)
+            try validate(id)
+        }
+        return nil
+    }
+
+    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,
+                           progress:@escaping(String)->Void) async throws ->CatalogHits {
+        try Task.checkCancellation()
+        let terms=query.map{[$0]} ?? CatalogHits.terms(fields)
+        guard !terms.isEmpty,!terms[0].isEmpty else {throw ReaderFailure("请先填写有效 ISBN 或书名。")}
+        let id=try reserve(parent)
+        defer {if id==generation {hide();owner=nil;web.configuration.preferences.inactiveSchedulingPolicy = .throttle}}
+        read.isHidden=true;stop.title="停止检索"
+        for term in terms {
+            progress("正在检索「"+term+"」")
+            var hits=try await lookup(term,id:id,progress:progress)
+            if hits.records.isEmpty {continue}
+            if term != terms.last,let isbn=CatalogRecord.isbn(term),
+               !hits.records.contains(where:{CatalogRecord.isbn($0.values["ISBN"])==isbn}) {continue}
+            if let i=hits.uniqueIndex(for:fields) ?? (hits.records.count==1 ? 0:nil),
+               let dx=hits.records[i].values["DX号"] {
+                progress("正在读取单本详情…")
+                let prior=committed
+                let clicked=await runScript(CatalogPage.openDetail,["dx":dx])
+                try validate(id)
+                if clicked as? Bool==true || committed != prior {
+                    let data=try await waitPage(term,id:id,after:prior,mode:"detail",progress:progress)
+                    try validate(id)
+                    if let detail=try? CatalogPage.records(data).first,detail.values["DX号"]==dx {
+                        hits.records[i].mergeDetail(detail)
+                        if data["trial"] as? Bool==true,detail.values["SS号"]==nil,hits.records[i].warning.isEmpty || hits.records[i].warning=="封面编号未确定" {
+                            progress("正在核对试读链接的 SS 号…")
+                            if let result=try await trial(dx,id:id) {
+                                if result.dx != dx || hits.records[i].values["SS号"].map({$0 != result.ss})==true {
+                                    hits.records[i].warning="试读链接与题录编号不符"
+                                    hits.records[i].values["SS号"]=nil
+                                } else {
+                                    hits.records[i].values["SS号"]=result.ss;hits.records[i].inferredSS=false;hits.records[i].warning=""
+                                }
+                            }
+                        }
+                    } else {hits.records[i].warning="详情页未核实，请核对列表题录"}
+                }
+            }
+            return hits
+        }
+        return CatalogHits(records:[])
+    }
+    @MainActor private func lookup(_ term:String,id:Int,progress:@escaping(String)->Void) async throws -> CatalogHits {
+        if Date().timeIntervalSince(lastQuery)<1.6 {try await Task.sleep(nanoseconds:1_600_000_000)}
+        try validate(id)
+        let data=try await waitPage(term,id:id,after:-1,mode:"submit",progress:progress)
+        try validate(id)
+        if data["state"] as? String=="empty" {return CatalogHits(records:[])}
+        let rows=try CatalogPage.records(data)
+        let count=(data["rows"] as? [[String:Any]])?.count
+        return CatalogHits(records:rows,partial:count != rows.count || data["partial"] as? Bool != false)
+    }
+    @MainActor private func waitPage(_ term:String,id:Int,after:Int,mode:String,progress:@escaping(String)->Void) async throws -> [String:Any] {
+        var phase=mode, previous=after, entered=false, waiting=false, deadline=Date().addingTimeInterval(35)
+        var didRecover=false
+        if mode=="detail" {deadline=Date().addingTimeInterval(12)}
+        while true {
+            try validate(id)
+            if Date()>deadline {
+                if phase=="detail" {return [:]}
+                failure="网页未返回可核对的结果，请重试或从“核对与导入”打开网页。"
+                throw ReaderFailure(failure!)
+            }
+            if committed>previous,web.url != nil {
+                let version=committed
+                let args:[String:Any]=["term":term,"field":CatalogRecord.isbn(term)==nil ? "slt1":"slt0",
+                    "mode":phase,"isBook":isBook,"canEnter":!entered]
+                let state=await runScript(CatalogPage.drive,args)
+                try validate(id)
+                switch state as? String {
+                case "expired":
+                    guard !didRecover else {throw ReaderFailure("授权已失效，请从浙图网页重新登录。")}
+                    didRecover=true;entered=false;phase="submit";previous=committed;home()
+                case "entered": entered=true
+                case "verify","login":
+                    let login=state as? String=="login"
+                    if !waiting {
+                        let text=login ? "请在浙图页面登录，完成后自动继续。" : "请在网页完成验证后继续。"
+                        present(text);progress(text);waiting=true
+                    }
+                    deadline=Date().addingTimeInterval(35);entered=false
+                    if login {phase="submit";previous = -1}
+                case "submitted":
+                    lastQuery=Date();previous=version;phase="result";hide()
+                    waiting=false;deadline=Date().addingTimeInterval(35)
+                    progress("正在读取检索结果…")
+                case "empty":return ["state":"empty"]
+                case "result","detail":
+                    let data=await runScript("return "+CatalogPage.inspect,[:])
+                    try validate(id)
+                    if version==committed,let result=data as? [String:Any],
+                       result["state"] as? String == (phase=="detail" ? "detail":"list") {return result}
+                default:
+                    if !waiting && !isBook && !didRecover && deadline.timeIntervalSinceNow<25 {
+                        didRecover=true;present("请进入读秀学术搜索，检索将自动继续。")
+                    }
+                }
+            }
+            try await Task.sleep(nanoseconds:waiting ? 650_000_000 : 250_000_000)
+        }
+    }
 }

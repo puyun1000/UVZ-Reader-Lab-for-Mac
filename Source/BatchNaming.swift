@@ -66,6 +66,8 @@ final class BatchNamingItem {
     var vectorOverride: Bool?
     var error: String?
     var outcome: String?
+    var catalogRows=[CatalogRecord]()
+    var lookupStatus:String?
     var analysing = false
     init(_ url: URL, styleID: String = NamingPreferences.automatic) { self.originalURL = url; self.url = url; self.styleID = styleID }
     var isPDF: Bool { url.pathExtension.lowercased() == "pdf" && !url.hasDirectoryPath }
@@ -83,6 +85,7 @@ final class BatchNamingItem {
     var status: String {
         if let outcome { return outcome }; if analysing { return "正在分析" }; if let error { return error }
         guard proposal != nil else { return "待分析" }
+        if let lookupStatus,!reviewed {return lookupStatus}
         return reviewReasons.isEmpty ? "可用建议" : reviewed ? "已人工核对" : "待核对 \(reviewReasons.count) 项"
     }
 }
