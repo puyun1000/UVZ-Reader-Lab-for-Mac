@@ -28,8 +28,8 @@ final class RecognitionControls {
 
 /// Shared local OCR. Reflow upright vertical glyphs instead of rotating the glyphs sideways.
 enum TextRecognition {
-    static func request(_ image: CGImage,options: RecognitionOptions, orientation: CGImagePropertyOrientation = .up) throws -> [PageInspection.EvidenceLine] {
-        let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = true
+    static func request(_ image: CGImage,options: RecognitionOptions, orientation: CGImagePropertyOrientation = .up,correction:Bool=true) throws -> [PageInspection.EvidenceLine] {
+        let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = correction
         let supported = try request.supportedRecognitionLanguages()
         let preferred = options.language == "auto" ? ["zh-Hant","zh-Hans","ja-JP","en-US","fr-FR","de-DE","ko-KR"] : [options.language,"en-US"]
         request.recognitionLanguages = preferred.filter { supported.contains($0) }
@@ -134,6 +134,8 @@ enum TextRecognition {
                     of: #"(?<=\p{Han})\s+(?=\p{Han})"#, with: "", options: .regularExpression)
             }
             var text = joined(recognized)
+            if let retry=try? request(row,options:columnOptions,correction:false),retry.allSatisfy({$0.confidence>=0.65}),
+               let longer=ContentsRegionRecognizer.confirmedTitle(text,joined(retry)) {text=longer}
             if !parts.number.isEmpty {
                 if let numberImage = horizontalRow(parts.image, width: parts.width, height: parts.height, cells: parts.number) {
                     let tail = try request(numberImage, options: columnOptions)

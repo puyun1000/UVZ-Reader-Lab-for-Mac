@@ -61,7 +61,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         modeControl.setLabel("文本录入", forSegment: 0); modeControl.setLabel("树形调整", forSegment: 1)
         modeControl.setWidth(120, forSegment: 0); modeControl.setWidth(120, forSegment: 1)
         modeControl.selectedSegment = 0; modeControl.target = self; modeControl.action = #selector(editorModeChanged)
-        let check = makeButton("页面编码校对…",#selector(repairPages)); check.isEnabled = book.canCorrectPages
+        let check = makeButton("页面校对…",#selector(repairPages)); check.isEnabled = book.canCorrectPages
         let warning = PageInspection.structural(book).count
         let checkHint = CenteredTextField(labelWithString: warning > 0 ? "发现 \(warning) 条页面编码提示" : "")
         checkHint.textColor = .systemOrange
@@ -192,7 +192,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 if self.draft.chapters[index].page > 0 { self.draft.chapters[index].page = (map[self.draft.chapters[index].page-1] ?? 0)+1 }
                 if let target = self.draft.chapters[index].unresolvedTarget,let physical = try? PageAddressing(updated,base:self.basePage).resolve(target) { self.draft.chapters[index].page = physical; self.draft.chapters[index].unresolvedTarget = nil }
             }
-            self.book = updated; self.previewAddressing = PageAddressing(updated, base: self.basePage)
+            self.book = updated;self.categoryControl.isHidden = !updated.usesPDGNumbering;self.baseField.superview?.isHidden=updated.usesPDGNumbering; self.previewAddressing = PageAddressing(updated, base: self.basePage)
             self.pagePreview.setSource(updated, origin: self.currentPage); self.structuralUndo.removeAllActions(); self.renderText(); self.rebuildTree()
             self.message.stringValue = "页面编码已纠正；目录草稿与阅读位置已同步。目录草稿仍需单独保存。"
             self.onPageRepaired?(updated,map)

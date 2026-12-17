@@ -406,7 +406,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
     private func startPageInspection() {
         guard let book,book.canCorrectPages else { return }
         pageFindings = PageInspection.structural(book); updatePageFindings()
-        guard !smokeMode,!pageFindings.isEmpty else { return }
+        guard !book.storesNativeInformation,!smokeMode,!pageFindings.isEmpty else { return }
         let token = session, operation = BlockOperation()
         operation.addExecutionBlock { [weak self,weak operation,book] in
             let findings = try? PageInspection.scan(book,limit:32,cancelled:{ operation?.isCancelled != false })

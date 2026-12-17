@@ -24,5 +24,7 @@ unsupported JPEG2000 and CMYK JPEG layers instead of returning partial images.
 JPEG background/foreground chunks are enabled. The patch is local; the source
 tarball remains unmodified. JPEG source and license are in ../JPEG. A build
 fingerprint invalidates old helper caches when source, patch or flags change.
-Ad hoc signing is applied by build.sh. Only ddjvu and djvused are shipped;
-c44/cjb2/djvumake are retained in the local build cache for generated tests.
+Ad hoc signing is applied by build.sh. The app ships ddjvu, djvused, c44 and
+lab-djvu-replace. The last tool is built from replace-pages.cpp and supports
+component replacement and ordered assembly with shared dictionaries.
+cjb2 and djvumake are used only for local fixture generation.

@@ -287,8 +287,109 @@ enum ContentsRegionRecognizer {
             }.joined()
         }.joined(separator: "\n")
     }
-    static func recognize(_ image: CGImage,options: RecognitionOptions = .saved) throws -> String {
-        let lines = try TextRecognition.lines(image,options:options)
+    static func confirmedTitle(_ original:String,_ second:String)->String? {
+        guard second.count==original.count+1 else {return nil}
+        let a=Array(original),b=Array(second)
+        guard let i=b.indices.first(where:{$0>=a.count || b[$0] != a[$0]}),
+              i>0,i+1<b.count,b[i]=="的",b[i-1].isLetter,b[i+1].isLetter,
+              b.dropFirst(i+1).elementsEqual(a.dropFirst(i)) else {return nil}
+        return second
+    }
+    /// A run of small, evenly spaced ink islands on the same baseline is a
+    /// leader. Work only on an OCR copy. Keep isolated dots and normal glyphs.
+    static func clearingLeaders(_ image:CGImage)->CGImage {
+        let w=image.width,h=image.height
+        guard w>80,h>10,w*h<=24_000_000,
+              let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0),
+              let buffer=ctx.data?.assumingMemoryBound(to:UInt8.self) else {return image}
+        ctx.setFillColor(gray:1,alpha:1);ctx.fill(CGRect(x:0,y:0,width:w,height:h))
+        ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        var changed=false
+        func erase(_ row:Range<Int>) {
+            let height=row.count
+            guard height>=8,height<=w/3 else {return}
+            var dots=[(x:Int,y:Int,width:Int,height:Int)]()
+            var start=0,top=h,bottom=0
+            for x in 0...w {
+                var found=false
+                if x<w {
+                    for y in row where buffer[y*w+x]<165 {
+                        found=true;top=min(top,y);bottom=max(bottom,y)
+                    }
+                }
+                if !found {
+                    let width=x-start,dy=bottom-top+1
+                    if width>0,width<=height/3,dy>0,dy<=height/3,width<=dy*3,dy<=width*3 {
+                        dots.append((start,top,width,dy))
+                    }
+                    start=x+1;top=h;bottom=0
+                }
+            }
+            var i=0
+            while i+4<dots.count {
+                let first=dots[i],step=dots[i+1].x-first.x
+                var end=i+1
+                while end<dots.count {
+                    let d=dots[end]
+                    guard step<=height,abs(d.x-dots[end-1].x-step)<=max(2,step/4),
+                          abs(d.y-first.y)<=max(2,height/12),abs(d.width-first.width)<=max(2,first.width/2) else {break}
+                    end+=1
+                }
+                guard end-i>=5 else {i+=1;continue}
+                for dot in dots[i..<end] {
+                    for y in dot.y..<(dot.y+dot.height) {
+                        for x in dot.x..<(dot.x+dot.width) {buffer[y*w+x]=255}
+                    }
+                }
+                changed=true;i=end
+            }
+        }
+        var start:Int?,last=0
+        for y in 0..<h {
+            if (0..<w).contains(where:{buffer[y*w+$0]<165}) {
+                if let from=start,y-last>max(3,w/300) {erase(from..<(last+1));start=nil}
+                if start==nil {start=y};last=y
+            }
+        }
+        if let start {erase(start..<(last+1))}
+        return changed ? (ctx.makeImage() ?? image):image
+    }
+    static func rereadTitle(_ line:PageInspection.EvidenceLine,in image:CGImage,options:RecognitionOptions)->String? {
+        let text=line.text
+        guard text.count>=3,text.range(of:#"\p{Han}"#,options:.regularExpression) != nil else {return nil}
+        let w=CGFloat(image.width),h=CGFloat(image.height),box=line.box
+        let height=box.height*h
+        let rect=CGRect(x:box.minX*w,y:(1-box.maxY)*h,width:box.width*w,height:height)
+            .insetBy(dx:-height*0.55,dy:-height*0.48).integral.intersection(CGRect(x:0,y:0,width:w,height:h))
+        guard let crop=image.cropping(to:rect),
+              let result=try? TextRecognition.request(crop,options:options,correction:false),
+              let raw=result.max(by:{$0.box.width<$1.box.width}),raw.confidence>=0.65 else {return nil}
+        return confirmedTitle(text,raw.text)
+    }
+    static func recognize(_ source: CGImage,options: RecognitionOptions = .saved) throws -> String {
+        let image=options.layout=="vertical" ? source:clearingLeaders(source)
+        let cleaned=try recognizeRows(image,options:options)
+        guard image !== source else {return cleaned}
+        func targets(_ value:String)->Int {
+            ContentsOCRText.prepare(value).split(separator:"\n").filter{$0.contains("\t")}.count
+        }
+        // Removing short leaders may detach small folios from their headings.
+        // Keep the pass with more complete title and page pairs.
+        if targets(cleaned)<cleaned.split(separator:"\n").count || cleaned.isEmpty,
+           let original=try? recognizeRows(source,options:options),targets(original)>targets(cleaned) {return original}
+        return cleaned
+    }
+    private static func recognizeRows(_ image:CGImage,options:RecognitionOptions)throws->String {
+        var lines = try TextRecognition.lines(image,options:options)
+        // Re-read isolated headings without autocorrection. Never generate a
+        // missing particle from grammar alone.
+        if !lines.contains(where: \.vertical) {
+            for i in lines.indices.prefix(48) {
+                let line=lines[i]
+                guard let longer=rereadTitle(line,in:image,options:options) else {continue}
+                lines[i] = .init(text:longer,box:line.box,confidence:line.confidence)
+            }
+        }
         if lines.contains(where: \.vertical) { return TextRecognition.ordered(lines).map(\.text).joined(separator:"\n") }
         return assemble(lines.map { Line(text:$0.text,box:$0.box) })
     }
@@ -298,8 +399,9 @@ enum ContentsRegionRecognizer {
 enum ContentsOCRText {
     static func prepare(_ input: String) -> String {
         let text = input.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let leaders = #"[.．·•…⋯。_＿‐‑‒–—－─-]"#
-        let dotted = "(?:" + leaders + #"(?:[\p{Zs}\t]*"# + leaders + #")+|[…⋯])"#
+        let dots = #"[.．·•…⋯。｡∙⋅‧・･●○◦◉◎◌◍◯∘°﹒﹏﹍﹎⋮︙‥‧﹅﹆、•▪‧]"#
+        let leaders = "(?:"+dots+"|[_＿‐‑‒–—－─-])"
+        let dotted = "(?:"+leaders+#"(?:[\p{Zs}\t\u200b]*"# + leaders + #")+|[…⋯●○•◦⋅∙]|(?<=\s)·(?=\s)|[·‧・･﹒](?=[\p{Zs}\t]))"#
         let separator = #"(?:[\p{Zs}\t]*"# + dotted + #"[\p{Zs}\t]*|[\p{Zs}\t]*[/／][\p{Zs}\t]*|[\p{Zs}\t]+)"#
         let token = #"(?:cov|bok|leg|fow|!|att|bac|@)?(?:[-−－]?[0-9０-９]{1,6}|["# + ChinesePageNumber.characters + #"]{1,12})"#
         let parenthesized = #"[（(][\p{Zs}\t]*("# + token + #")[\p{Zs}\t]*[）)]"#

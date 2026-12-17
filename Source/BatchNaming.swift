@@ -250,7 +250,7 @@ enum BatchNaming {
         if cancelled() { throw ReaderFailure("已停止分析。") }
         let source = try NamingSource(url)
         let original = CatalogRecord.local(source.metadata), nameValues = filenameValues(url)
-        var evidence = original.filter { BookMetadata.fields.contains($0.key) && !$0.value.isEmpty }.map { NamingEvidence(field:$0.key,value:$0.value,source:source.book?.usesPDGNumbering == true ? "BookInfo.dat" : "文档信息",page:nil,inferred:false) }
+        var evidence = original.filter { BookMetadata.fields.contains($0.key) && !$0.value.isEmpty }.map { NamingEvidence(field:$0.key,value:$0.value,source:source.book?.usesPDGNumbering == true && source.book?.storesNativeInformation != true ? "BookInfo.dat" : "文档信息",page:nil,inferred:false) }
         let precision = source.pdf.map { PDFPrecision.inspect($0, cancelled: cancelled) }
         var notes: [String] = [], pages: [NamingPage] = [], selected: [(Int,String)] = []
         var anchors = original

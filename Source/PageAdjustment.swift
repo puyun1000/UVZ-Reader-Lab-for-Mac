@@ -273,7 +273,7 @@ enum PageAdjustmentWriter {
         }
     }
 
-    private static func writePPM(_ image: CGImage, to output: URL) throws {
+    static func writePPM(_ image: CGImage, to output: URL) throws {
         let width = image.width, height = image.height
         guard let rgb = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),

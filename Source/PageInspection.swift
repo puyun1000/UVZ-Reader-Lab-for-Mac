@@ -19,6 +19,9 @@ struct PageFinding: Codable, Equatable {
 }
 enum PageInspection {
     static func structural(_ book: BookArchive) -> [PageFinding] {
+        if book.loose?.stalePageMap == true {
+            return [PageFinding(id:"stale-map",text:"文档的页号表已失效，暂按物理页显示，请重新校对。",page:nil,suggestedGroup:nil,suggestedNumber:nil)]
+        }
         guard book.usesPDGNumbering else { return [] }
         var result: [PageFinding] = []
         for group in 0..<9 {
@@ -27,7 +30,7 @@ enum PageInspection {
             let numbers = grouped.keys.sorted()
             for (a,b) in zip(numbers,numbers.dropFirst()) where b > a+1 {
                 let gap = b == a+2 ? String(a+1) : "\(a+1)—\(b-1)"
-                result.append(PageFinding(id:"gap:\(group):\(gap)",text:"\(PageAddressing.titles[group])页号 \(gap) 断号（相邻 \(a)、\(b)）。可能是缺页或页面归错类型，需查看图像核对。",page:nil,suggestedGroup:nil,suggestedNumber:nil))
+                result.append(PageFinding(id:"gap:\(group):\(gap)",text:"\(PageAddressing.titles[group])页号 \(gap) 断号（相邻 \(a)、\(b)）。可能是缺页或页面归错类型，需查看图像核对。",page:grouped[b]?.first.map{$0+1},suggestedGroup:nil,suggestedNumber:nil))
             }
             for number in numbers where grouped[number]!.count > 1 {
                 result.append(PageFinding(id:"duplicate:\(group):\(number)",text:"\(PageAddressing.titles[group])第 \(number) 页对应多个文件，需纠正重号。",page:grouped[number]!.first!+1,suggestedGroup:nil,suggestedNumber:nil))
@@ -52,12 +55,12 @@ enum PageInspection {
         let value = text.precomposedStringWithCompatibilityMapping.applyingTransform(StringTransform("Traditional-Simplified"),reverse:false) ?? text
         return String(value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
-    struct EvidenceLine { let text: String; let box: CGRect; let confidence: Float; var vertical = false }
+    struct EvidenceLine { let text: String; var box: CGRect; let confidence: Float; var vertical = false }
     static func lines(_ image: CGImage, marginOnly: Bool = false) throws -> [EvidenceLine] {
-        try TextRecognition.lines(image,options:RecognitionOptions(language:"auto",layout:"horizontal")).filter { !marginOnly || $0.box.minY>0.84 }
+        try TextRecognition.lines(image,options:RecognitionOptions(language:"auto",layout:"horizontal")).filter { !marginOnly || $0.box.minY>0.84 || $0.box.maxY<0.15 }
     }
     static func printedNumber(_ lines: [EvidenceLine]) -> Int? {
-        let pattern = try! NSRegularExpression(pattern:"^([0-9]{1,6})(?:[ \\t｜|]+[^0-9].*)?$")
+        let pattern = try! NSRegularExpression(pattern:#"^[·•—–\-\s（(]*([0-9]{1,6})[·•—–\-\s）)]*(?:[ \t｜|]+[^0-9].*)?$"#)
         let candidates = lines.compactMap { line -> Int? in
             guard line.confidence >= 0.9, line.box.minY > 0.84 || line.box.maxY < 0.15 else { return nil }
             let text = line.text.precomposedStringWithCompatibilityMapping.trimmingCharacters(in:.whitespaces)
@@ -104,7 +107,86 @@ enum PageInspection {
         }
         return evidence
     }
+    /// Compare successive printed folios, not their offset from the file's first
+    /// page. A front matter offset alone is not evidence of missing paper.
+    static func discontinuities(_ values:[Int?]) -> [PageFinding] {
+        var result=[PageFinding](),previous:(Int,Int)?
+        for (i,value) in values.enumerated() {
+            guard let n=value,n>0,n<=999999 else {continue}
+            defer {previous=(i,n)}
+            guard let (j,old)=previous,i-j<=3 else {continue}
+            let difference=n-old-(i-j)
+            guard difference != 0 else {continue}
+            let issue:String
+            if difference>0 && difference<500 {
+                issue=i-j==1 ? "疑似缺页 \(old+1)"+(n>old+2 ? "—\(n-1)":""):"疑似缺 \(difference) 页"
+            } else if n==old {issue="疑似重复页"}
+            else {issue="疑似错序或重新起算"}
+            result.append(PageFinding(id:"folio:\(i)",text:"\(issue) · 物理第 \(j+1)、\(i+1) 页印刷页码为 \(old)、\(n)，请核对原页。",page:i+1,suggestedGroup:nil,suggestedNumber:nil))
+        }
+        return result
+    }
+    static func printed(_ book:BookArchive,index:Int) throws ->Int? {
+        if let page=try book.vectorPage(at:index) {
+            let rect=page.bounds(for:.cropBox),height=rect.height*0.12
+            var lines=[EvidenceLine]()
+            for y in [rect.minY,rect.maxY-height] {
+                let area=CGRect(x:rect.minX,y:y,width:rect.width,height:height)
+                for line in (page.selection(for:area)?.string ?? "").components(separatedBy:.newlines) {
+                    lines.append(EvidenceLine(text:line,box:CGRect(x:0,y:0,width:1,height:0.1),confidence:1))
+                }
+            }
+            if let n=printedNumber(lines) {return n}
+        }
+        let image=try book.pageImage(at:index)
+        let h=max(1,Int(Double(image.height)*0.14))
+        // Combine both strips in one local pass. The fast Vision recognizer
+        // skips isolated one- and two-digit numbers, common on opening pages.
+        let width=min(2200,image.width),height=max(1,h*width/image.width)
+        guard height<=8192,let context=CGContext(data:nil,width:width,height:height*2+16,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else {throw ReaderFailure("页面尺寸异常。")}
+        context.setFillColor(gray:1,alpha:1);context.fill(CGRect(x:0,y:0,width:width,height:height*2+16))
+        for (i,y) in [image.height-h,0].enumerated() {
+            guard let band=image.cropping(to:CGRect(x:0,y:y,width:image.width,height:h)) else {continue}
+            context.draw(band,in:CGRect(x:0,y:i*(height+16),width:width,height:height))
+        }
+        guard let bands=context.makeImage() else {throw ReaderFailure("无法生成页码图像。")}
+        let request=VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages=["en-US"]
+        request.usesLanguageCorrection=false
+        request.minimumTextHeight=0.012
+        do {try VNImageRequestHandler(cgImage:bands,options:[:]).perform([request])}
+        catch {
+            // Under memory pressure Vision can fail to start a recognition
+            // worker. Retry once before reporting a failed page check.
+            Thread.sleep(forTimeInterval:0.15)
+            do {try VNImageRequestHandler(cgImage:bands,options:[:]).perform([request])}
+            catch {throw ReaderFailure("系统文字识别未完成，请重试。")}
+        }
+        let text=(request.results ?? []).compactMap { observation -> EvidenceLine? in
+            guard let value=observation.topCandidates(1).first else {return nil}
+            return EvidenceLine(text:value.string,box:CGRect(x:0,y:0,width:1,height:0.1),confidence:value.confidence)
+        }
+        return printedNumber(text)
+    }
+    private static func scanDocument(_ book:BookArchive,cancelled:()->Bool,progress:(Int,Int)->Void) -> [PageFinding] {
+        var numbers=[Int?](),result=structural(book)
+        for i in book.pages.indices {
+            if cancelled() {return result}
+            progress(i,book.pages.count)
+            do {numbers.append(try autoreleasepool {try printed(book,index:i)})}
+            catch {
+                numbers.append(nil)
+                result.append(PageFinding(id:"unreadable:\(i)",text:"第 \(i+1) 页未能核对，\(error.localizedDescription)",page:i+1,suggestedGroup:nil,suggestedNumber:nil))
+            }
+        }
+        progress(numbers.count,numbers.count)
+        result+=discontinuities(numbers)
+        result.append(PageFinding(id:"coverage",text:"已检查 \(numbers.count) 页，识别到 \(numbers.compactMap{$0}.count) 个明确页码。未识别、跨分卷或重新起算处请核对，无法据此排除所有缺页。",page:nil,suggestedGroup:nil,suggestedNumber:nil))
+        return result
+    }
     static func scan(_ book: BookArchive, extra: [InspectionTarget] = [], limit: Int = 64, cancelled: () -> Bool = { false }, progress: (Int,Int) -> Void = { _,_ in }) throws -> [PageFinding] {
+        if book.storesNativeInformation {return scanDocument(book,cancelled:cancelled,progress:progress)}
         guard book.usesPDGNumbering else { return [] }
         var targets = Array(Set(Self.targets(book)+extra)), result = structural(book)
         let map = PageAddressing(book)

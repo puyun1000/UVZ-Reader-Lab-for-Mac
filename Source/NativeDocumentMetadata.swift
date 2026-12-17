@@ -48,7 +48,9 @@ enum NativeDocumentMetadata {
         return String(bytes:out,encoding:.utf8)
     }
     static func djvuValues(_ url: URL) throws -> [String:String] {
-        let raw = try djvuRaw(url)
+        djvuValues(try djvuRaw(url))
+    }
+    static func djvuValues(_ raw:[String:String]) -> [String:String] {
         var values: [String:String] = [:]
         if let encoded = raw[key],let data = Data(base64Encoded:encoded),let custom = try? JSONDecoder().decode([String:String].self,from:data) { values = custom }
         for (field,name) in mapping {

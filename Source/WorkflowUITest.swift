@@ -50,12 +50,28 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                 NativeDialog.present(single.window,on:reader.window)
                 single.openCatalog()
                 guard let dialog=single.catalog else {throw ReaderFailure("题录窗口未显示")}
+                let longValue=String(repeating:"新书内容与题录比对",count:22)
+                dialog.load(try CatalogRecord.parse("作者=原作者\n内容提要="+longValue))
+                dialog.window.contentView?.layoutSubtreeIfNeeded()
+                let columns=(dialog.list.documentView as? NSStackView)?.arrangedSubviews.compactMap{$0 as? NSStackView}.flatMap{$0.arrangedSubviews.compactMap{$0 as? NSTextField}} ?? []
+                guard let source=columns.first(where:{$0.stringValue==longValue}) else {throw ReaderFailure("题录长文无法显示")}
+                try check(source.frame.width>170 && source.frame.height>44 && source.lineBreakMode == .byCharWrapping,"空项来源值占满列宽并多行显示")
                 dialog.load(try CatalogRecord.parse("书名=测试书\ndxNumber=000006050222"))
                 dialog.window.contentView?.layoutSubtreeIfNeeded()
                 try check(dialog.visibleFields==2,"题录对照行完整显示")
                 dialog.adopt()
                 try check(single.metadataSnapshot["DX号"]=="000006050222" && book.metadata["DX号"]==nil,"单本题录仅填入草稿")
                 single.close()
+                let proof=PageRepairWindow(book:book,current:4)
+                proof.window.contentView?.layoutSubtreeIfNeeded()
+                proof.selectPhysical(5)
+                let insert=NSButton();insert.tag=2;proof.modifyPages(insert)
+                try check(proof.pageTable.numberOfRows==book.pages.count+1,"校对窗口新插缺页加入草稿")
+                insert.tag=3;proof.modifyPages(insert)
+                try check(proof.pageTable.numberOfRows==book.pages.count,"校对窗口可删除选中页面")
+                proof.removeSelection()
+                try check(proof.pageTable.numberOfRows==book.pages.count+1,"撤销删除后恢复缺页提示")
+                proof.closeWindow()
                 let controller=BookEditor(book:book);editor=controller;controller.show(on:reader.window)
                 controller.textView.string=String(repeating:"长目录文字",count:80)+"\t3\n无页码分组";controller.textView.refreshExtent();stage=1
             case 1:

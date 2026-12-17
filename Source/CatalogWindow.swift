@@ -8,7 +8,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
     private let original:Fields
     private let query=CenteredTextField()
     private let results=NSPopUpButton()
-    private let list=NSScrollView()
+    let list=NSScrollView()
     var visibleFields:Int { choices.values.filter{ !$0.visibleRect.isEmpty }.count }
     private let status=NSTextField(wrappingLabelWithString:"")
     private let message=NSTextField(wrappingLabelWithString:"")
@@ -168,12 +168,13 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
             let check=NSButton(checkboxWithTitle:BookMetadata.label(key)+(key=="SS号" && record.inferredSS ? "（推算）":""),target:self,action:#selector(update))
             check.widthAnchor.constraint(equalToConstant:130).isActive=true;choices[key]=check
             check.isEnabled=old != new;check.state=(missing.contains(key) && diff.isEmpty && record.warning.isEmpty) ? .on:.off
-            let a=NSTextField(labelWithString:old.isEmpty ? "—":old), b=NSTextField(labelWithString:new)
-            for v in [a,b] {v.toolTip=v.stringValue;v.lineBreakMode = .byTruncatingTail;v.isSelectable=true;v.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)}
+            let a=NSTextField(wrappingLabelWithString:old.isEmpty ? "—":old), b=NSTextField(wrappingLabelWithString:new)
+            for v in [a,b] {v.toolTip=v.stringValue;v.lineBreakMode = .byCharWrapping;v.maximumNumberOfLines=0;v.setContentCompressionResistancePriority(.required,for:.vertical);v.isSelectable=true;v.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)}
             if old==new {b.textColor = .secondaryLabelColor} else if !old.isEmpty {b.textColor = .systemOrange}
-            let row=NamingFormLayout.row([check,a,b]);a.widthAnchor.constraint(equalTo:b.widthAnchor).isActive=true;row.heightAnchor.constraint(equalToConstant:26).isActive=true;rows.append(row)
+            let row=NamingFormLayout.row([check,a,b]);a.widthAnchor.constraint(equalTo:b.widthAnchor).isActive=true;row.heightAnchor.constraint(greaterThanOrEqualToConstant:26).isActive=true;rows.append(row)
         }
         let body=NamingFormLayout.column(rows,spacing:4)
+        for row in rows {row.widthAnchor.constraint(equalTo:body.widthAnchor).isActive=true}
         body.translatesAutoresizingMaskIntoConstraints=false;list.documentView=body
         NSLayoutConstraint.activate([body.leadingAnchor.constraint(equalTo:list.contentView.leadingAnchor,constant:6),body.topAnchor.constraint(equalTo:list.contentView.topAnchor,constant:5),body.widthAnchor.constraint(equalTo:list.contentView.widthAnchor,constant:-18)])
         list.contentView.scroll(to:.zero);update()

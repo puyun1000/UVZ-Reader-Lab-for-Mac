@@ -36,6 +36,23 @@ final class LooseBook {
     private let lock = NSLock()
     let storedMetadata: [String: Data]
     let nativeDigest: Data
+    static let mapKey="ReaderLabPageMap"
+    private(set) var typedPages=false
+    private(set) var stalePageMap=false
+    // Each run contains category, initial folio and length in physical order.
+    static func pageKeys(_ encoded:String?,count:Int,name:String) throws -> [PageKey]? {
+        guard let encoded else {return nil}
+        var keys=[PageKey]()
+        let error=ReaderFailure("文档内页码表与实际页数不符，请核对文档版本。")
+        for run in encoded.split(separator:";") {
+            let parts=run.split(separator:",",omittingEmptySubsequences:false).map{Int($0)}
+            guard parts.count==3,let g=parts[0],let n=parts[1],let c=parts[2],(0...7).contains(g),
+                  n>=0,c>0,c<=count-keys.count,n<=1000000-c else {throw error}
+            for i in 0..<c {keys.append(PageKey(group:g,number:n+i,name:name))}
+        }
+        guard keys.count==count else {throw error}
+        return keys
+    }
     static func accepts(_ url: URL) -> Bool {
         var directory: ObjCBool = false
         return !["zip", "uvz", "pdz"].contains(url.pathExtension.lowercased()) ||
@@ -70,10 +87,12 @@ final class LooseBook {
         } else {
             files = []; data = try Data(contentsOf: url, options: .mappedIfSafe)
             let count: Int
+            var encodedMap:String?
             if kind == "pdf" {
                 guard let document = PDFDocument(data: data), !document.isLocked else { throw ReaderFailure("PDF 无法读取或需要密码。") }
                 pdf = document; count = document.pageCount
                 info = NativeDocumentMetadata.pdfValues(document)
+                encodedMap=document.documentAttributes?[PDFDocumentAttribute(rawValue:Self.mapKey)] as? String
                 func visit(_ node: PDFOutline, level: Int) {
                     guard level < 64, nativeChapters.count < 100_000 else { invalidNativeOutline = true; return }
                     for i in 0..<node.numberOfChildren {
@@ -91,7 +110,9 @@ final class LooseBook {
                 if let root = document.outlineRoot { nativeHasContents = true; visit(root, level: 0) }
             } else if ["djvu", "djv"].contains(kind) {
                 pdf = nil
-                info = try NativeDocumentMetadata.djvuValues(url)
+                let raw=try NativeDocumentMetadata.djvuRaw(url)
+                encodedMap=raw[Self.mapKey]
+                info=NativeDocumentMetadata.djvuValues(raw)
                 let result = try DjVuTools.inspect(url)
                 count = result.0; nativeChapters = result.1; nativeHasContents = !nativeChapters.isEmpty
             } else {
@@ -101,8 +122,11 @@ final class LooseBook {
                 count = CGImageSourceGetCount(source)
             }
             guard count > 0, count <= 100_000 else { throw ReaderFailure("文档为空或页数超过限制。") }
+            let mapping=try? Self.pageKeys(encodedMap,count:count,name:url.lastPathComponent)
+            stalePageMap=encodedMap != nil && mapping==nil
+            typedPages=mapping != nil
             for i in 0..<count {
-                pages.append(BookPage(entry: 0, name: url.lastPathComponent, key: PageKey(group: 5, number: i + 1, name: url.lastPathComponent), pdfPage: nil))
+                pages.append(BookPage(entry: 0, name: url.lastPathComponent, key: mapping?[i] ?? PageKey(group: 5, number: i + 1, name: url.lastPathComponent), pdfPage: nil))
             }
         }
         guard pages.count <= 100_000, Set(files.map { $0.lastPathComponent.lowercased() }).count == files.count else { throw ReaderFailure("页面数超限或存在重名 PDG。") }
@@ -124,7 +148,7 @@ final class LooseBook {
             } catch { chapters = []; notice = "电子目录未能读取：" + error.localizedDescription; hasUnreadableContents = true }
         } else {
             chapters = nativeChapters
-            notice = invalidNativeOutline ? "PDF 含无法完整载入的书签，原目录暂不可覆盖。" : nil
+            notice = invalidNativeOutline ? "PDF 含无法完整载入的书签，原目录暂不可覆盖。" : (stalePageMap ? "文件内页号表已失效，已按物理顺序显示，请重新校对。" : nil)
             hasUnreadableContents = invalidNativeOutline
         }
         hasContents = contents != nil || nativeHasContents

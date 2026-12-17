@@ -420,3 +420,71 @@ enum NativePDFOutline {
         }
     }
 }
+
+extension NativePDFOutline {
+    /// Replace the page tree incrementally. Keep original page references for
+    /// destinations and materialize inherited properties before changing parents.
+    static func arrange(_ order:[Int],inserts:[Int:(CGSize,String)],map:String,source:URL,target:URL) throws {
+        let pdf=try Source(source),root=try ref(pdf.trailer["Root"])
+        var catalog=try dict(pdf.object(root).value)
+        let pages=try pdf.pageReferences(catalog),parent=try ref(catalog["Pages"])
+        guard Set(pages).count==pages.count,catalog["Perms"]==nil else {throw failure("页面重复引用或文档有签名限制")}
+        var revision=Revision(pdf:pdf),next=pdf.size
+        func serialize(_ fields:[String:Data])->Data {
+            var out=Data("<<\n".utf8)
+            for k in fields.keys.sorted(){out.append(Data("/\(k) ".utf8));out.append(fields[k]!);out.append(10)}
+            out.append(Data(">>".utf8));return out
+        }
+        var info=[String:Data]()
+        if let old=pdf.trailer["Info"],old != Data("null".utf8) {
+            info=try dict(old.starts(with:Data("<<".utf8)) ? old:pdf.object(ref(old)).value)
+        }
+        info[LooseBook.mapKey]=Data("(\(map))".utf8)
+        try revision.append(next,0,serialize(info));next+=1
+        if !order.elementsEqual(pages.indices) {
+            var kids=[String]()
+            for id in order {
+                if let (size,content)=inserts[id] {
+                    let page=next,stream=page+1;next+=2
+                    let bounds="[0 0 \(Double(size.width)) \(Double(size.height))]"
+                    try revision.append(page,0,Data("<< /Type /Page /Parent \(parent.text) /MediaBox \(bounds) /CropBox \(bounds) /Rotate 0 /Resources << >> /Contents \(stream) 0 R >>".utf8))
+                    try revision.append(stream,0,Data("<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream".utf8))
+                    kids.append("\(page) 0 R")
+                } else {
+                    guard pages.indices.contains(id) else {throw failure("原页引用失效")}
+                    let page=pages[id]
+                    var fields=try dict(pdf.object(page).value),ancestor=fields["Parent"],depth=0
+                    if try ref(ancestor) != parent {
+                        while let nextParent=ancestor {
+                            guard depth<128 else {throw failure("页面属性继承过深")}
+                            let inherited=try dict(pdf.object(ref(nextParent)).value)
+                            for key in ["Resources","MediaBox","CropBox","Rotate"] where fields[key]==nil {fields[key]=inherited[key]}
+                            ancestor=inherited["Parent"];depth+=1
+                        }
+                        fields["Parent"]=Data(parent.text.utf8)
+                        try revision.append(page.number,page.generation,serialize(fields))
+                    }
+                    kids.append(page.text)
+                }
+            }
+            var branch=try dict(pdf.object(parent).value)
+            branch["Kids"]=Data(("[ "+kids.joined(separator:" ")+" ]").utf8)
+            branch["Count"]=Data(String(kids.count).utf8)
+            try revision.append(parent.number,parent.generation,serialize(branch))
+            if catalog["PageLabels"] != nil {
+                var position=0,runs=[String]()
+                for run in map.split(separator:";") {
+                    let parts=run.split(separator:",").compactMap{Int($0)}
+                    guard parts.count==3 else {throw failure("页码表无效")}
+                    let prefix=["cov","bok","leg","fow","!","","att","bac"][parts[0]]
+                    if parts[1]==0 {runs.append("\(position) << /P (\(prefix)0) >>")}
+                    if parts[1]>0 || parts[2]>1 {runs.append("\(position+(parts[1]==0 ? 1:0)) << /S /D /P (\(prefix)) /St \(max(1,parts[1])) >>")}
+                    position+=parts[2]
+                }
+                catalog["PageLabels"]=Data(("<< /Nums [ "+runs.joined(separator:" ")+" ] >>").utf8)
+                try revision.append(root.number,root.generation,serialize(catalog))
+            }
+        }
+        try revision.write(root:root,info:pdf.size,newSize:next,to:target)
+    }
+}

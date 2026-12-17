@@ -117,10 +117,10 @@ final class BookArchive {
     let hasUnreadableContents: Bool
     private let bytes: Data
     let isPDZ:Bool
-    private let entries: [ArchiveEntry]
-    private var loose: LooseBook?
-    private var archiveFolder = ""
-    private var sourceDigest = Data()
+    let entries: [ArchiveEntry]
+    private(set) var loose: LooseBook?
+    private(set) var archiveFolder = ""
+    private(set) var sourceDigest = Data()
     private var archiveComment = Data()
     private let pdfDocuments = NSCache<NSNumber, PDFDocument>()
     private let pdfLock = NSLock()
@@ -502,7 +502,7 @@ struct BookEditDraft: Codable {
             }
             if row.level < 32 { for i in row.level+1...32 { counters[i] = 0 } }
             previous = row.level
-            let path: String? = book.usesPDGNumbering || !book.storesNativeInformation
+            let path: String? = !book.storesNativeInformation
                 ? counters.prefix(row.level + 1).map { value in (value < 36 ? "0" : "") + String(value, radix: 36) }.joined()
                 : nil
             return BookChapter(title: title, pageIndex: row.page - 1, level: row.level, path: path, unresolvedDAT: unresolvedDAT, pdfOutlineIndex: outlineIndex)
@@ -576,7 +576,7 @@ extension BookArchive {
         return "压缩包内的 " + (archiveFolder.isEmpty ? "" : archiveFolder + "/") + "Bookcontents.dat、BookInfo.dat"
     }
     var isZip: Bool { loose == nil }
-    var usesPDGNumbering: Bool { loose == nil || loose?.kind == "folder" || loose?.kind == "pdg" }
+    var usesPDGNumbering: Bool { loose?.typedPages == true || loose == nil || loose?.kind == "folder" || loose?.kind == "pdg" }
     var indexedBodyPageCount: Int? {
         guard usesPDGNumbering else { return nil }
         let count = pages.lazy.filter { $0.key.group == 5 }.count
@@ -680,9 +680,10 @@ extension BookArchive {
         return (dos, extra)
     }
 
-    private func rewrittenArchive(replacements: [String:Data], renames: [String:String] = [:], files: [String:URL] = [:], stream: FileHandle? = nil, checkpoint: () throws -> Void = {}) throws -> Data {
-        let names = Array(replacements.keys) + Array(files.keys)
-        let replaced = Set(names.map { $0.lowercased() })
+    func rewrittenArchive(replacements: [String:Data], removed:Set<String> = [], inserted:[String:Data] = [:], renames: [String:String] = [:], files: [String:URL] = [:], stream: FileHandle? = nil, checkpoint: () throws -> Void = {}) throws -> Data {
+        var names = Array(replacements.keys) + Array(files.keys)
+        let replaced = Set(names.map { $0.lowercased() }).union(removed.map{$0.lowercased()})
+        names += inserted.keys.sorted()
         let timestamp = Self.zipTimestamp(Date())
         let extraLength = UInt16(timestamp.extra.count)
         var output = Data(), central = Data(), count = 0, position = 0
@@ -753,7 +754,7 @@ extension BookArchive {
         for name in names {
             try checkpoint()
             try autoreleasepool {
-                let data = try replacements[name] ?? Data(contentsOf: files[name]!, options: .mappedIfSafe)
+                let data = try inserted[name] ?? replacements[name] ?? Data(contentsOf: files[name]!, options: .mappedIfSafe)
                 guard data.count <= Self.maxEntryBytes else { throw ReaderFailure("编辑后的单个 PDG 分段超过 128 MB。") }
                 let crc: UInt32 = data.isEmpty ? 0 : data.withUnsafeBytes { crc32Bytes($0.baseAddress!.assumingMemoryBound(to: UInt8.self), data.count) }
                 try append(name, method: 0, packed: data, size: data.count, crc: crc)
@@ -957,7 +958,7 @@ struct PageCorrectionPlan {
     }
 }
 extension BookArchive {
-    var canCorrectPages: Bool { !isPDZ && (loose == nil || loose?.kind == "folder") }
+    var canCorrectPages: Bool { !isPDZ && (loose == nil || loose?.kind == "folder" || storesNativeInformation) }
     func contentsData() throws -> Data? {
         if let loose { return loose.storedMetadata["bookcontents.dat"] }
         return try entries.first { ($0.name as NSString).lastPathComponent.lowercased() == "bookcontents.dat" && ($0.name as NSString).deletingLastPathComponent == archiveFolder }.map { try Self.read($0,from:bytes) }
@@ -986,6 +987,7 @@ extension BookArchive {
         let plan = try PageCorrectionPlan(book:self,changes:changes), sourceDates = try FileDateRecord(url)
         let fm = FileManager.default, contents = try correctedContents(plan)
         if let loose {
+            guard loose.kind=="folder" else {throw ReaderFailure("请在页面校对窗口应用文档页序。")}
             for name in ["bookcontents.dat","bookinfo.dat"] {
                 let current = try LooseBook.find(name,in:url).map { try LooseBook.smallData($0) }
                 guard current == loose.storedMetadata[name] else { throw ReaderFailure("图书信息或目录已被其他程序修改，请重新打开。") }

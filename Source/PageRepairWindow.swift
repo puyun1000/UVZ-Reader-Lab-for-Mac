@@ -13,8 +13,13 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     let preserveDates = NSButton(checkboxWithTitle:"保持文件日期",target:nil,action:nil)
     private let message = CenteredTextField(wrappingLabelWithString:"")
     private let evidenceLabel = CenteredTextField(wrappingLabelWithString:"点选检查结果可查看原图和核对依据。")
-    private let saveButton = NSButton(title:"应用编码修改",target:nil,action:nil)
-    private let scanButton = NSButton(title:"检查疑似错编",target:nil,action:nil)
+    private let saveButton = NSButton(title:"应用页面修改",target:nil,action:nil)
+    private let scanButton = NSButton(title:"检查缺页与错编",target:nil,action:nil)
+    private let side=NSPopUpButton(),destination=CenteredTextField(string:"")
+    private var positions=[Int:Int]()
+    private var sequence:PageSequence
+    private var history=[(PageSequence,[Int:PageCorrection])]()
+    private var extended:Bool {book.storesNativeInformation || book.isZip && !book.pages.contains{$0.pdfPage != nil}}
     private let book: BookArchive
     private let extra: [InspectionTarget]
     private var rows: [Int] = []
@@ -27,16 +32,16 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     var onApplied: ((BookArchive,[Int:Int]) -> Void)?
     var onClosed: (() -> Void)?
     init(book: BookArchive, current: Int, extra: [InspectionTarget] = [], findings: [PageFinding]? = nil) {
-        self.book = book; self.extra = extra; self.findings = findings ?? PageInspection.structural(book)
-        super.init(); rows = Array(book.pages.indices)
-        window.title = "页面编码校对 — " + book.title; window.isReleasedWhenClosed = false; window.minSize = NSSize(width:1000,height:760); window.delegate = self
+        self.book = book;sequence=PageSequence(book);self.extra = extra; self.findings = findings ?? PageInspection.structural(book)
+        super.init(); rows = Array(book.pages.indices);positions=Dictionary(uniqueKeysWithValues:rows.map{($0,$0)})
+        window.title = "页面校对与缺页检查 — " + book.title; window.isReleasedWhenClosed = false; window.minSize = NSSize(width:1000,height:760); window.delegate = self
         scanQueue.maxConcurrentOperationCount = 1; scanQueue.qualityOfService = .utility
         previewQueue.maxConcurrentOperationCount = 1; previewQueue.qualityOfService = .userInitiated
         let intro = CenteredTextField(wrappingLabelWithString:"选择一页或多页，设置正确类型及起始页号后加入修改。多选按现有页面顺序连续编号。先核对右侧原图，再应用；已有目录会跟随原页面，图像内容不改变。")
         search.placeholderString = "按文件名或类型筛选"; search.target = self; search.action = #selector(filterRows)
         physicalField.widthAnchor.constraint(equalToConstant:60).isActive = true; physicalField.target = self; physicalField.action = #selector(goPhysical)
         let navigation = NSStackView(views:[search,CenteredTextField(labelWithString:"物理页"),physicalField,button("定位",#selector(goPhysical))]); navigation.spacing = 8
-        configure(pageTable,columns:[("file","现有文件",185),("type","现有类型",65),("number","页号",65),("target","修改预览",190)])
+        configure(pageTable,columns:[("file","物理页 · 来源",185),("type","现有类型",65),("number","页号",65),("target","调整后类型及页号",190)])
         pageTable.allowsMultipleSelection = true
         let pages = NSScrollView(); pages.documentView = pageTable; pages.hasVerticalScroller = true; pages.hasHorizontalScroller = true; pages.borderType = .bezelBorder
         preview.imageScaling = .scaleProportionallyUpOrDown; preview.wantsLayer = true; preview.layer?.backgroundColor = NSColor.underPageBackgroundColor.cgColor
@@ -45,9 +50,18 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let main = NSSplitView(); main.isVertical = true; main.dividerStyle = .thin; main.addArrangedSubview(left); main.addArrangedSubview(preview)
         left.widthAnchor.constraint(greaterThanOrEqualToConstant:530).isActive = true; preview.widthAnchor.constraint(greaterThanOrEqualToConstant:320).isActive = true
         typePopup.addItems(withTitles:Array(PageAddressing.titles.prefix(8))); numberField.widthAnchor.constraint(equalToConstant:80).isActive = true
-        let edits = NSStackView(views:[CenteredTextField(labelWithString:"改为"),typePopup,CenteredTextField(labelWithString:"起始页号"),numberField,button("加入修改",#selector(queueSelection)),button("撤回所选",#selector(removeSelection)),button("清空修改",#selector(clearChanges)),NSView()]); edits.spacing = 8
+        let edits = NSStackView(views:[CenteredTextField(labelWithString:"改为"),typePopup,CenteredTextField(labelWithString:"起始页号"),numberField,button("加入修改",#selector(queueSelection)),button("撤销上一步",#selector(removeSelection)),button("清空修改",#selector(clearChanges)),NSView()]); edits.spacing = 8
+        side.addItems(withTitles:["在所选页前","在所选页后"]);side.selectItem(at:1)
+        destination.placeholderString="物理页";destination.widthAnchor.constraint(equalToConstant:68).isActive=true
+        func operation(_ title:String,_ tag:Int)->NSButton {
+            let b=button(title,#selector(modifyPages(_:)));b.tag=tag;return b
+        }
+        let tools=NSStackView(views:[side,operation("插入空白页",1),operation("插入缺页提示",2),NSView(),CenteredTextField(labelWithString:"移至第"),destination,operation("移动",0),operation("删除所选页",3)])
+        tools.isHidden = !extended
+        tools.spacing=8
+        if extended {intro.stringValue="列表按调整后的物理页排列。移动沿用目标位置的类型及页号，插页与所选页同尺寸。删除会顺延后续页码，可在应用前撤销。"}
         configure(findingTable,columns:[("finding","检查结果（疑似问题须核对原图）",1120)])
-        let issues = NSScrollView(); issues.documentView = findingTable; issues.hasVerticalScroller = true; issues.hasHorizontalScroller = true; issues.borderType = .bezelBorder; issues.heightAnchor.constraint(equalToConstant:120).isActive = true
+        let issues = NSScrollView(); issues.documentView = findingTable; issues.hasVerticalScroller = true; issues.hasHorizontalScroller = true; issues.borderType = .bezelBorder; issues.heightAnchor.constraint(equalToConstant:102).isActive = true
         scanButton.target = self; scanButton.action = #selector(startScan); scanButton.bezelStyle = .rounded
         let checking = NSStackView(views:[scanButton,button("采用所选建议",#selector(useFinding)),CenteredTextField(labelWithString:"建议只加入修改列表，确认后才写入图书。"),NSView()]); checking.spacing = 8
         backup.state = AppSettings().backups ? .on : .off; preserveDates.state = AppSettings().preserveFileDates ? .on : .off
@@ -56,10 +70,10 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let footer = NSStackView(views:[backup,preserveDates,NSView(),close,saveButton]); footer.spacing = 12
         message.font = .systemFont(ofSize:11); message.textColor = .secondaryLabelColor
         evidenceLabel.font = .systemFont(ofSize:12); evidenceLabel.textColor = .secondaryLabelColor
-        let root = NSStackView(views:[intro,main,edits,checking,issues,evidenceLabel,message,footer]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 10
+        let root = NSStackView(views:[intro,main,tools,edits,checking,issues,evidenceLabel,message,footer]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 10
         let host = NSView(); window.contentView = host; root.translatesAutoresizingMaskIntoConstraints = false; host.addSubview(root)
-        NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:16),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-16),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16),main.heightAnchor.constraint(greaterThanOrEqualToConstant:260)])
-        for view in [intro,main,edits,checking,issues,evidenceLabel,message,footer] { view.widthAnchor.constraint(equalTo:root.widthAnchor).isActive = true }
+        NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:16),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-16),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16),main.heightAnchor.constraint(greaterThanOrEqualToConstant:210)])
+        for view in [intro,main,tools,edits,checking,issues,evidenceLabel,message,footer] { view.widthAnchor.constraint(equalTo:root.widthAnchor).isActive = true }
         main.setContentHuggingPriority(.defaultLow,for:.vertical)
         window.contentView?.layoutSubtreeIfNeeded(); main.setPosition(620,ofDividerAt:0)
         pageTable.selectRowIndexes(IndexSet(integer:min(max(0,current),rows.count-1)),byExtendingSelection:false)
@@ -75,87 +89,171 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let field = CenteredTextField(labelWithString:""); field.lineBreakMode = .byTruncatingMiddle; field.font = .systemFont(ofSize:12)
         if tableView === findingTable { field.stringValue = findings[row].text; field.toolTip = findings[row].text; return field }
-        let index = rows[row], page = book.pages[index]
+        let id=rows[row],key=sequence.keys[id]!
+        let page=id>=0 ? book.pages[id]:nil
         switch tableColumn?.identifier.rawValue {
-        case "type": field.stringValue = PageAddressing.titles[page.key.group]
-        case "number": field.stringValue = String(page.number)
-        case "target": if let change = pending[index] { field.stringValue = PageAddressing.titles[change.group]+" "+String(change.number); field.textColor = .controlAccentColor }
-        default: field.stringValue = page.name
+        case "type": field.stringValue=page.map{PageAddressing.titles[$0.key.group]} ?? "新增"
+        case "number": field.stringValue=page.map{String($0.number)} ?? "—"
+        case "target":
+            if page==nil || page?.key.group != key.group || page?.number != key.number || (!filtering && row != id) {
+                field.stringValue=PageAddressing.titles[key.group]+" "+String(key.number)
+                field.textColor = .controlAccentColor
+            }
+        default:
+            let name=page.map{book.storesNativeInformation ? "原第 \(id+1) 页":$0.name} ?? (sequence.inserts[id]?.marked==true ? "本页缺":"空白页")
+            field.stringValue="\(filtering ? (positions[id] ?? row)+1:row+1)  ·  "+name
         }
-        field.toolTip = field.stringValue; return field
+        field.toolTip=field.stringValue;return field
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
         if notification.object as? NSTableView === pageTable { selectPreview() }
-        else if findingTable.selectedRow >= 0 {
-            let finding = findings[findingTable.selectedRow]; evidenceLabel.stringValue = finding.text
-            if let physical = finding.page { selectPhysical(physical) }
+        else if findings.indices.contains(findingTable.selectedRow) {
+            let finding=findings[findingTable.selectedRow];evidenceLabel.stringValue=finding.text
+            if let physical=finding.page {selectPhysical(physical)}
         }
     }
-    private var selected: [Int] { pageTable.selectedRowIndexes.map { rows[$0] }.sorted() }
-    func selectPhysical(_ physical: Int) {
-        guard book.pages.indices.contains(physical-1) else { return }
-        if !rows.contains(physical-1) { search.stringValue = ""; rows = Array(book.pages.indices); pageTable.reloadData() }
-        if let row = rows.firstIndex(of:physical-1) { pageTable.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false); pageTable.scrollRowToVisible(row) }
+    private var selected:[Int] {pageTable.selectedRowIndexes.compactMap{rows.indices.contains($0) ? rows[$0]:nil}}
+    private var filtering:Bool {!search.stringValue.isEmpty}
+    private func focus(_ ids:[Int]) {
+        search.stringValue="";rows=sequence.order
+        positions=Dictionary(uniqueKeysWithValues:rows.enumerated().map{($1,$0)})
+        pageTable.reloadData()
+        let selection=IndexSet(ids.compactMap{positions[$0]})
+        pageTable.selectRowIndexes(selection,byExtendingSelection:false)
+        if let row=selection.first {pageTable.scrollRowToVisible(row)}
+        selectPreview()
     }
-    @objc func goPhysical() { selectPhysical(physicalField.integerValue) }
+    func selectPhysical(_ physical:Int) {
+        guard physical>0,physical<=book.pages.count,sequence.keys[physical-1] != nil else {
+            evidenceLabel.stringValue="此原页已加入删除列表。";return
+        }
+        focus([physical-1])
+    }
+    @objc func goPhysical(){
+        let p=physicalField.integerValue
+        guard p>0,p<=sequence.order.count else {message.stringValue="物理页超出范围。";return}
+        focus([sequence.order[p-1]])
+    }
     @objc func filterRows() {
-        let value = search.stringValue.lowercased()
-        rows = book.pages.indices.filter { value.isEmpty || book.pages[$0].name.lowercased().contains(value) || PageAddressing.titles[book.pages[$0].key.group].contains(value) }
-        pageTable.reloadData(); if !rows.isEmpty { pageTable.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false) }
+        let value=search.stringValue.lowercased()
+        rows=sequence.order.filter { id in
+            guard let key=sequence.keys[id] else {return false}
+            return value.isEmpty || key.name.lowercased().contains(value) || PageAddressing.titles[key.group].contains(value) || (id>=0 && book.pages[id].name.lowercased().contains(value))
+        }
+        pageTable.reloadData()
+        if !rows.isEmpty {pageTable.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)}
+        selectPreview()
     }
     private func selectPreview() {
-        guard let index = selected.first else { preview.image = nil; return }
-        physicalField.integerValue = index+1
-        let page = book.pages[index], change = pending[index]
-        typePopup.selectItem(at:min(change?.group ?? page.key.group,7)); numberField.integerValue = change?.number ?? page.number
-        let generation = UUID(); previewGeneration = generation; previewQueue.cancelAllOperations(); preview.image = nil
+        let generation=UUID();previewGeneration=generation;previewQueue.cancelAllOperations();preview.image=nil
+        guard let id=selected.first,let key=sequence.keys[id] else {return}
+        physicalField.integerValue=(positions[id] ?? id)+1
+        typePopup.selectItem(at:min(key.group,7));numberField.integerValue=key.number
+        let snapshot=sequence
         previewQueue.addOperation { [weak self,book] in
-            let image = try? book.pageImage(at:index)
-            DispatchQueue.main.async { guard let self,!self.closed,self.previewGeneration == generation else { return }; self.preview.image = image.map { NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height)) } }
+            let image=try? snapshot.inserts[id].map{try snapshot.blank($0)} ?? book.pageImage(at:id)
+            DispatchQueue.main.async {
+                guard let self,!self.closed,self.previewGeneration==generation else {return}
+                self.preview.image=image.map{NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height))}
+            }
         }
     }
-    @objc func queueSelection() {
-        guard !isSaving, !selected.isEmpty, let number = Int(numberField.stringValue.trimmingCharacters(in:.whitespaces)), number >= 0, number <= 999999-selected.count+1 else { message.stringValue = "请选择页面，并输入有效的起始页号。"; return }
-        let group = typePopup.indexOfSelectedItem
-        for (offset,index) in selected.enumerated() { pending[index] = PageCorrection(page:index+1,group:group,number:number+offset) }
-        pageTable.reloadData(); updateMessage()
+    private func remember(){
+        history.append((sequence,pending))
+        if history.count>12 {history.removeFirst()}
     }
-    @objc func removeSelection() { guard !isSaving else { return }; for index in selected { pending.removeValue(forKey:index) }; pageTable.reloadData(); updateMessage() }
-    @objc func clearChanges() { guard !isSaving else { return }; pending.removeAll(); pageTable.reloadData(); updateMessage() }
-    @objc func useFinding() {
-        guard !isSaving,findingTable.selectedRow >= 0, let change = findings[findingTable.selectedRow].suggestion else { message.stringValue = "此项没有可直接采用的建议，请选择图像后手动设置。"; return }
-        selectPhysical(change.page); pending[change.page-1] = change; typePopup.selectItem(at:change.group); numberField.integerValue = change.number
-        pageTable.reloadData(); updateMessage()
+    @objc func queueSelection(){
+        let ids=selected
+        guard !isSaving,!ids.isEmpty,let n=Int(numberField.stringValue.trimmingCharacters(in:.whitespaces)),n>=0,n<=1000000-ids.count else {message.stringValue="请选择页面，并输入有效的起始页号。";return}
+        remember()
+        let group=typePopup.indexOfSelectedItem
+        for (offset,id) in ids.enumerated() where id>=0 {pending[id]=PageCorrection(page:id+1,group:group,number:n+offset)}
+        sequence.recode(ids,group:group,number:n)
+        focus(ids);updateMessage()
+    }
+    @objc func removeSelection(){
+        guard !isSaving,let last=history.popLast() else {return}
+        let old=selected.first ?? 0
+        sequence=last.0;pending=last.1
+        focus([sequence.keys[old]==nil ? sequence.order[0]:old]);updateMessage()
+    }
+    @objc func clearChanges(){
+        guard !isSaving else {return}
+        sequence=PageSequence(book);pending.removeAll();history.removeAll()
+        focus([min(book.pages.count-1,max(0,physicalField.integerValue-1))]);updateMessage()
+    }
+    @objc func useFinding(){
+        guard !isSaving,findings.indices.contains(findingTable.selectedRow),let change=findings[findingTable.selectedRow].suggestion,
+              sequence.keys[change.page-1] != nil else {message.stringValue="此项没有可直接采用的建议，请对照原图。";return}
+        selectPhysical(change.page);typePopup.selectItem(at:change.group);numberField.integerValue=change.number
+        queueSelection()
+    }
+    @objc func modifyPages(_ sender:NSButton) {
+        let ids=selected
+        guard !isSaving,let id=ids.first,let pos=positions[id] else {message.stringValue="请先选择页面。";return}
+        var next=sequence,selection=ids
+        do {
+            switch sender.tag {
+            case 1,2:
+                guard ids.count==1 else {throw ReaderFailure("请只选一张参照页，插页与它同尺寸。")}
+                selection=[try next.insert(by:id,before:side.indexOfSelectedItem==0,marked:sender.tag==2)]
+            case 3:
+                try next.delete(Set(ids));selection=[next.order[min(pos,next.order.count-1)]]
+            default:
+                guard let dest=Int(destination.stringValue),dest>0 else {throw ReaderFailure("请输入移动后的物理页。")}
+                try next.move(Set(ids),to:dest-1)
+            }
+            remember();sequence=next;focus(selection);updateMessage()
+        } catch {message.stringValue=error.localizedDescription;message.textColor = .systemRed}
     }
     private func updateMessage() {
-        saveButton.isEnabled = !pending.isEmpty && !isSaving
-        guard !pending.isEmpty else { message.stringValue = "检查只读图书，不自动改编码。缺失的图像无法由改页号恢复。"; message.textColor = .secondaryLabelColor; return }
-        do { _ = try PageCorrectionPlan(book:book,changes:Array(pending.values)); message.stringValue = "待应用 \(pending.count) 页。保存将重排页面并同步已有目录，阅读位置跟随原图像。"; message.textColor = .secondaryLabelColor }
-        catch { message.stringValue = error.localizedDescription; message.textColor = .systemRed; saveButton.isEnabled = false }
+        let changed=extended ? sequence.changed:!pending.isEmpty
+        saveButton.isEnabled=changed && !isSaving
+        message.textColor = .secondaryLabelColor
+        guard changed else {message.stringValue="预览中的调整尚未写入。选择多页可按顺序编号或整体移动。";return}
+        do {
+            if extended {try sequence.validate()}
+            else {_=try PageCorrectionPlan(book:book,changes:Array(pending.values))}
+            message.stringValue="调整后共 \(sequence.order.count) 页 · 新增 \(sequence.inserts.count) 页 · 删除 \(sequence.removed.count) 页。目录及阅读位置跟随原图。"
+        } catch {message.stringValue=error.localizedDescription;message.textColor = .systemRed;saveButton.isEnabled=false}
     }
     @objc func startScan() {
-        guard !isSaving else { return }; let generation = UUID(); scanGeneration = generation; scanQueue.cancelAllOperations(); scanButton.isEnabled = false; didScan = false
+        guard !isSaving else {return}
+        if scanButton.title=="停止检查" {
+            scanGeneration=UUID();scanQueue.cancelAllOperations();scanButton.title="检查缺页与错编";updateMessage();return
+        }
+        let generation = UUID(); scanGeneration = generation; scanQueue.cancelAllOperations(); scanButton.title="停止检查"; didScan = false
         message.stringValue = "正在核对目录与候选页面文字…"
         let operation = BlockOperation(); operation.addExecutionBlock { [weak self,weak operation,book,extra] in
             let result = Result { try PageInspection.scan(book,extra:extra,cancelled:{ operation?.isCancelled != false },progress:{ done,total in
-                DispatchQueue.main.async { guard let self,!self.closed,self.scanGeneration == generation else { return }; self.message.stringValue = "已核对 \(done) / \(total) 个目录与候选页面；可随时关闭。" }
+                DispatchQueue.main.async { guard let self,!self.closed,self.scanGeneration == generation else { return }; if !self.sequence.changed {self.message.stringValue = "正在核对 \(done) / \(total)，可随时停止。" } }
             }) }
             DispatchQueue.main.async {
-                guard let self,!self.closed,self.scanGeneration == generation else { return }; self.scanButton.isEnabled = true; self.didScan = true
-                switch result { case .success(let findings): self.findings = findings; self.findingTable.reloadData(); self.message.stringValue = "检查完成：\(findings.count) 条提示。请选中提示查看原图，建议须人工确认。"
+                guard let self,!self.closed,self.scanGeneration == generation else { return }; self.scanButton.title="检查缺页与错编"; self.didScan = true; self.updateMessage()
+                switch result { case .success(let findings): self.findings = findings; self.findingTable.reloadData(); self.evidenceLabel.stringValue = "检查完成：\(findings.count) 条提示。请选中提示查看原图，建议须人工确认。"
                 case .failure(let error): self.message.stringValue = "部分页面未能核对："+error.localizedDescription }
             }
         }; scanQueue.addOperation(operation)
     }
     @objc func applyChanges() {
-        guard !isSaving,!pending.isEmpty else { return }
+        guard !isSaving,saveButton.isEnabled else {return}
+        let draft=sequence,useSequence=extended
+        if useSequence && !draft.removed.isEmpty {
+            let removed=draft.removed,alert=NSAlert()
+            let count=book.chapters.filter{removed.contains($0.pageIndex)}.count
+            alert.messageText="确认删除 \(removed.count) 页并应用修改？"
+            alert.informativeText="原书将被替换。指向删除页的 \(count) 条书签会转至下一张保留的原页，末尾则转至上一张。建议先勾选备份。PDF 删除不适用于保密擦除。"
+            alert.addButton(withTitle:"取消");alert.addButton(withTitle:"删除并应用")
+            guard alert.runModal() == .alertSecondButtonReturn else {return}
+        }
         let changes = Array(pending.values)
-        do { _ = try PageCorrectionPlan(book:book,changes:changes) } catch { message.stringValue = error.localizedDescription; return }
-        isSaving = true; saveButton.isEnabled = false; pageTable.isEnabled = false; findingTable.isEnabled = false; scanQueue.cancelAllOperations(); scanGeneration = UUID()
-        message.stringValue = "正在校验图书并应用页面编码…"
+        do { if useSequence {try draft.validate()} else {_ = try PageCorrectionPlan(book:book,changes:changes)} } catch { message.stringValue = error.localizedDescription; return }
+        isSaving = true; scanButton.title="检查缺页与错编";saveButton.isEnabled = false; pageTable.isEnabled = false; findingTable.isEnabled = false; scanQueue.cancelAllOperations(); scanGeneration = UUID()
+        message.stringValue = "正在校验图书并应用页面修改…"
         let backups = backup.state == .on, preserve = preserveDates.state == .on
         DispatchQueue.global(qos:.userInitiated).async { [weak self,book] in
             let result = Result { () throws -> (BookArchive,[Int:Int]) in
+                if useSequence {return try draft.save(backup:backups,preserveDates:preserve)}
                 let plan = try PageCorrectionPlan(book:book,changes:changes)
                 _ = try book.correctPages(changes,backup:backups,preserveDates:preserve)
                 let updated = try BookArchive(url:book.url); return (updated,try plan.indexMap(from:book,to:updated))

@@ -50,6 +50,23 @@ def main():
         for roi in [(0,0,0,0.2),(1.5,0,0.2,0.2),('nan',0,0.2,0.2)]:run('--ocr-region',book,1,*roi,ok=False)
         run('--ocr-region',book,99,0,0,1,1,ok=False)
         checks.append('无效区域、非有限坐标与越界页码拒绝识别')
+        sample=folder/'dots.uvz'
+        img=Image.new("RGB",(1730,710),"white")
+        draw=ImageDraw.Draw(img)
+        font=ImageFont.truetype('/System/Library/Fonts/STHeiti Light.ttc',59)
+        titles=["历史的研究","文字的起源","中国古代的文学"]
+        for i,title in enumerate(titles):
+            y=85+175*i
+            draw.text((85,y),title,font=font,fill='black')
+            for x in range(601,1370,28):
+                draw.ellipse((x,y+40,x+7,y+47),fill="black")
+            draw.text((1400,y),f'（{21+i}）',font=font,fill='black')
+        data=io.BytesIO()
+        img.save(data,'PNG')
+        with zipfile.ZipFile(sample,'w') as z:z.writestr('000001.pdg',data.getvalue())
+        cleaned=run('--ocr-region',sample,1,0,0,1,1)['contentsText']
+        assert cleaned.splitlines()==[title+'\t'+str(21+i) for i,title in enumerate(titles)],cleaned
+        checks.append('中文实图识别移除点线，保留标题中的“的”和三处页码')
     print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False,indent=2))
 
 if __name__=='__main__':

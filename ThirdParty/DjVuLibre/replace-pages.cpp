@@ -11,24 +11,68 @@
 #include "IFFByteStream.h"
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 #ifdef HAVE_NAMESPACES
 using namespace DJVU;
 #endif
 
+// A page manifest lists one-based source indices. Negative entries refer to
+// newly generated independent components. Keep shared dictionaries and page IDs.
+static void reorder(const GP<DjVmDoc> &book, const GP<DataPool> &input, bool single,
+                    const std::string &folder, const char *output) {
+    const GP<DjVmDoc> result(DjVmDoc::create());
+    const GP<DjVmDir> dir(book->get_djvm_dir());
+    std::set<std::string> used;
+    std::vector<GP<DjVmDir::File> > pages;
+    for (int i=0; !single && i<dir->get_files_num(); ++i) {
+        const GP<DjVmDir::File> f(dir->pos_to_file(i));
+        if (!f) G_THROW("Invalid file");
+        used.insert((const char *)f->get_load_name());
+        used.insert((const char *)f->get_save_name());
+        if (f->is_page()) pages.push_back(f);
+        else if (!f->is_thumbnails()) result->insert_file(f,book->get_data(f->get_load_name()));
+    }
+    std::ifstream sequence((folder+"/order.txt").c_str());
+    int index, count=0, serial=0;
+    while (sequence >> index) {
+        if (++count>100000 || index==0 || index < -100000 || index > (single ? 1 : (int)pages.size()))
+            G_THROW("Invalid page index");
+        if (index>0 && !single) {
+            const GP<DjVmDir::File> f(pages[index-1]);
+            result->insert_file(f,book->get_data(f->get_load_name()));
+        } else {
+            std::string name;
+            do { name="readerlab-"+std::to_string(++serial)+".djvu"; }
+            while (!used.insert(name).second);
+            const std::string file=folder+"/insert-"+std::to_string(-index)+".djvu";
+            const GP<DataPool> data(index>0 ? input : DataPool::create(GURL::Filename::UTF8(file.c_str())));
+            if (data->get_length()<=4 || data->get_length()>0xffffff) G_THROW("Invalid page size");
+            result->insert_file(data,DjVmDir::File::PAGE,name.c_str(),name.c_str(),name.c_str());
+        }
+    }
+    if (!sequence.eof() || !count) G_THROW("Invalid page manifest");
+    result->write(ByteStream::create(GURL::Filename::UTF8(output),"wb"));
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && (argc != 5 || std::string(argv[4])!="reorder")) return 2;
     G_TRY {
         const GURL::Filename::UTF8 source(argv[1]);
         const GP<DataPool> input(DataPool::create(source));
         const GP<DjVmDoc> book(DjVmDoc::create());
-        book->read(input);
+
 
         // DjVmDoc loads the directory and components; carry over the NAVM chunk separately.
         const GP<IFFByteStream> iff(IFFByteStream::create(input->get_stream()));
         GUTF8String id;
         iff->get_chunk(id);
+        if (argc==5 && id=="FORM:DJVU") {
+            reorder(book,input,true,argv[2],argv[3]);return 0;
+        }
+        book->read(input);
+        if (argc==5) {reorder(book,input,false,argv[2],argv[3]);return 0;}
         if (id != "FORM:DJVM") G_THROW("Expected a bundled DjVu document");
         while (iff->get_chunk(id)) {
             if (id == "NAVM") {

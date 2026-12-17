@@ -8,6 +8,27 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+if args.count==4,args[1]=="--page-sequence" {
+    do {
+        let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+        var draft=PageSequence(book)
+        let operations=try JSONDecoder().decode([[Int]].self,from:Data(args[3].utf8))
+        for op in operations {
+            guard op.count>=2,op[1]>0,op[1]<=draft.order.count else {throw ReaderFailure("页序操作越界。")}
+            let id=draft.order[op[1]-1]
+            switch op[0] {
+            case 0: try draft.delete([id])
+            case 1,2: try draft.insert(by:id,before:op.last==0,marked:op[0]==2)
+            case 3 where op.count==3 && op[2]>0:try draft.move([id],to:op[2]-1)
+            case 4 where op.count==4 && (0...7).contains(op[2]) && (0...999999).contains(op[3]):draft.recode([id],group:op[2],number:op[3])
+            default:throw ReaderFailure("未知的页面调整。")
+            }
+        }
+        let (updated,_)=try draft.save(backup:false,preserveDates:true)
+        try emit(["pages":updated.pages.map{$0.label},"chapters":updated.chapters.map{$0.pageIndex+1}])
+        exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
 if args.count == 6, args[1] == "--adjust-pages" {
     do {
         let source = URL(fileURLWithPath: args[2]), target = URL(fileURLWithPath: args[3])
@@ -231,7 +252,11 @@ if args.count >= 3, args[1] == "--page-audit" || args[1] == "--correct-pages" ||
             guard args.count > 3 else { throw ReaderFailure("缺少修改列表。") }
             let changes = try JSONDecoder().decode([PageCorrection].self,from:Data(contentsOf:URL(fileURLWithPath:args[3])))
             let plan = try PageCorrectionPlan(book:book,changes:changes)
-            if args[1] == "--correct-pages" { _ = try book.correctPages(changes,backup:args.contains("--backup"),preserveDates:!args.contains("--update-dates")) }
+            if args[1]=="--correct-pages" && book.storesNativeInformation {
+                var draft=PageSequence(book)
+                for change in changes {draft.recode([change.page-1],group:change.group,number:change.number)}
+                _=try draft.save(backup:args.contains("--backup"),preserveDates:!args.contains("--update-dates"))
+            } else if args[1] == "--correct-pages" { _ = try book.correctPages(changes,backup:args.contains("--backup"),preserveDates:!args.contains("--update-dates")) }
             try emit(["renames":plan.renames,"saved":args[1] == "--correct-pages"])
         }; exit(0)
     } catch { fputs("\(error.localizedDescription)\n",stderr); exit(1) }
@@ -302,6 +327,8 @@ if args.count == 2,args[1] == "--naming-model-tests" {
  let suite = "UVZNamingTests."+UUID().uuidString, defaults = UserDefaults(suiteName:suite)!
  defer { defaults.removePersistentDomain(forName:suite) }
  do {
+  try check(ContentsOCRText.prepare("玛丽·比尔德 ◦ ○. . • （十二）\n绪论 · 19\n目录●●●\t23")=="玛丽·比尔德\t12\n绪论\t19\n目录\t23","混合圆点、圆括号及分离页码，保留人名间隔号")
+  try check(ContentsRegionRecognizer.confirmedTitle("历史研究","历史的研究")=="历史的研究" && ContentsRegionRecognizer.confirmedTitle("历史研究","歷史的研究")==nil,"仅在复核读到的字且余字完全一致时补回")
   let dat=try CatalogRecord.parse("书名：甲：乙\r\nss号=12345678\nURL=https://book.duxiu.com/bookDetail.jsp?dxNumber=000006050222&other=value")
   try check(dat.first?.values==["书名":"甲：乙","SS号":"12345678","DX号":"000006050222"],"题录保留前导零和标题冒号，忽略会话地址")
   try check(CatalogRecord.local(["ss号":"12345678","dxNumber":"000012345678"])==["SS号":"12345678","DX号":"000012345678"],"内嵌编号别名")
