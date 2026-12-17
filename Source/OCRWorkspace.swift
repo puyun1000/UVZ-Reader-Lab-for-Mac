@@ -126,6 +126,9 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
     let recognitionControls = RecognitionControls()
     let window = ChineseWindow(contentRect: NSRect(x: 0,y: 0,width: 1120,height: 770),styleMask: [.titled,.closable,.resizable],backing: .buffered,defer: false)
     let canvas = RegionCanvas(frame: .zero)
+    private let proof=ProofWindow()
+    private var latestSelection:CGImage?
+    private var latestStart=0
     let resultText = ChineseTextView()
     let pageField = CenteredTextField()
     let splitOnImport = NSButton(checkboxWithTitle: "自动整理页码",target: nil,action: nil)
@@ -162,8 +165,9 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
         let textScroll = ocrTextScroll(resultText,editable: true,font: .monospacedSystemFont(ofSize: 14,weight: .regular))
         append.state = .on; splitOnImport.state = .on
         let resultTools = NSStackView(views: [append,TextConversion.button(for:resultText),NSView(),button("整理页码",#selector(splitNumbers)),button("清空",#selector(clearResult))]); resultTools.spacing = 6
-        let right = NSStackView(views: [CenteredTextField(labelWithString: "识别结果（可编辑）"),textScroll,resultTools]); right.orientation = .vertical; right.alignment = .leading; right.spacing = 8
-        for view in [textScroll,resultTools] { view.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true }
+        let caption=NSStackView(views:[CenteredTextField(labelWithString:"识别结果（可编辑）"),NSView(),button("核对当前行",#selector(reviewLine))])
+        let right = NSStackView(views: [caption,textScroll,resultTools]); right.orientation = .vertical; right.alignment = .leading; right.spacing = 8
+        for view in [caption,textScroll,resultTools] { view.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true }
         split.isVertical = true; split.dividerStyle = .thin; split.delegate = self; split.addArrangedSubview(imageScroll); split.addArrangedSubview(right)
         split.setHoldingPriority(.defaultLow,forSubviewAt: 0); split.setHoldingPriority(.defaultHigh,forSubviewAt: 1)
         status.font = .systemFont(ofSize: 12); status.textColor = .secondaryLabelColor
@@ -217,16 +221,44 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
     @objc private func zoomChanged() { viewportChanged() }
     @objc private func fitImage() { zoom.doubleValue = 1; viewportChanged() }
     @objc private func rotateImage() { rotation = (rotation+1)%4; loadPage() }
+    @objc func reviewLine() {
+        let raw=resultText.string as NSString,selection=resultText.selectedRange()
+        guard raw.length>0,let source=latestSelection,selection.location>=latestStart else {
+            status.stringValue="请在最近一次框选的识别结果中点击要核对的标题。";return
+        }
+        let range=raw.lineRange(for:NSRange(location:min(selection.location,raw.length-1),length:0))
+        let line=raw.substring(with:range).trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !line.isEmpty else {return}
+        let options=recognitionControls.options
+        proof.show("核对当前行 · 最近一次框选",on:window,compare:false) {
+            func key(_ s:String)->String {s.filter{$0.isLetter && $0 != "的"}}
+            let target=key(String(line.prefix(while:{$0 != "\t"})))
+            let rows=(try? TextRecognition.request(source,options:options,correction:false)) ?? []
+            let w=CGFloat(source.width),h=CGFloat(source.height)
+            let matching=rows.filter { row in
+                let part=key(row.text)
+                return part.count>=2 && target.count>=2 && (target.contains(part) || part.contains(target))
+            }.sorted{$0.text.count>$1.text.count}
+            if let row=matching.first,matching.count==1 || row.text.count>matching[1].text.count {
+                let r=row.box
+                let rect=CGRect(x:r.minX*w,y:(1-r.maxY)*h,width:r.width*w,height:r.height*h)
+                    .insetBy(dx:-r.height*h,dy:-r.height*h).integral.intersection(CGRect(x:0,y:0,width:w,height:h))
+                if let clip=source.cropping(to:rect) {return [(line,clip)]}
+            }
+            return [("未能单独定位，显示最近一次框选原图 · "+line,source)]
+        }
+    }
     @objc func recognizeSelection() {
         guard let image,let selection = canvas.selection else { status.stringValue = "请先在左侧页面拖出识别范围。"; return }
         selectionOutline.needsDisplay = true
         do {
             let cropped = try RegionGeometry.crop(image,rect: selection)
             invalidate(); recognizing = true; importButton.isEnabled = false
+            let headings=book.chapters.map(\.title)
             let current = token, appendText = append.state == .on, cleanPages = splitOnImport.state == .on, originalText = resultText.string, options = recognitionControls.options
             status.stringValue = "正在识别框选区域（\(cropped.width) × \(cropped.height)）…"
             queue.addOperation { [weak self] in
-                let result = Result { try ContentsRegionRecognizer.recognize(cropped,options:options) }
+                let result = Result { try ContentsRegionRecognizer.recognize(cropped,options:options,organize:cleanPages,headings:headings) }
                 DispatchQueue.main.async {
                     guard let self,!self.closed,self.token == current else { return }; self.recognizing = false; self.importButton.isEnabled = true
                     switch result {
@@ -236,6 +268,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
                         let source = self.resultText.string as NSString
                         let shouldAppend = appendText || self.resultText.string != originalText
                         let insertion = shouldAppend ? NSRange(location: source.length,length: 0) : NSRange(location: 0,length: source.length)
+                        self.latestSelection=cropped;self.latestStart=insertion.location
                         self.resultText.breakUndoCoalescing()
                         self.resultText.insertText((shouldAppend && source.length > 0 ? "\n" : "")+text,replacementRange: insertion)
                         self.resultText.breakUndoCoalescing()
@@ -262,7 +295,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
         let text = splitOnImport.state == .on ? ContentsOCRText.prepare(value) : value, atEnd = placement.tag == 0 || placement.indexOfSelectedItem == 1, callback = onImport
         close(); callback?(text,atEnd)
     }
-    @objc func close() { guard !closed else { return }; closed = true; invalidate(); NativeDialog.dismiss(window); onClosed?() }
+    @objc func close() { guard !closed else { return }; closed = true; proof.close(); latestSelection=nil; invalidate(); NativeDialog.dismiss(window); onClosed?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { close(); return false }
 }
 
@@ -366,7 +399,32 @@ enum ContentsRegionRecognizer {
               let raw=result.max(by:{$0.box.width<$1.box.width}),raw.confidence>=0.65 else {return nil}
         return confirmedTitle(text,raw.text)
     }
-    static func recognize(_ source: CGImage,options: RecognitionOptions = .saved) throws -> String {
+    // Only restore 的 when a unique existing heading verifies all other
+    // characters. Never borrow a target or replace the user's entire title.
+    static func verifyHeadings(_ text:String,_ headings:[String])->String {
+        guard !headings.isEmpty else {return text}
+        let titles=Set(headings.map{$0.filter{!$0.isWhitespace}})
+        let candidates=Dictionary(grouping:titles.filter{$0.contains("的")},by:{$0.replacingOccurrences(of:"的",with:"")})
+        return text.components(separatedBy:"\n").map { row -> String in
+            guard let tab=row.lastIndex(of:"\t") else {return row}
+            let title=String(row[..<tab]),key=title.filter{!$0.isWhitespace}
+            guard key.count>=4,!titles.contains(key),
+                  let hits=candidates[key.replacingOccurrences(of:"的",with:"")]?.compactMap({confirmedTitle(key,$0)}),
+                  hits.count==1 else {return row}
+            var offset=0,result=""
+            let longer=Array(hits[0])
+            for c in title {
+                if !c.isWhitespace {
+                    if longer[offset] != c {result+="的";offset+=1}
+                    offset+=1
+                }
+                result.append(c)
+            }
+            return result+String(row[tab...])
+        }.joined(separator:"\n")
+    }
+    static func recognize(_ source: CGImage,options: RecognitionOptions = .saved,organize:Bool=true,headings:[String]=[]) throws -> String {
+        if organize,let organized=try? ContentsLayout.read(source,options:options) {return verifyHeadings(organized,headings)}
         let image=options.layout=="vertical" ? source:clearingLeaders(source)
         let cleaned=try recognizeRows(image,options:options)
         guard image !== source else {return cleaned}
@@ -402,7 +460,7 @@ enum ContentsOCRText {
         let dots = #"[.．·•…⋯。｡∙⋅‧・･●○◦◉◎◌◍◯∘°﹒﹏﹍﹎⋮︙‥‧﹅﹆、•▪‧]"#
         let leaders = "(?:"+dots+"|[_＿‐‑‒–—－─-])"
         let dotted = "(?:"+leaders+#"(?:[\p{Zs}\t\u200b]*"# + leaders + #")+|[…⋯●○•◦⋅∙]|(?<=\s)·(?=\s)|[·‧・･﹒](?=[\p{Zs}\t]))"#
-        let separator = #"(?:[\p{Zs}\t]*"# + dotted + #"[\p{Zs}\t]*|[\p{Zs}\t]*[/／][\p{Zs}\t]*|[\p{Zs}\t]+)"#
+        let separator = #"(?:[\p{Zs}\t]*"# + dotted + #"[\p{Zs}\t]*|[\p{Zs}\t]*[/／\\＼|｜∣][\p{Zs}\t]*|[\p{Zs}\t]+)"#
         let token = #"(?:cov|bok|leg|fow|!|att|bac|@)?(?:[-−－]?[0-9０-９]{1,6}|["# + ChinesePageNumber.characters + #"]{1,12})"#
         let parenthesized = #"[（(][\p{Zs}\t]*("# + token + #")[\p{Zs}\t]*[）)]"#
         let suffix = #"^(.+?)(?:"# + separator + "(" + token + ")|(?:" + separator + ")?" + parenthesized + #")[\p{Zs}\t]*$"#
@@ -438,6 +496,7 @@ enum ContentsOCRText {
                 let heading = title(match[0], removing: trailingLeaders)
                 if !heading.isEmpty { return String(indentation) + heading + "\t" + page }
             }
+            if body.range(of:#"^(?:[（(][一二三四五六七八九十][）)]|(?:1[5-9]|20|21)[0-9]{2}[\s年])"#,options:.regularExpression) != nil {return line}
             if let match = groups(leading, body), let page = normalized(match[0].isEmpty ? match[1] : match[0]) {
                 let heading = title(match[2], removing: leadingLeaders)
                 if !heading.isEmpty { return String(indentation) + heading + "\t" + page }

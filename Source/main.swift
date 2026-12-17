@@ -18,6 +18,9 @@ if args.count==4,args[1]=="--page-sequence" {
             let id=draft.order[op[1]-1]
             switch op[0] {
             case 0: try draft.delete([id])
+            case 5:_=try draft.replaceWithMarkers([id])
+            case 6:try draft.delete([id],fallback:.previous)
+            case 7 where op.count==3 && (1...draft.order.count).contains(op[2]):try draft.delete([id],fallback:.page(draft.order[op[2]-1]))
             case 1,2: try draft.insert(by:id,before:op.last==0,marked:op[0]==2)
             case 3 where op.count==3 && op[2]>0:try draft.move([id],to:op[2]-1)
             case 4 where op.count==4 && (0...7).contains(op[2]) && (0...999999).contains(op[3]):draft.recode([id],group:op[2],number:op[3])
@@ -316,7 +319,7 @@ if args.count >= 8, args[1] == "--ocr-region" {
         let book = try BookArchive(url: URL(fileURLWithPath: args[2])), page = (Int(args[3]) ?? 1)-1
         guard (0..<book.pages.count).contains(page), let x=Double(args[4]),let y=Double(args[5]),let width=Double(args[6]),let height=Double(args[7]) else { throw ReaderFailure("框选参数无效。") }
         let image = try book.pageImage(at: page), cropped = try RegionGeometry.crop(image,rect: CGRect(x: x,y: y,width: width,height: height))
-        let text = try ContentsRegionRecognizer.recognize(cropped)
+        let text = try ContentsRegionRecognizer.recognize(cropped,headings:book.chapters.map(\.title))
         try emit(["text":text,"contentsText":ContentsOCRText.prepare(text),"width":cropped.width,"height":cropped.height]); exit(0)
     } catch { fputs("\(error.localizedDescription)\n",stderr); exit(1) }
 }
@@ -436,6 +439,9 @@ if args.count == 2, args[1] == "--region-model-tests" {
                   "目录点线、页码括号、前置页码和全角数字整理后保留标题与层级")
         try check(ContentsOCRText.prepare("目錄 …… 二百零三\n（廿八）條例\n補遺（附註）") == "目錄\t203\n條例\t28\n補遺（附註）",
                   "转换中文位值与旧式合数，保留标题自身的括注")
+        try check(ContentsOCRText.prepare("（一）研究方法\\19\n2022 年会议……7\n黄精｜五")=="（一）研究方法\t19\n2022 年会议\t7\n黄精\t5","保留分项与年份，识别反斜杠、竖线页码")
+        try check(ContentsRegionRecognizer.verifyHeadings("历史 变化\t12",["历史的变化"])=="历史 的变化\t12" && ContentsRegionRecognizer.verifyHeadings("历史变化\t1",["历史的变化","历史变化"])=="历史变化\t1","原目录仅佐证缺字，保留页码及冲突项")
+        try check(!PageInspection.discontinuities([108,109,10,111,112]).contains{$0.text.contains("疑似缺")}, "排除孤立误读造成的长段缺页")
         let old = "已有目录\t1\n结尾目录\t2"
         let (value,range) = ContentsOCRText.inserting("识别目录\t3",into: old,at: 0)
         try check((old as NSString).replacingCharacters(in: range,with: value)=="识别目录\t3\n"+old,"识别结果插在光标所在行前，不覆盖选区或旧目录")

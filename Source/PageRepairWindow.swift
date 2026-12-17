@@ -9,6 +9,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     let typePopup = NSPopUpButton(), numberField = CenteredTextField(string:"1")
     let search = NSSearchField(), physicalField = CenteredTextField(string:"1")
     let preview = PageProofImageView()
+    private let proof=ProofWindow()
     let backup = NSButton(checkboxWithTitle:"保存前备份",target:nil,action:nil)
     let preserveDates = NSButton(checkboxWithTitle:"保持文件日期",target:nil,action:nil)
     private let message = CenteredTextField(wrappingLabelWithString:"")
@@ -18,6 +19,8 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     private let side=NSPopUpButton(),destination=CenteredTextField(string:"")
     private var positions=[Int:Int]()
     private var sequence:PageSequence
+    private let folio=NSTextField(labelWithString:"")
+    private var folios=[Int:Int]()
     private var history=[(PageSequence,[Int:PageCorrection])]()
     private var extended:Bool {book.storesNativeInformation || book.isZip && !book.pages.contains{$0.pdfPage != nil}}
     private let book: BookArchive
@@ -40,7 +43,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let intro = CenteredTextField(wrappingLabelWithString:"选择一页或多页，设置正确类型及起始页号后加入修改。多选按现有页面顺序连续编号。先核对右侧原图，再应用；已有目录会跟随原页面，图像内容不改变。")
         search.placeholderString = "按文件名或类型筛选"; search.target = self; search.action = #selector(filterRows)
         physicalField.widthAnchor.constraint(equalToConstant:60).isActive = true; physicalField.target = self; physicalField.action = #selector(goPhysical)
-        let navigation = NSStackView(views:[search,CenteredTextField(labelWithString:"物理页"),physicalField,button("定位",#selector(goPhysical))]); navigation.spacing = 8
+        let navigation = NSStackView(views:[search,folio,CenteredTextField(labelWithString:"物理页"),physicalField,button("定位",#selector(goPhysical)),button("对照页码",#selector(compareFolios))]); navigation.spacing = 8
         configure(pageTable,columns:[("file","物理页 · 来源",185),("type","现有类型",65),("number","页号",65),("target","调整后类型及页号",190)])
         pageTable.allowsMultipleSelection = true
         let pages = NSScrollView(); pages.documentView = pageTable; pages.hasVerticalScroller = true; pages.hasHorizontalScroller = true; pages.borderType = .bezelBorder
@@ -129,6 +132,19 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         focus([physical-1])
     }
+    @objc func compareFolios() {
+        guard let id=selected.first,id>=0,book.pages.count>=2 else {message.stringValue="请选择原书页面。";return}
+        let finding=findings.indices.contains(findingTable.selectedRow) ? findings[findingTable.selectedRow]:nil
+        let reference=finding?.page==id+1 ? finding?.referencePage:nil
+        let other=reference.map{$0-1} ?? (id>0 ? id-1:1)
+        proof.show("相邻原页与印刷读数",on:window,compare:true) { [book] in
+            try [id,other].sorted().map { index in
+                let image=try book.pageImage(at:index)
+                let number=try? PageInspection.printed(book,index:index)
+                return ("原书物理第 \(index+1) 页 · 印刷页 "+(number.map(String.init) ?? "未识别"),image)
+            }
+        }
+    }
     @objc func goPhysical(){
         let p=physicalField.integerValue
         guard p>0,p<=sequence.order.count else {message.stringValue="物理页超出范围。";return}
@@ -149,12 +165,21 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard let id=selected.first,let key=sequence.keys[id] else {return}
         physicalField.integerValue=(positions[id] ?? id)+1
         typePopup.selectItem(at:min(key.group,7));numberField.integerValue=key.number
-        let snapshot=sequence
+        let snapshot=sequence,needsReading=id>=0 && folios[id]==nil
+        folio.stringValue=id<0 ? "新增页":(folios[id].map{"印刷页 \($0)"} ?? "核对中…")
+        folio.toolTip="按页面图像识别的印刷页码。页序和类型调整只改变逻辑编号。"
         previewQueue.addOperation { [weak self,book] in
             let image=try? snapshot.inserts[id].map{try snapshot.blank($0)} ?? book.pageImage(at:id)
             DispatchQueue.main.async {
                 guard let self,!self.closed,self.previewGeneration==generation else {return}
                 self.preview.image=image.map{NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height))}
+            }
+            guard needsReading,let image else {return}
+            let number=try? PageInspection.printedImage(image)
+            DispatchQueue.main.async {
+                guard let self,!self.closed,self.previewGeneration==generation else {return}
+                self.folios[id]=number
+                self.folio.stringValue=number.map{"印刷页 \($0)"} ?? "印刷页未识别"
             }
         }
     }
@@ -198,7 +223,41 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
                 guard ids.count==1 else {throw ReaderFailure("请只选一张参照页，插页与它同尺寸。")}
                 selection=[try next.insert(by:id,before:side.indexOfSelectedItem==0,marked:sender.tag==2)]
             case 3:
-                try next.delete(Set(ids));selection=[next.order[min(pos,next.order.count-1)]]
+                let selected=Set(ids),affected=next.affected(selected)
+                var fallback=PageSequence.Fallback.next,replace=false
+                if !affected.isEmpty {
+                    let alert=NSAlert(),picker=NSPopUpButton(),field=CenteredTextField(string:"")
+                    alert.messageText="删除后，\(affected.count) 条书签跳到哪里？"
+                    var proposal=next
+                    try proposal.delete(selected)
+                    let targets=proposal.chapters()
+                    alert.informativeText="下方列出当前物理页和默认顺延后的落点。相邻方向无可用页时改用另一侧。"
+                    picker.addItems(withTitles:["下一页，原位补缺时改指提示页","上一页","指定当前预览中的物理页","原位换成同尺寸的“本页缺”"])
+                    field.placeholderString="仅在指定物理页时填写"
+                    let list=NSScrollView(frame:NSRect(x:0,y:0,width:400,height:115)),view=NSTextView()
+                    list.hasVerticalScroller=true;view.isEditable=false;view.isVerticallyResizable=true
+                    view.frame=list.bounds;view.textContainer?.widthTracksTextView=true
+                    view.string=affected.map{ i in
+                        "第 \((positions[next.anchors[i]] ?? 0)+1) 页 → 第 \(targets[i].pageIndex+1) 页　"+book.chapters[i].title
+                    }.joined(separator:"\n")
+                    list.documentView=view;list.widthAnchor.constraint(equalToConstant:400).isActive=true;list.heightAnchor.constraint(equalToConstant:115).isActive=true
+                    let stack=NSStackView(views:[list,picker,field]);stack.orientation = .vertical
+                    stack.frame=NSRect(x:0,y:0,width:410,height:190)
+                    field.widthAnchor.constraint(equalToConstant:270).isActive=true
+                    alert.accessoryView=stack;alert.addButton(withTitle:"加入草稿");alert.addButton(withTitle:"保留原页，稍后核对")
+                    guard alert.runModal() == .alertFirstButtonReturn else {return}
+                    replace=picker.indexOfSelectedItem==3
+                    if picker.indexOfSelectedItem==1 {fallback = .previous}
+                    if picker.indexOfSelectedItem==2 {
+                        guard let target=Int(field.stringValue),target>=1,target<=next.order.count else {throw ReaderFailure("请填写有效物理页。")}
+                        fallback = .page(next.order[target-1])
+                    }
+                }
+                if replace {
+                    selection=try next.replaceWithMarkers(selected)
+                } else {
+                    try next.delete(selected,fallback:fallback);selection=[next.order[min(pos,next.order.count-1)]]
+                }
             default:
                 guard let dest=Int(destination.stringValue),dest>0 else {throw ReaderFailure("请输入移动后的物理页。")}
                 try next.move(Set(ids),to:dest-1)
@@ -230,7 +289,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             }) }
             DispatchQueue.main.async {
                 guard let self,!self.closed,self.scanGeneration == generation else { return }; self.scanButton.title="检查缺页与错编"; self.didScan = true; self.updateMessage()
-                switch result { case .success(let findings): self.findings = findings; self.findingTable.reloadData(); self.evidenceLabel.stringValue = "检查完成：\(findings.count) 条提示。请选中提示查看原图，建议须人工确认。"
+                switch result { case .success(let findings): self.findings = findings; self.findingTable.reloadData(); self.evidenceLabel.stringValue = findings.first(where:{$0.id=="low-coverage"})?.text ?? "检查完成：\(findings.count) 条提示。请选中提示查看原图，建议须人工确认。"
                 case .failure(let error): self.message.stringValue = "部分页面未能核对："+error.localizedDescription }
             }
         }; scanQueue.addOperation(operation)
@@ -238,12 +297,22 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     @objc func applyChanges() {
         guard !isSaving,saveButton.isEnabled else {return}
         let draft=sequence,useSequence=extended
-        if useSequence && !draft.removed.isEmpty {
-            let removed=draft.removed,alert=NSAlert()
-            let count=book.chapters.filter{removed.contains($0.pageIndex)}.count
-            alert.messageText="确认删除 \(removed.count) 页并应用修改？"
-            alert.informativeText="原书将被替换。指向删除页的 \(count) 条书签会转至下一张保留的原页，末尾则转至上一张。建议先勾选备份。PDF 删除不适用于保密擦除。"
-            alert.addButton(withTitle:"取消");alert.addButton(withTitle:"删除并应用")
+        let redirected=useSequence ? book.chapters.indices.filter{book.chapters[$0].pageIndex>=0 && draft.anchors[$0] != book.chapters[$0].pageIndex}:[]
+        if useSequence && (!draft.removed.isEmpty || !redirected.isEmpty) {
+            let alert=NSAlert(),chapters=draft.chapters()
+            alert.messageText="确认应用修改？删除 \(draft.removed.count) 页，改指 \(redirected.count) 条书签"
+            alert.informativeText="原书将被替换，建议先勾选备份。PDF 删除不适用于保密擦除。"
+            if !redirected.isEmpty {
+                let scroll=NSScrollView(frame:NSRect(x:0,y:0,width:405,height:140))
+                let view=NSTextView(frame:scroll.bounds);view.isEditable=false
+                view.isVerticallyResizable=true;view.textContainer?.widthTracksTextView=true
+                view.string=redirected.map{ i in
+                    let j=chapters[i].pageIndex
+                    return "原第 \(book.chapters[i].pageIndex+1) 页 → 第 \(j+1) 页"+(draft.inserts[draft.order[j]]?.marked==true ? "（本页缺）":"")+"　"+chapters[i].title
+                }.joined(separator:"\n")
+                scroll.documentView=view;scroll.hasVerticalScroller=true;alert.accessoryView=scroll
+            }
+            alert.addButton(withTitle:"取消");alert.addButton(withTitle:"应用修改")
             guard alert.runModal() == .alertSecondButtonReturn else {return}
         }
         let changes = Array(pending.values)
@@ -267,6 +336,70 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             }
         }
     }
-    @objc func closeWindow() { guard !isSaving else { return }; closed = true; scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
+    @objc func closeWindow() { guard !isSaving else { return }; closed = true; proof.close(); scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { closeWindow(); return false }
+}
+
+/// Non-destructive proof sheets. Decode and locate evidence off the main thread.
+final class ProofWindow: NSObject {
+    let window=ChineseWindow(contentRect:NSRect(x:0,y:0,width:880,height:570),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+    private let area=NSPopUpButton(),columns=NSStackView()
+    private var records=[(String,CGImage)]()
+    private var generation=UUID()
+
+    func show(_ title:String,on parent:NSWindow,compare:Bool,read:@escaping () throws -> [(String,CGImage)]) {
+        let token=UUID();generation=token
+        window.isReleasedWhenClosed=false;window.title=title
+        area.removeAllItems()
+        area.addItems(withTitles:compare ? ["整页","页眉","页脚","左侧页边","右侧页边"]:["所选标题附近","上半区","下半区","左半区","右半区"])
+        area.target=self;area.action=#selector(refresh);area.selectItem(at:0)
+        records=[];columns.arrangedSubviews.forEach{$0.removeFromSuperview()}
+        columns.distribution = .fillEqually
+        columns.addArrangedSubview(NSTextField(labelWithString:"正在读取原图…"))
+        let bar=NSStackView(views:[area,NSView(),NSButton(title:"关闭",target:window,action:#selector(NSWindow.performClose(_:)))])
+        let root=NSStackView(views:[bar,columns]);root.orientation = .vertical;root.spacing=10;root.edgeInsets=NSEdgeInsets(top:12,left:12,bottom:12,right:12)
+        window.contentView=root;window.setContentSize(NSSize(width:880,height:compare ? 570:360))
+        for item in [bar,columns] {item.widthAnchor.constraint(equalTo:root.widthAnchor,constant:-24).isActive=true}
+        window.minSize=NSSize(width:470,height:280)
+        window.center();window.makeKeyAndOrderFront(nil)
+        if window.parent==nil {parent.addChildWindow(window,ordered:.above)}
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let result=Result {try read()}
+            DispatchQueue.main.async {
+                guard let self,self.generation==token else {return}
+                switch result {
+                case .success(let values):self.records=values;self.refresh()
+                case .failure(let error):
+                    self.columns.arrangedSubviews.forEach{$0.removeFromSuperview()}
+                    self.columns.addArrangedSubview(NSTextField(labelWithString:error.localizedDescription))
+                }
+            }
+        }
+    }
+    @objc private func refresh() {
+        guard !records.isEmpty else {return}
+        columns.arrangedSubviews.forEach{$0.removeFromSuperview()}
+        for (title,image) in records {
+            let w=CGFloat(image.width),h=CGFloat(image.height)
+            let fraction:CGFloat=records.count>1 ? 0.16:0.5
+            var rect=CGRect(x:0,y:0,width:w,height:h)
+            switch area.indexOfSelectedItem {
+            case 1:rect.size.height=h*fraction
+            case 2:rect.origin.y=h*(1-fraction);rect.size.height=h*fraction
+            case 3:rect.size.width=w*fraction
+            case 4:rect.origin.x=w*(1-fraction);rect.size.width=w*fraction
+            default:break
+            }
+            let page=PageProofImageView();page.imageScaling = .scaleProportionallyUpOrDown
+            let clip=image.cropping(to:rect.integral) ?? image
+            page.image=NSImage(cgImage:clip,size:NSSize(width:clip.width,height:clip.height))
+            let label=NSTextField(labelWithString:title);label.lineBreakMode = .byTruncatingTail;label.toolTip=title
+            label.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+            let cell=NSStackView(views:[label,page]);cell.orientation = .vertical
+            columns.addArrangedSubview(cell)
+            cell.heightAnchor.constraint(equalTo:columns.heightAnchor).isActive=true
+            page.widthAnchor.constraint(equalTo:cell.widthAnchor).isActive=true
+        }
+    }
+    func close(){generation=UUID();window.close();records=[]}
 }

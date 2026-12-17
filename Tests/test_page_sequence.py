@@ -64,10 +64,38 @@ with TemporaryDirectory() as tmp:
     check(any('疑似缺页 3' in r['text'] and r['page']==3 for r in audit),'PDF 检出印刷页跳号')
     data=edit(path,ops)
     reader=PdfReader(path)
-    check(data['chapters']==[3,3,1,4] and [reader.get_destination_page_number(x)+1 for x in reader.outline]==[3,3,1,4],'PDF 原目标跟随移动，删除页书签顺延')
+    check(data['chapters']==[2,3,1,4] and [reader.get_destination_page_number(x)+1 for x in reader.outline]==[2,3,1,4],'PDF 原目标跟随移动，删除页书签改指原位缺页提示')
     check(reader.pages[0].extract_text().startswith('original page 4') and reader.metadata.title=='Sequence test','PDF 保留矢量页文字及原题录')
     check(reader.pages[1].mediabox.width==320 and b' c' in reader.pages[1].get_contents().get_data() and not reader.pages[4].extract_text(),'PDF 缺页字形和空白页')
     check(edit(path,[[1,5,1]])['pages'][0]=='前言 · 1','PDF 二次编辑保留页面分类')
+
+    # In the draft, original page 2 now follows original page 5.
+    for mode in ['combined','separate']:
+        path=d/(mode+'.pdf')
+        pdf=canvas.Canvas(str(path),pagesize=(320,410))
+        for page_id in range(1,7):
+            pdf.bookmarkPage(str(page_id))
+            pdf.addOutlineEntry(str(page_id),str(page_id),0)
+            pdf.drawString(20,200,str(page_id))
+            pdf.showPage()
+        pdf.save()
+        actions=[[3,2,5],[0,4]]
+        if mode=='combined':
+            result=edit(path,actions)
+        else:
+            for action in actions:
+                result=edit(path,[action])
+        check(result['chapters']==[1,4,2,3,4,5],mode+' 删除按草稿顺序选邻页')
+        edit(path,[[2,4,0]])
+        reader=PdfReader(path)
+        check([reader.get_destination_page_number(x)+1 for x in reader.outline]==[1,5,2,3,4,6],
+              mode+' 原位补缺只恢复删除页书签')
+
+        marked=edit(path,[[5,3]])
+        reader=PdfReader(path)
+        check(marked['chapters']==[1,5,2,3,4,6] and not reader.pages[2].extract_text() and len(reader.pages)==6,mode+' 同位置替换保留缺页书签')
+        expected=[1,4,1,2,3,5] if mode=='combined' else [1,4,5,2,3,5]
+        check(edit(path,[[6,2] if mode=='combined' else [7,2,6]])['chapters']==expected,mode+' 自选删除后书签落点')
 
     path=d/'rotated.pdf'
     writer=PdfWriter()
@@ -87,7 +115,7 @@ with TemporaryDirectory() as tmp:
         path=d/'manual.djvu'
         path.write_bytes(t.extractfile('djvulibre-3.5.30/doc/djvulibre-book-en.djvu').read())
     data=edit(path,ops)
-    check(data['pages'][0]=='前言 · 1' and data['chapters'][:2]==[3,6],'多页 DjVu 保留共享数据和书签')
+    check(data['pages'][0]=='前言 · 1' and data['chapters'][:2]==[2,6],'多页 DjVu 保留共享数据和书签')
     for n in [1,2,4,5]:
         image=Image.new('RGB',(800,1100),'white')
         draw=ImageDraw.Draw(image)

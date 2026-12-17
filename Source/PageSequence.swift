@@ -12,8 +12,43 @@ struct PageSequence {
     var keys:[Int:PageKey]
     var inserts=[Int:Insert]()
     private var nextID = -1
+    // Keep each bookmark's identity even when it temporarily shares a page
+    // with an unrelated bookmark. A gap is a boundary in the current order.
+    private(set) var anchors:[Int]
+    private var redirected=[Int:Int]()
+    private struct Gap:Codable {
+        var slot:Int
+        var rank:Int
+    }
+    private var gaps=[Int:Gap]()
+    private static let gapCache="readerlab.deletedBookmarkSlots.v1"
+    private static func cacheKey(_ book:BookArchive)->String {
+        var hash=SHA256()
+        hash.update(data:Data(book.url.standardizedFileURL.path.utf8))
+        hash.update(data:book.loose?.nativeDigest ?? book.sourceDigest)
+        return Data(hash.finalize()).base64EncodedString()
+    }
+    private func storeGaps(for updated:BookArchive) {
+        let store=UserDefaults.standard
+        var cache=store.dictionary(forKey:Self.gapCache) as? [String:Data] ?? [:]
+        let key=Self.cacheKey(updated)
+        if gaps.isEmpty && cache[key]==nil {return}
+        if cache.count>=64,cache[key]==nil,!gaps.isEmpty,let victim=cache.keys.first {cache[victim]=nil}
+        cache[key]=gaps.isEmpty ? nil:try? JSONEncoder().encode(gaps)
+        store.set(cache,forKey:Self.gapCache)
+    }
+    func affected(_ ids:Set<Int>)->[Int] {
+        anchors.indices.filter{anchors[$0] != Int.min && ids.contains(anchors[$0])}
+    }
+    enum Fallback { case next, previous, page(Int) }
+
     init(_ book:BookArchive) {
         self.book=book; order=Array(book.pages.indices)
+        anchors=book.chapters.map{$0.pageIndex<0 ? Int.min:$0.pageIndex}
+        if let cache=UserDefaults.standard.dictionary(forKey:Self.gapCache) as? [String:Data],
+           let data=cache[Self.cacheKey(book)],let saved=try? JSONDecoder().decode([Int:Gap].self,from:data) {
+            gaps=saved.filter{book.chapters.indices.contains($0.key) && (0...book.pages.count).contains($0.value.slot) && $0.value.rank>=0}
+        }
         keys=Dictionary(uniqueKeysWithValues:book.pages.enumerated().map{($0.offset,$0.element.key)})
     }
     var removed:Set<Int> {Set(book.pages.indices).subtracting(order)}
@@ -23,15 +58,8 @@ struct PageSequence {
     var map:[Int:Int] {
         var result=[Int:Int]()
         for (i,old) in order.enumerated() where old>=0 {result[old]=i}
-        var following:Int?
-        for i in book.pages.indices.reversed() {
-            if let pos=result[i] {following=pos}
-            else if let following {result[i]=following}
-        }
-        var previous=0
-        for i in book.pages.indices {
-            if let pos=result[i] {previous=pos} else {result[i]=previous}
-        }
+        let insertsByID=Dictionary(uniqueKeysWithValues:order.enumerated().compactMap{ i,id in id<0 ? (id,i):nil })
+        for (old,id) in redirected where old>=0 {result[old]=result[id] ?? insertsByID[id]}
         return result
     }
     var encoded:String {
@@ -84,11 +112,56 @@ struct PageSequence {
         let newID=nextID;nextID-=1
         keys[newID]=Self.key(group,n)
         inserts[newID]=Insert(reference:ref,marked:marked)
+        for (index,gap) in gaps where gap.slot>=at {
+            if marked && gap.slot==at && gap.rank==0 {anchors[index]=newID;gaps[index]=nil}
+            else {
+                gaps[index]?.slot+=1
+                if marked && gap.slot==at {gaps[index]?.rank-=1}
+            }
+        }
         order.insert(newID,at:at)
         return newID
     }
-    mutating func delete(_ selected:Set<Int>) throws {
+    mutating func replaceWithMarkers(_ selected:Set<Int>) throws -> [Int] {
+        guard !selected.isEmpty,selected.isSubset(of:Set(order)) else {throw ReaderFailure("请重新选择页面。")}
+        var ids=[Int]()
+        for i in order.indices where selected.contains(order[i]) {
+            let old=order[i],new=nextID;nextID-=1
+            inserts[new]=Insert(reference:inserts[old]?.reference ?? old,marked:true)
+            keys[new]=keys.removeValue(forKey:old);inserts[old]=nil
+            for index in affected([old]) {anchors[index]=new;gaps[index]=nil}
+            for (src,dst) in redirected where dst==old {redirected[src]=new}
+            if old>=0 {redirected[old]=new}
+            order[i]=new;ids.append(new)
+        }
+        return ids
+    }
+    mutating func delete(_ selected:Set<Int>,fallback:Fallback = .next) throws {
         guard !selected.isEmpty,order.contains(where:{!selected.contains($0)}) else {throw ReaderFailure("图书至少要保留一页。")}
+        let survivors=order.filter{!selected.contains($0)}
+        var offsets=[0]
+        for id in order {offsets.append(offsets.last!+(selected.contains(id) ? 0:1))}
+        for (index,gap) in gaps {gaps[index]?.slot=offsets[gap.slot]}
+        var replacements=[Int:Int](),slots=[Int:Gap](),ranks=[Int:Int]()
+        for (i,id) in order.enumerated() where selected.contains(id) {
+            let slot=offsets[i]
+            slots[id]=Gap(slot:slot,rank:ranks[slot,default:0])
+            ranks[slot,default:0]+=1
+            switch fallback {
+            case .next:replacements[id]=survivors[min(slot,survivors.count-1)]
+            case .previous:replacements[id]=survivors[max(slot-1,0)]
+            case .page(let target):
+                guard keys[target] != nil,!selected.contains(target) else {throw ReaderFailure("书签目标须为未删除的页面。")}
+                replacements[id]=target
+            }
+        }
+        for i in affected(selected) {
+            let id=anchors[i]
+            if case .next=fallback {gaps[i]=slots[id]} else {gaps[i]=nil}
+            anchors[i]=replacements[id]!
+        }
+        for (src,dst) in redirected where selected.contains(dst) {redirected[src]=replacements[dst]}
+        for (id,target) in replacements where id>=0 {redirected[id]=target}
         var shifts=[Int:Int]()
         for id in order {
             let key=keys[id]!
@@ -111,9 +184,9 @@ struct PageSequence {
         }
     }
     func chapters()->[BookChapter] {
-        let positions=map,deleted=removed
-        return book.chapters.map { item in
-            BookChapter(title:item.title,pageIndex:positions[item.pageIndex] ?? item.pageIndex,level:item.level,path:item.path,unresolvedDAT:item.unresolvedDAT,pdfOutlineIndex:deleted.contains(item.pageIndex) ? nil:item.pdfOutlineIndex)
+        let positions=Dictionary(uniqueKeysWithValues:order.enumerated().map{($1,$0)})
+        return book.chapters.enumerated().map { i,item in
+            BookChapter(title:item.title,pageIndex:positions[anchors[i]] ?? item.pageIndex,level:item.level,path:item.path,unresolvedDAT:item.unresolvedDAT,pdfOutlineIndex:anchors[i]==item.pageIndex ? item.pdfOutlineIndex:nil)
         }
     }
     func blank(_ insert:Insert) throws -> CGImage {
@@ -154,17 +227,15 @@ struct PageSequence {
         let names=book.entries.filter{!omit.contains($0.name)}.map{renames[$0.name] ?? $0.name}+Array(extra.keys)
         guard Set(names.map{$0.lowercased()}).count==names.count else {throw ReaderFailure("修改后的页面与已有成员重名。")}
         if let data=try book.contentsData(),let name=names.first(where:{$0.lowercased()==(prefix+"bookcontents.dat").lowercased()}) {
-            let positions=map
-            var lookup=[String:PageKey]()
-            for (i,p) in book.pages.enumerated() {
-                let address="\(p.key.group+1):\(p.number)"
-                if lookup[address]==nil {lookup[address]=keys[order[positions[i]!]]}
-            }
             let raw=try BookArchive.contentsText(data)
+            var index=0
             let mapped=raw.components(separatedBy:"\n").map { line -> String in
+                guard !line.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,index<anchors.count else {return line}
+                defer {index+=1}
                 var fields=line.components(separatedBy:"|")
-                guard fields.count>=5,let n=Int(fields[2].trimmingCharacters(in:.whitespaces)),let g=Int(fields[4].trimmingCharacters(in:.whitespacesAndNewlines)),let key=lookup["\(g):\(n)"] else {return line}
-                fields[2]=String(key.number);fields[4]=String(key.group+1)
+                guard fields.count>=5,let key=keys[anchors[index]] else {return line}
+                let cr=fields[4].hasSuffix("\r") ? "\r":""
+                fields[2]=String(key.number);fields[4]=String(key.group+1)+cr
                 return fields.joined(separator:"|")
             }.joined(separator:"\n")
             if raw != mapped {replace[name]=Data(mapped.utf8)}
@@ -211,8 +282,7 @@ struct PageSequence {
             guard size.width>=1,size.height>=1,size.width<1_000_000,size.height<1_000_000 else {throw ReaderFailure("PDF 参照页尺寸异常。")}
             added[id]=(size,insert.marked ? try pdfMark(size):"")
         }
-        let deleted=removed
-        let rewrite=book.chapters.contains {deleted.contains($0.pageIndex)}
+        let rewrite=book.chapters.indices.contains {book.chapters[$0].pageIndex>=0 && anchors[$0] != book.chapters[$0].pageIndex}
         let stage=rewrite ? folder.appendingPathComponent("pages.pdf"):target
         try NativePDFOutline.arrange(order,inserts:added,map:encoded,source:book.url,target:stage)
         if rewrite {
@@ -291,6 +361,8 @@ struct PageSequence {
         if backup {try fm.copyItem(at:url,to:BookArchive.backupURL(url))}
         try verifySource()
         guard Darwin.rename(stage.path,url.path)==0 else {throw ReaderFailure("未能替换原书，请检查权限。")}
-        return (try BookArchive(url:url),map)
+        let reopened=try BookArchive(url:url)
+        storeGaps(for:reopened)
+        return (reopened,map)
     }
 }

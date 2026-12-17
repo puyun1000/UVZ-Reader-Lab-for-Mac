@@ -1,5 +1,6 @@
 import AppKit
 import Vision
+import CoreML
 import CoreImage
 
 struct RecognitionOptions {
@@ -28,6 +29,13 @@ final class RecognitionControls {
 
 /// Shared local OCR. Reflow upright vertical glyphs instead of rotating the glyphs sideways.
 enum TextRecognition {
+    static func useCPU(_ request:VNRecognizeTextRequest) {
+        if let devices=try? request.supportedComputeStageDevices {
+            for (stage,choices) in devices {
+                if let cpu=choices.first(where:{if case .cpu = $0 {return true};return false}) {request.setComputeDevice(cpu,for:stage)}
+            }
+        }
+    }
     static func request(_ image: CGImage,options: RecognitionOptions, orientation: CGImagePropertyOrientation = .up,correction:Bool=true) throws -> [PageInspection.EvidenceLine] {
         let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = correction
         let supported = try request.supportedRecognitionLanguages()
@@ -36,7 +44,8 @@ enum TextRecognition {
         request.automaticallyDetectsLanguage = options.language == "auto"
         request.customWords = ["文库","丛书","出版社","书名","出版日期","頁數","文庫","叢書","書名","出版者","著者","発行所","発行日","シリーズ","ISBN"]
         request.minimumTextHeight = 0.004
-        try VNImageRequestHandler(cgImage:image,orientation:orientation,options:[:]).perform([request])
+        do {try VNImageRequestHandler(cgImage:image,orientation:orientation,options:[:]).perform([request])}
+        catch {useCPU(request);try VNImageRequestHandler(cgImage:image,orientation:orientation,options:[:]).perform([request])}
         return (request.results ?? []).compactMap { observation in
             guard let value = observation.topCandidates(1).first else { return nil }
             let b = observation.boundingBox,box: CGRect
@@ -136,7 +145,9 @@ enum TextRecognition {
             var text = joined(recognized)
             if let retry=try? request(row,options:columnOptions,correction:false),retry.allSatisfy({$0.confidence>=0.65}),
                let longer=ContentsRegionRecognizer.confirmedTitle(text,joined(retry)) {text=longer}
-            if !parts.number.isEmpty {
+            if let digits=compactDigits(parts) {
+                text += "……" + digits
+            } else if !parts.number.isEmpty {
                 if let numberImage = horizontalRow(parts.image, width: parts.width, height: parts.height, cells: parts.number) {
                     let tail = try request(numberImage, options: columnOptions)
                     if let first = ChinesePageNumber.parse(text), joined(tail).count >= 2, ChinesePageNumber.parse(joined(tail)) == nil {
@@ -156,7 +167,7 @@ enum TextRecognition {
         }
         return ordered(result)
     }
-    private static func runs(_ counts: [Int],threshold: Int,gap: Int) -> [Range<Int>] {
+    static func runs(_ counts: [Int],threshold: Int,gap: Int) -> [Range<Int>] {
         let active = counts.indices.filter { counts[$0]>=threshold }
         guard let first = active.first else { return [] }
         var output: [Range<Int>] = [], start = first, end = first
@@ -166,7 +177,7 @@ enum TextRecognition {
         }
         output.append(start..<end+1); return output
     }
-    private static func pixels(_ image: CGImage,maxSide: CGFloat = 1800) -> (Int,Int,[UInt8])? {
+    static func pixels(_ image: CGImage,maxSide: CGFloat = 1800) -> (Int,Int,[UInt8])? {
         let scale = min(1,maxSide/CGFloat(max(image.width,image.height))),w = max(1,Int(CGFloat(image.width)*scale)),h = max(1,Int(CGFloat(image.height)*scale))
         var data = [UInt8](repeating:255,count:w*h)
         let ok = data.withUnsafeMutableBytes { bytes -> Bool in
@@ -323,6 +334,61 @@ enum TextRecognition {
         return context.makeImage()
     }
 
+    /// Some editions flatten the folio type to half height. Split it
+    /// independently of the full-size title font and ignore leader dots.
+    private static func compactDigits(_ parts:VerticalParts)->String? {
+        guard parts.hasLeader,let start=leader(in:parts.ink,width:parts.width)?.upperBound,
+              let plane=FolioVision.Plane(parts.image,limit:2400),plane.w==parts.width,plane.h==parts.height else {return nil}
+        let w=parts.width
+        let strokes=runs(parts.ink,threshold:max(2,w/7),gap:0).filter{$0.lowerBound>=start && $0.upperBound>parts.height-w*2}
+        // A very thin circular zero may be split into top and bottom arcs
+        // by thresholding. Check for the two continuous sides in the raw ink.
+        if let end=strokes.last?.upperBound {
+            let bands=runs(parts.ink,threshold:2,gap:1).filter{$0.lowerBound>=start && $0.upperBound>=end-w}
+            if bands.count>=2,let ring=bands.last,ring.count>w/3,ring.count*4<w*3 {
+                let bar=bands[bands.count-2]
+                let center=plane.rows(w*3/8..<w*5/8,ring)
+                let middle=ring.lowerBound+ring.count/3..<ring.upperBound-ring.count/3
+                if bar.count<w/6,(parts.ink[bar].max() ?? 0)>w/2,
+                   middle.allSatisfy({center[$0]<=1 && parts.ink[$0]>=w/9}),
+                   center[ring.lowerBound..<middle.lowerBound].contains(where:{$0>w/8}),
+                   center[middle.upperBound..<ring.upperBound].contains(where:{$0>w/8}) {return "10"}
+            }
+        }
+        guard let first=strokes.first,let last=strokes.last,last.upperBound-first.lowerBound<w*3/2 else {return nil}
+        var cells=[Range<Int>]()
+        for stroke in strokes {
+            if let previous=cells.last,stroke.lowerBound-previous.upperBound<=w*3/10 {
+                cells[cells.count-1]=previous.lowerBound..<stroke.upperBound
+            } else {cells.append(stroke)}
+        }
+        guard cells.count<=2,cells.allSatisfy({$0.count*4<w*3}) else {return nil}
+        var digits=""
+        for cell in cells {
+            let lines=strokes.filter{cell.contains($0.lowerBound)}
+            if lines.count<=3,lines.allSatisfy({$0.count<w/6 && parts.ink[$0].max() ?? 0>w/2}) {
+                digits+=String(lines.count);continue
+            }
+            let mid=(cell.lowerBound+cell.upperBound)/2
+            let center=(w*3/8)..<(w*5/8)
+            let interior=plane.rows(center,cell)
+            if cell.count>w/3,interior[mid]<=1,parts.ink[mid]>w/7,
+               interior[cell.lowerBound..<mid].contains(where:{$0>w/8}),
+               interior[mid..<cell.upperBound].contains(where:{$0>w/8}) {
+                digits+="0";continue
+            }
+            guard cell.count>w/3,
+                  let crop=plane.w==parts.image.width ? parts.image.cropping(to:CGRect(x:0,y:cell.lowerBound,width:w,height:cell.count)):nil,
+                  let ctx=CGContext(data:nil,width:w,height:w,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0) else {return nil}
+            ctx.draw(crop,in:CGRect(x:0,y:0,width:w,height:w))
+            guard let im=ctx.makeImage(),let corrected=FolioVision.Plane(im),
+                  let (n,quality)=corrected.digit(0..<w,0..<w,han:true),quality>0.61 else {return nil}
+            let cross=parts.ink[cell.lowerBound..<mid].max() ?? 0
+            digits+=(n==8 && cross>w*2/3) ? "6":String(n)
+        }
+        return digits.first=="0" ? nil:digits
+    }
+
     private static func pageDigits(_ parts: VerticalParts, recognized: String, options: RecognitionOptions) -> String? {
         guard (1...5).contains(parts.number.count) else { return nil }
         let proposed = Array(ChinesePageNumber.parse(recognized) ?? "")
@@ -336,6 +402,11 @@ enum TextRecognition {
             if (1...3).contains(strokes.count), bridge <= parts.width / 5,
                strokes.allSatisfy({ $0.count <= max(4, parts.width / 5) && (ink[$0].max() ?? 0) >= parts.width / 2 }) {
                 return String(strokes.count)
+            }
+            if parts.hasLeader,let plane=FolioVision.Plane(parts.image,limit:2400),
+               plane.w==parts.width,plane.h==parts.height,
+               let (n,confidence)=plane.digit(0..<parts.width,cell,han:true),confidence>0.74 {
+                return String(n)
             }
             if proposed.count == parts.number.count { return String(proposed[index]) }
             // Isolated glyphs are often skipped by Vision's text detector.

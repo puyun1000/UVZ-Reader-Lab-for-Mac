@@ -29,6 +29,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
     private var preferredSidebarWidth:CGFloat=260
     private let note = CenteredTextField(wrappingLabelWithString: "")
     private var imageWindows: [PageImageWindow] = []
+    private var folios=[Int:Int]()
     private var pageDetails: [Int:String] = [:]
     private let status = CenteredTextField(labelWithString: "打开电子书，开始阅读")
     private let ocrStatus = CenteredTextField(labelWithString: "")
@@ -339,7 +340,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
         reopenState = savedState
         requestedURL = url.standardizedFileURL
         let token = session
-        pageDetails.removeAll();status.stringValue = "正在读取书籍…"; document.message = "正在建立页面与目录索引…"
+        folios.removeAll();pageDetails.removeAll();status.stringValue = "正在读取书籍…"; document.message = "正在建立页面与目录索引…"
         queue.addOperation { [weak self] in
             let result = Result { try BookArchive(url: url) }
             DispatchQueue.main.async {
@@ -422,8 +423,15 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
         marginOperation = operation; marginIndex = index
         operation.addExecutionBlock { [weak self,weak operation,book] in
             guard operation?.isCancelled == false else { return }
-            let findings = (try? PageInspection.currentPage(book,index:index,image:cg)) ?? []
-            DispatchQueue.main.async { guard let self,self.session == token,operation?.isCancelled == false else { return }; self.pageFindings += findings.filter { item in !self.pageFindings.contains(where:{ $0.id == item.id }) }; self.updatePageFindings() }
+            let printed=try? PageInspection.printedImage(cg)
+            let findings = book.storesNativeInformation ? []:((try? PageInspection.currentPage(book,index:index,image:cg,known:printed)) ?? [])
+            DispatchQueue.main.async {
+                guard let self,self.session == token,operation?.isCancelled == false else {return}
+                self.folios[index]=printed
+                if self.state.page==index {self.displayPageStatus(book,index)}
+                self.pageFindings += findings.filter { item in !self.pageFindings.contains(where:{ $0.id == item.id }) }
+                self.updatePageFindings()
+            }
         }; inspectionQueue.addOperation(operation)
     }
     @objc func recognizeRegion() {
@@ -660,7 +668,13 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
         outline.isEnabled = !window.hasDocumentDialog
         if window.hasDocumentDialog { readingControls.forEach { $0.isEnabled = false }; renameButton.isEnabled = false }
         scroll.continuous = state.continuous; scroll.wheelTurnsPages = state.wheelTurnsPages
-        if let book { status.stringValue = "\(book.pages[state.page].name) · \(book.pages[state.page].label) · \(state.page + 1) / \(book.pages.count)" + (pageDetails[state.page].map {" · "+$0} ?? "") }
+        if let book {displayPageStatus(book,state.page)}
+    }
+    private func displayPageStatus(_ book:BookArchive,_ index:Int) {
+        let printed=folios[index].map{" · 印刷页 \($0)（识别）"} ?? ""
+        let page=book.pages[index]
+        status.stringValue="物理页 \(index+1) / \(book.pages.count) · \(page.label)"+printed+" · "+page.name+(pageDetails[index].map{" · "+$0} ?? "")
+        status.toolTip=status.stringValue
     }
     private var inverted: Bool { state.color == 2 || (state.color == 0 && document.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) }
     private func imageKey(_ index: Int) -> NSString { "\(index):\(state.rotation):\(state.crop):\(inverted):\(pageDisplayOptions.key)" as NSString }
@@ -723,7 +737,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
                     switch result {
                     case .success(let (raw, prepared, detail)):
                         self.pageDetails[index]=detail
-                        if index==self.state.page {self.status.stringValue="\(book.pages[index].name) · \(book.pages[index].label) · \(index+1) / \(book.pages.count) · \(detail)";self.status.toolTip=self.status.stringValue}
+                        if index==self.state.page {self.displayPageStatus(book,index)}
                         self.rawCache.setObject(raw, forKey: NSNumber(value: index), cost: Int(raw.size.width * raw.size.height * 4))
                         self.preparedCache.setObject(prepared, forKey: key, cost: Int(prepared.size.width * prepared.size.height * 4))
                         if self.sizes[index] != raw.size { self.sizes[index] = raw.size; self.relayout(preservePosition: true) }

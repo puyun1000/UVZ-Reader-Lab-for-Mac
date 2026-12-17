@@ -65,6 +65,8 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                 let proof=PageRepairWindow(book:book,current:4)
                 proof.window.contentView?.layoutSubtreeIfNeeded()
                 proof.selectPhysical(5)
+                proof.compareFolios()
+                try check(proof.window.childWindows?.contains(where:{$0.title=="相邻原页与印刷读数" && $0.contentView!.bounds.width>400})==true,"校对窗口可打开相邻页对照")
                 let insert=NSButton();insert.tag=2;proof.modifyPages(insert)
                 try check(proof.pageTable.numberOfRows==book.pages.count+1,"校对窗口新插缺页加入草稿")
                 insert.tag=3;proof.modifyPages(insert)

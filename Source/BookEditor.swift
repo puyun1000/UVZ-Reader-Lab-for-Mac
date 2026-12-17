@@ -188,7 +188,13 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         controller.onApplied = { [weak self] updated,map in
             guard let self else { return }
             self.currentPage = map[self.currentPage] ?? 0
+            let previous=BookEditDraft(book:self.book).chapters
             for index in self.draft.chapters.indices {
+                if previous.indices.contains(index),updated.chapters.indices.contains(index),
+                   previous[index].page>0,previous[index]==self.draft.chapters[index] {
+                    self.draft.chapters[index].page=updated.chapters[index].pageIndex+1
+                    continue
+                }
                 if self.draft.chapters[index].page > 0 { self.draft.chapters[index].page = (map[self.draft.chapters[index].page-1] ?? 0)+1 }
                 if let target = self.draft.chapters[index].unresolvedTarget,let physical = try? PageAddressing(updated,base:self.basePage).resolve(target) { self.draft.chapters[index].page = physical; self.draft.chapters[index].unresolvedTarget = nil }
             }
