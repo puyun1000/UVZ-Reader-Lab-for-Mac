@@ -424,6 +424,14 @@ if args.count == 2, args[1] == "--region-model-tests" {
     var checks: [String] = []
     func check(_ value: Bool,_ title: String) throws { guard value else { throw ReaderFailure(title) }; checks.append(title) }
     do {
+        try check(TitleReading.consensus("古代文献",["古代的文献","古代的文献"])=="古代的文献","复读一致才按位置补缺字")
+        try check(TitleReading.consensus("第八章",["第九章","第七章"])=="第八章" && TitleReading.consensus("文的研究",["文研究","文研究"])=="文的研究","复读有冲突时保留原字，保护已有的字")
+        try check(TitleReading.consensus("文字其源",["文字起源","文字起源"])=="文字起源" && TitleReading.consensus("文字12",["文字13","文字13"])=="文字12","多数复读修正标题，不改页码")
+        try check(TitleReading.consensus("古書中「引文」",["古書中的「引文」","古書中的「引文」"])=="古書中的「引文」","引号旁的缺字需要复读印证")
+        func tens(_ starts:[Int])->Int? {
+            TextRecognition.tensBars(starts.map{$0..<($0+4)},width:64,ink:Array(repeating:48,count:100))
+        }
+        try check(tens([0,22,52])==2 && tens([0,29,52])==nil && tens([0,12,25,54])==3,"压缩竖排页码区分一二、二一和三一")
         let image = CGRect(x: 50,y: 30,width: 800,height: 1000)
         let rect = RegionGeometry.normalized(CGPoint(x: 250,y: 430),CGPoint(x: 650,y: 830),in: image)
         try check(rect == CGRect(x: 0.25,y: 0.4,width: 0.5,height: 0.4),"视图框选换算为从页面左上角开始的归一化坐标")

@@ -145,6 +145,7 @@ enum TextRecognition {
             var text = joined(recognized)
             if let retry=try? request(row,options:columnOptions,correction:false),retry.allSatisfy({$0.confidence>=0.65}),
                let longer=ContentsRegionRecognizer.confirmedTitle(text,joined(retry)) {text=longer}
+            if let recovered=try reflowTitle(parts,original:text,options:columnOptions) {text=recovered}
             if let digits=compactDigits(parts) {
                 text += "……" + digits
             } else if !parts.number.isEmpty {
@@ -250,14 +251,22 @@ enum TextRecognition {
         let distances = pairs.map { ($1.lowerBound + $1.upperBound - $0.lowerBound - $0.upperBound) / 2 }
             .filter { $0 >= width * 2 / 3 && $0 <= width * 3 / 2 }.sorted()
         let pitch = distances.isEmpty ? width : distances[distances.count / 2]
-        let titleCells = cells(title, pitch: pitch, anchor: tall.first, ink: ink)
+        var titleCells=[Range<Int>]()
+        for next in cells(title,pitch:pitch,anchor:tall.first,ink:ink) {
+            // A short title can lack a reliable pitch. Rejoin the two
+            // halves of a glyph split across a very narrow white seam.
+            if dotted != nil,let prior=titleCells.last,prior.count*3>=width,next.count*3>=width,
+               next.lowerBound-prior.upperBound<=max(1,width/12),next.upperBound-prior.lowerBound<=width {
+                titleCells[titleCells.count-1]=prior.lowerBound..<next.upperBound
+            } else {titleCells.append(next)}
+        }
         let tail = dotted.map { band in strokes.filter { $0.lowerBound >= band.upperBound } } ?? []
         let numberAnchor = tail.last.map { last in
             let lastGlyph = tail.reversed().prefix(while: { last.upperBound - $0.lowerBound <= pitch * 7 / 10 }).reversed()
             return (lastGlyph.first?.lowerBound ?? last.lowerBound)..<last.upperBound
         }
         let numberCells = cells(tail, pitch: pitch, anchor: numberAnchor, ink: ink)
-        guard (2...80).contains(titleCells.count) else { return nil }
+        guard (2...80).contains(titleCells.count) || (dotted != nil && titleCells.count==1) else { return nil }
         return VerticalParts(image: crop, width: width, height: height, ink: ink, hasLeader: dotted != nil, title: titleCells, number: numberCells)
     }
 
@@ -334,6 +343,69 @@ enum TextRecognition {
         return context.makeImage()
     }
 
+    /// Vertical brackets turn into strokes or waves when a column is reflowed.
+    /// Restore only matched arches, and only if the remaining glyphs align.
+    private static func reflowTitle(_ parts:VerticalParts,original:String,options:RecognitionOptions)throws->String? {
+        let w=parts.width, cells=parts.title
+        var marks=[Int:String]()
+        if parts.hasLeader,w>=16,cells.contains(where:{$0.count*2<w}),
+           let plane=FolioVision.Plane(parts.image,limit:2400),plane.w==w,plane.h==parts.height {
+            var stack=[(Int,Int)]()
+            for (i,cell) in cells.enumerated() where cell.count*6>=w && cell.count*5<=w*2 {
+                func mean(_ x:Range<Int>)->Double? {
+                    var n=0,sum=0
+                    for y in cell {
+                        for j in x where plane.p[y*w+j]<165 {sum+=y;n+=1}
+                    }
+                    return n>0 ? Double(sum)/Double(n):nil
+                }
+                guard let a=mean(w/10..<w/4),let b=mean(w*3/4..<w*9/10),
+                      let mid=mean(w*4/10..<w*6/10) else {continue}
+                let arch=(a+b)/2-mid
+                guard abs(arch)>Double(w)*0.065,abs(a-b)<Double(w)*0.12 else {continue}
+                if arch>0 {stack.append((i,cell.count))}
+                else if let (j,h)=stack.popLast(),i>j+1,abs(h-cell.count)<=w/10 {
+                    let pair=max(h,cell.count)*3>w ? ("《","》") : ((h+cell.count)*100>52*w ? ("〈","〉"):("（","）"))
+                    marks[j]=pair.0;marks[i]=pair.1
+                }
+            }
+        }
+        let letters=cells.indices.filter{marks[$0]==nil}.map{cells[$0]}
+        guard !letters.isEmpty,!marks.isEmpty || (parts.hasLeader && letters.count==1) ||
+                (letters.count>=4 && original.count*3<letters.count*2) else {return nil}
+        for enlarge in [false,true] {
+            let sequence=letters.count==1 ? letters+letters+letters:letters
+            guard let row=horizontalRow(parts.image,width:w,height:parts.height,cells:sequence,enlarged:enlarge) else {continue}
+            let result=try request(row,options:options,correction:false)
+            let value=ordered(result).map(\.text).joined().filter{!$0.isWhitespace}
+            if letters.count==1 {
+                if let c=value.first,c.isLetter,value.count>=2,value.allSatisfy({$0==c}) {return String(c)}
+            } else if !marks.isEmpty && letters.count==value.count {
+                var iter=value.makeIterator(),title=""
+                for i in cells.indices {
+                    if let mark=marks[i] {title+=mark}
+                    else if let c=iter.next() {title.append(c)}
+                }
+                return title
+            } else if marks.isEmpty,value.count>original.count,value.count<=letters.count+1 {return value}
+        }
+        return nil
+    }
+
+    /// Two square-width digits may occupy just one em vertically. Determine
+    /// the tens from the spacing of the horizontal strokes before grouping.
+    static func tensBars(_ spans:[Range<Int>],width w:Int,ink:[Int])->Int? {
+        guard w>=20,spans.count>=3,let first=spans.first,let last=spans.last,
+              (last.upperBound-first.lowerBound)*10>=8*w,last.upperBound-first.lowerBound<w*3/2 else {return nil}
+        let bars=spans.prefix(3).prefix{$0.count<w/6 && (ink[$0].max() ?? 0)>w/2}
+        guard bars.count>=2 else {return nil}
+        let a=spans[1].lowerBound-first.lowerBound,b=spans[2].lowerBound-spans[1].lowerBound
+        if bars.count==3,spans.count>=4,a*4<w,b*4<w,(a+b)*10>=3*w,(a+b)*10<=5*w {return 3}
+        if a*100>=27*w,a*100<=40*w,
+           spans.count>3 || bars.count==2 || a<b {return 2}
+        return nil
+    }
+
     /// Some editions flatten the folio type to half height. Split it
     /// independently of the full-size title font and ignore leader dots.
     private static func compactDigits(_ parts:VerticalParts)->String? {
@@ -341,6 +413,7 @@ enum TextRecognition {
               let plane=FolioVision.Plane(parts.image,limit:2400),plane.w==parts.width,plane.h==parts.height else {return nil}
         let w=parts.width
         let strokes=runs(parts.ink,threshold:max(2,w/7),gap:0).filter{$0.lowerBound>=start && $0.upperBound>parts.height-w*2}
+        let tens=tensBars(strokes,width:w,ink:parts.ink)
         // A very thin circular zero may be split into top and bottom arcs
         // by thresholding. Check for the two continuous sides in the raw ink.
         if let end=strokes.last?.upperBound {
@@ -352,7 +425,7 @@ enum TextRecognition {
                 if bar.count<w/6,(parts.ink[bar].max() ?? 0)>w/2,
                    middle.allSatisfy({center[$0]<=1 && parts.ink[$0]>=w/9}),
                    center[ring.lowerBound..<middle.lowerBound].contains(where:{$0>w/8}),
-                   center[middle.upperBound..<ring.upperBound].contains(where:{$0>w/8}) {return "10"}
+                   center[middle.upperBound..<ring.upperBound].contains(where:{$0>w/8}) {return String(tens ?? 1)+"0"}
             }
         }
         guard let first=strokes.first,let last=strokes.last,last.upperBound-first.lowerBound<w*3/2 else {return nil}
@@ -361,6 +434,9 @@ enum TextRecognition {
             if let previous=cells.last,stroke.lowerBound-previous.upperBound<=w*3/10 {
                 cells[cells.count-1]=previous.lowerBound..<stroke.upperBound
             } else {cells.append(stroke)}
+        }
+        if let n=tens {
+            cells=[first.lowerBound..<strokes[n-1].upperBound,strokes[n].lowerBound..<last.upperBound]
         }
         guard cells.count<=2,cells.allSatisfy({$0.count*4<w*3}) else {return nil}
         var digits=""

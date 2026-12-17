@@ -286,7 +286,9 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
         resultText.insertText(ContentsOCRText.prepare(source.substring(with: range)),replacementRange: range); resultText.setSelectedRange(NSRange(location: (resultText.string as NSString).length,length: 0))
     }
     @objc private func clearResult() { invalidate(); resultText.insertText("",replacementRange: NSRange(location: 0,length: (resultText.string as NSString).length)); importButton.isEnabled = true; status.stringValue = "结果已清空，可重新框选。" }
+    func triggerImport() {importButton.performClick(nil)}
     @objc func importResult() {
+        guard !closed else {return}
         guard !recognizing,!loading else { status.stringValue = "识别或页面读取尚未完成，请稍候。"; return }
         window.makeFirstResponder(nil)
         let selected = resultText.selectedRange(), source = resultText.string as NSString
@@ -295,7 +297,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
         let text = splitOnImport.state == .on ? ContentsOCRText.prepare(value) : value, atEnd = placement.tag == 0 || placement.indexOfSelectedItem == 1, callback = onImport
         close(); callback?(text,atEnd)
     }
-    @objc func close() { guard !closed else { return }; closed = true; proof.close(); latestSelection=nil; invalidate(); NativeDialog.dismiss(window); onClosed?() }
+    @objc func close() { guard !closed else { return }; closed = true; proof.close(); latestSelection=nil; invalidate(); NativeDialog.dismiss(window); let notify=onClosed;onClosed=nil;onImport=nil;notify?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { close(); return false }
 }
 

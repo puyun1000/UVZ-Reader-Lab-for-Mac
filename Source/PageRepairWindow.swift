@@ -342,14 +342,20 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
 
 /// Non-destructive proof sheets. Decode and locate evidence off the main thread.
 final class ProofWindow: NSObject {
-    let window=ChineseWindow(contentRect:NSRect(x:0,y:0,width:880,height:570),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+    // ARC owns this reusable child, including when the reader closes
+    // without ever requesting a proof. Do not let AppKit release it too.
+    let window:ChineseWindow = {
+        let panel=ChineseWindow(contentRect:NSRect(x:0,y:0,width:880,height:570),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+        panel.isReleasedWhenClosed=false
+        return panel
+    }()
     private let area=NSPopUpButton(),columns=NSStackView()
     private var records=[(String,CGImage)]()
     private var generation=UUID()
 
     func show(_ title:String,on parent:NSWindow,compare:Bool,read:@escaping () throws -> [(String,CGImage)]) {
         let token=UUID();generation=token
-        window.isReleasedWhenClosed=false;window.title=title
+        window.title=title
         area.removeAllItems()
         area.addItems(withTitles:compare ? ["整页","页眉","页脚","左侧页边","右侧页边"]:["所选标题附近","上半区","下半区","左半区","右半区"])
         area.target=self;area.action=#selector(refresh);area.selectItem(at:0)
@@ -401,5 +407,11 @@ final class ProofWindow: NSObject {
             page.widthAnchor.constraint(equalTo:cell.widthAnchor).isActive=true
         }
     }
-    func close(){generation=UUID();window.close();records=[]}
+    func close() {
+        generation=UUID()
+        window.parent?.removeChildWindow(window)
+        window.orderOut(nil)
+        records.removeAll()
+        columns.arrangedSubviews.forEach{$0.removeFromSuperview()}
+    }
 }

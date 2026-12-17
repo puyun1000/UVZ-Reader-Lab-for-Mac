@@ -21,7 +21,8 @@ enum ContentsLayout {
         for i in [50,48,52,46,54,44,56,42,58] {
             let x=CGFloat(i)/100
             let l=words.filter{$0.box.maxX<x},r=words.filter{$0.box.minX>x}
-            if l.count>=3,r.count>=3,words.count-l.count-r.count<=1,
+            let leftNumbers=lines.filter{$0.box.maxX<x && $0.text.last?.isNumber==true}
+            if leftNumbers.count>=2,l.count>=3,r.count>=3,words.count-l.count-r.count<=1,
                l.filter({a in r.contains{b in abs(a.box.midY-b.box.midY)<max(a.box.height,b.box.height)}}).count>=3 {
                 return x
             }
@@ -74,6 +75,7 @@ enum ContentsLayout {
             for (x,value) in numbers {emitted.append((x,"〔标题待核〕……"+value))}
             output+=emitted.sorted{$0.0>$1.0}.map{$0.1}
         }
+        guard output.filter({$0.contains("……") && $0.last?.isNumber==true}).count>=2 else {return nil}
         return output.joined(separator:"\n")
     }
     // Read tabular numerals as upright cells. A solitary OCR line can be
@@ -127,8 +129,43 @@ enum ContentsLayout {
     static func read(_ image:CGImage,options:RecognitionOptions)throws->String? {
         if let sections=try verticalSections(image,options) {return sections}
         guard options.layout != "vertical",options.language != "en-US" else {return nil}
-        let chinese=RecognitionOptions(language:options.language=="auto" ? "zh-Hans":options.language,layout:"horizontal")
-        let lines=try TextRecognition.request(image,options:chinese,correction:false)
+        var chinese=RecognitionOptions(language:options.language=="auto" ? "zh-Hans":options.language,layout:"horizontal")
+        var lines=try TextRecognition.request(image,options:chinese,correction:false)
+        let hant=options.language=="zh-Hant" || (options.language=="auto" && TitleReading.traditional(lines.map(\.text).joined()))
+        if hant {chinese.language="zh-Hant"}
+        // Measure the interior. Dark tabs and page frames otherwise mask a
+        // faded printing surface in the global histogram.
+        var faint=false
+        if let plane=FolioVision.Plane(image,limit:1600) {
+            var dark=0,medium=0
+            for y in (plane.h/9)..<(plane.h*9/10) {
+                for x in (plane.w/7)..<(plane.w*6/7) {
+                    let v=plane.p[y*plane.w+x]
+                    if v<110 {dark+=1}
+                    if v<218 {medium+=1}
+                }
+            }
+            faint=medium>200 && dark*8<medium
+        }
+        let originalLines=lines
+        var secondary=[Line]()
+        if (hant || faint),let adjusted=TitleReading.contrasted(image,low:188,high:246),
+           let extra=try? TextRecognition.request(adjusted,options:chinese,correction:false) {
+            func pairs(_ rows:[Line])->Int {rows.filter{$0.text.last?.isNumber==true}.count}
+            if !faint {secondary=extra}
+            else if pairs(extra)>pairs(lines),extra.count>=lines.count {
+                let original=lines
+                lines=extra
+                for line in original where !lines.contains(where:{abs($0.box.midY-line.box.midY)<line.box.height*0.7 && $0.box.intersects(line.box)}) {
+                    lines.append(line)
+                }
+            }
+            else {
+                for line in extra where line.text.contains(where:\.isLetter) && line.box.minX<0.5 {
+                    if !lines.contains(where:{abs($0.box.midY-line.box.midY)<line.box.height*0.7 && $0.box.minX<0.55}) {lines.append(line)}
+                }
+            }
+        }
         guard lines.filter({$0.text.range(of:#"\p{Han}"#,options:.regularExpression) != nil}).count>=3 else {return nil}
         let parts:[[Line]]
         if let x=split(lines) {parts=[lines.filter{$0.box.midX<x},lines.filter{$0.box.midX>=x}]}
@@ -143,6 +180,7 @@ enum ContentsLayout {
             let leading=groups.filter{$0.count>1 && Int($0[0].text) != nil}.count>=3
             let separate=groups.filter{$0.count>1 && $0.last!.text.range(of:#"[0-9]{1,5}$"#,options:.regularExpression) != nil}.count>=3
             let slash=part.filter{$0.text.range(of:#"[/／\\＼]\s*[0-9]+$"#,options:.regularExpression) != nil}.count>=3
+            let dotted=part.filter({$0.text.range(of:leaders,options:.regularExpression) != nil}).count>=3
             let pipe=part.filter{$0.text.contains("｜") || $0.text.contains("|")}.count>=3
             var section=[String]()
             for group in groups {
@@ -151,6 +189,14 @@ enum ContentsLayout {
                 var fragments=sorted.map(\.text)
                 if section.count<48 {
                     for (i,item) in sorted.enumerated() where item.text.count>=3 {
+                        if hant || faint {
+                            let alternatives=(faint ? originalLines:secondary).filter {
+                                abs($0.box.midY-item.box.midY)<item.box.height*0.48 && abs($0.box.minX-item.box.minX)<0.018
+                            }
+                            let second=alternatives.count==1 ? alternatives[0].text:nil
+                            fragments[i]=TitleReading.reread(item,in:image,options:chinese,low:faint ? 182:106,second:second)
+                            continue
+                        }
                         if let longer=ContentsRegionRecognizer.rereadTitle(item,in:image,options:chinese) {fragments[i]=longer}
                     }
                 }
@@ -163,6 +209,13 @@ enum ContentsLayout {
                     if x0<x1,y0<y1,let (digits,_)=alignedNumber(plane,x0..<x1,y0..<y1,count:end.text.count),
                        digits.count==end.text.count,(Int(end.text)==nil || digits.first=="0" || Int(end.text)==0) {
                         fragments[fragments.count-1]=digits
+                    }
+                }
+                if faint && dotted && sorted.count>1 && end.text.last?.isNumber==true {
+                    // A single remnant of a leader can survive at either
+                    // edge of a detached author or title. Keep internal dots.
+                    for i in fragments.indices {
+                        fragments[i]=fragments[i].replacingOccurrences(of:#"^[⋯…•]+|[⋯…•]+$"#,with:"",options:.regularExpression)
                     }
                 }
                 var text=fragments.joined(separator:" ")
@@ -203,18 +256,119 @@ enum ContentsLayout {
                 if Int(text) != nil,let last=section.last,last.count>5,!last.contains("\t") {
                     section[section.count-1]+="\t"+text;continue
                 }
+                if faint,end.box.maxX>0.8,(sorted.count>1 || head.box.minX>0.65) {
+                    text=text.replacingOccurrences(of:#"^[…⋯•·. ]+"#,with:"",options:.regularExpression)
+                    text=text.replacingOccurrences(of:#"(\p{Han})(\d{1,3})$"#,with:"$1\t$2",options:.regularExpression)
+                }
+                if dotted {
+                    text=text.replacingOccurrences(of:#"([”」』》）])\s*[.．]\s*(\d{1,4})$"#,with:"$1\t$2",options:.regularExpression)
+                }
                 if head.text.range(of:dots,options:.regularExpression) != nil {
                     text=text.replacingOccurrences(of:#"(\p{Han})(\d{1,3})$"#,with:"$1\t$2",options:.regularExpression)
                 }
                 let prepared=ContentsOCRText.prepare(text)
                 if let last=section.last,last.count>=12,!last.contains("\t"),prepared.contains("\t"),
                    head.box.minX>(part.map(\.box.minX).min() ?? 0)+0.025,
-                   (head.text.range(of:dots,options:.regularExpression) != nil || head.text.hasPrefix("——")) {
+                   (head.text.range(of:dots,options:.regularExpression) != nil || head.text.hasPrefix("——") || (faint && (sorted.count>1 || head.box.minX>0.65))) {
                     section[section.count-1]+=prepared
                 } else {section.append(prepared)}
             }
             output+=section
         }
         return output.filter{$0.contains("\t")}.count>=2 ? output.joined(separator:"\n"):nil
+    }
+}
+
+/// Independent readings of the same ink. Folios are kept outside the title
+/// vote so that a language model cannot change the destination.
+enum TitleReading {
+    static func contrasted(_ image:CGImage,low:Int,high:Int,scale:CGFloat=1,pad:Int=0)->CGImage? {
+        let width=max(1,Int(CGFloat(image.width)*scale)),height=max(1,Int(CGFloat(image.height)*scale))
+        let w=width+pad*2,h=height+pad*2
+        guard w<=9000,h<=9000,w*h<=18_000_000,high>low,
+              let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0),
+              let p=ctx.data?.assumingMemoryBound(to:UInt8.self) else {return nil}
+        ctx.setFillColor(gray:1,alpha:1);ctx.fill(CGRect(x:0,y:0,width:w,height:h))
+        ctx.interpolationQuality = .high
+        ctx.draw(image,in:CGRect(x:pad,y:pad,width:width,height:height))
+        var levels=[UInt8]()
+        for i in 0...255 {levels.append(UInt8(clamping:(i-low)*255/(high-low)))}
+        for i in 0..<(w*h) {p[i]=levels[Int(p[i])]}
+        return ctx.makeImage()
+    }
+    static func traditional(_ text:String)->Bool {
+        let han=text.filter{$0.isLetter}
+        guard let simplified=han.applyingTransform(StringTransform("Traditional-Simplified"),reverse:false) else {return false}
+        return zip(han,simplified).filter{$0 != $1}.count>=3
+    }
+    static func consensus(_ original:String,_ reads:[String])->String {
+        let base=Array(original.filter{$0 != "的"})
+        guard base.count>=2,base.count<=120 else {return original}
+        var counts=[[Character:Int]](repeating:[:],count:base.count)
+        var particles=[Int](repeating:0,count:base.count+1)
+        var valid=0
+        for s in [original]+reads {
+            let plain=s.filter{$0 != "的"}
+            guard plain.count==base.count,zip(plain,base).filter({$0 != $1}).count<=max(1,base.count/4) else {continue}
+            var i=0
+            var lastParticle:Int?
+            for c in s {
+                if c=="的" {
+                    if lastParticle != i {particles[i]+=1;lastParticle=i}
+                }
+                else {counts[i][c,default:0]+=1;i+=1}
+            }
+            valid+=1
+        }
+        guard valid>=2 else {return original}
+        var value="",i=0,previous:Character?
+        for c in original {
+            defer {previous=c}
+            if c=="的" {value.append(c);continue}
+            if let previous,previous != "的",particles[i]>=2,
+               previous.isLetter || "”」』》".contains(previous),c.isLetter || "“「『《".contains(c) {value+="的"}
+            let winner=counts[i].max{$0.value<$1.value}
+            if let winner,winner.value>valid/2,winner.value>=2,winner.key.isLetter,c.isLetter {
+                value.append(winner.key)
+            } else {value.append(c)}
+            i+=1
+        }
+        return value
+    }
+    static func reread(_ line:PageInspection.EvidenceLine,in image:CGImage,options:RecognitionOptions,low:Int,second:String?)->String {
+        let raw=line.text
+        let suffix=#"(?:[.．·•…⋯。｡∙⋅‧・･●○◦﹒⋮︙‥\s]+[（(]?\d{1,5}[）)]?|[.．·•…⋯‧・･●○◦﹒⋮︙‥]+)$"#
+        func body(_ text:String)->String {
+            text.replacingOccurrences(of:suffix,with:"",options:.regularExpression)
+                .replacingOccurrences(of:#"(?<=\p{Han})\s+(?=\p{Han})"#,with:"",options:.regularExpression)
+        }
+        let title=body(raw)
+        guard title.count>=3,raw.hasPrefix(title),title.range(of:#"\p{Han}"#,options:.regularExpression) != nil else {return raw}
+        let r=line.box,w=CGFloat(image.width),h=CGFloat(image.height)
+        let hh=r.height*h
+        let rect=CGRect(x:r.minX*w,y:(1-r.maxY)*h,width:r.width*w,height:hh)
+            .insetBy(dx:-hh*0.22,dy:-hh*0.14).integral.intersection(CGRect(x:0,y:0,width:w,height:h))
+        guard let crop=image.cropping(to:rect) else {return raw}
+        var variants=[String]()
+        if let second,second != raw {
+            let other=body(second)
+            if title.hasSuffix("："),String(title.dropLast())==other,second.range(of:ContentsLayout.leaders,options:.regularExpression) != nil {
+                return other+String(raw.dropFirst(title.count))
+            }
+            variants.append(other)
+        }
+        let scale=min(2.4,max(1,64/CGFloat(crop.height)))
+        for (floor,zoom) in [(0,scale),(low,scale*1.3),(max(0,low-42),scale*0.94)] {
+            guard let strip=contrasted(crop,low:floor,high:246,scale:zoom,pad:10),
+                  let lines=try? TextRecognition.request(strip,options:options,correction:false) else {continue}
+            let value=body(lines.sorted{$0.box.minX<$1.box.minX}.map(\.text).joined())
+            if !value.isEmpty {variants.append(value)}
+            if variants.count==2 && variants.allSatisfy({$0==title}) {break}
+        }
+        var fixed=consensus(title,variants)
+        for value in variants {
+            if let longer=ContentsRegionRecognizer.confirmedTitle(fixed,value) {fixed=longer}
+        }
+        return fixed+String(raw.dropFirst(title.count))
     }
 }

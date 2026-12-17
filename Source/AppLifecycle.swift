@@ -632,11 +632,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         canvas.mouseDown(with: try event(.leftMouseDown,start)); canvas.mouseDragged(with: try event(.leftMouseDragged,end)); canvas.mouseUp(with: try event(.leftMouseUp,end))
     }
+    // Optional real-document regression. Only accept a disposable, staged
+    // PDF in a dedicated test directory under the system temp directory.
+    private func regionPDFStep(_ reader:ReaderController,_ output:URL,_ page:Int) throws {
+        guard let book=reader.book,reader.hasRenderedImage else {return}
+        let file=book.url.resolvingSymlinksInPath(),folder=file.deletingLastPathComponent()
+        guard file.lastPathComponent=="fixture.pdf",folder.lastPathComponent.hasPrefix("readerlab-region-"),
+              folder.deletingLastPathComponent().standardizedFileURL.path==FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path,
+              book.pages.indices.contains(page-1) else {throw ReaderFailure("请在临时样本目录中测试。")}
+        switch smokeStage {
+        case 0:
+            editedBytes=try Data(contentsOf:file);reader.jump(page-1);advance()
+        case 1:
+            reader.recognizeRegion();advance()
+        case 2:
+            guard let region=reader.regionOCR,!region.loading else {return}
+            try selectRegion(region,CGRect(x:0.001,y:0.001,width:0.998,height:0.998));advance()
+        case 3:
+            guard let region=reader.regionOCR,!region.recognizing,!region.resultText.string.isEmpty else {return}
+            regionText=region.resultText.string
+            region.triggerImport();region.importResult();advance()
+        case 4:
+            guard let editor=reader.editor,reader.regionOCR==nil else {return}
+            let added=try ContentsTextCodec.chapters(ContentsOCRText.prepare(regionText),book:book)
+            let combined=try ContentsTextCodec.chapters(editor.textView.string,book:book)
+            guard added.count>1,combined.count==book.chapters.count+added.count,
+                  try Data(contentsOf:file)==editedBytes else {throw ReaderFailure("添加至草稿的条数或原件不符")}
+            smokeChecks.append("阅读页框选并添加，重复点击只导入一次，保存前文件不变")
+            regionText=editor.textView.string;editor.openRegionOCR();advance()
+        case 5:
+            guard let region=reader.editor?.regionOCR,!region.loading else {return}
+            region.pageField.integerValue=page
+            if let action=region.pageField.action {NSApp.sendAction(action,to:region,from:region.pageField)}
+            advance()
+        case 6:
+            guard let region=reader.editor?.regionOCR,!region.loading else {return}
+            try selectRegion(region,CGRect(x:0.001,y:0.001,width:0.998,height:0.998));advance()
+        case 7:
+            guard let region=reader.editor?.regionOCR,!region.recognizing,!region.resultText.string.isEmpty else {return}
+            region.resultText.setSelectedRange(NSRange(location:0,length:0));region.reviewLine();advance()
+        case 8:
+            guard let region=reader.editor?.regionOCR,let proof=region.window.childWindows?.first else {throw ReaderFailure("核对窗口未显示")}
+            proof.performClose(nil);region.reviewLine()
+            region.resultText.setSelectedRange((region.resultText.string as NSString).lineRange(for:NSRange(location:0,length:0)))
+            region.triggerImport();advance()
+        case 9:
+            guard let editor=reader.editor,editor.regionOCR==nil else {return}
+            guard editor.textView.string != regionText else {throw ReaderFailure("选中行未添加")}
+            smokeChecks.append("手动关闭核对窗口后再次打开，带核对窗口添加选中行")
+            editor.textView.string=regionText;editor.openRegionOCR();advance()
+        case 10:
+            guard let region=reader.editor?.regionOCR else {return}
+            region.window.performClose(nil);advance()
+        case 11:
+            guard let editor=reader.editor,editor.regionOCR==nil,editor.textView.string==regionText else {return}
+            smokeChecks.append("未使用核对窗口时取消，不修改草稿")
+            editor.saveDraft();advance()
+        default:
+            guard reader.editor==nil else {return}
+            let reopened=try BookArchive(url:file)
+            let expected=try ContentsTextCodec.chapters(regionText,book:reopened)
+            guard expected.count==reopened.chapters.count,
+                  zip(expected,reopened.chapters).allSatisfy({$0.title==$1.title && $0.page==$1.pageIndex+1 && $0.level==$1.level})
+            else {throw ReaderFailure("目录回读不符")}
+            smokeChecks.append("保存并重开，逐项核对标题、层级与目标")
+            try JSONSerialization.data(withJSONObject:["checks":smokeChecks,"chapters":expected.count,"passed":true]).write(to:output)
+            exit(0)
+        }
+    }
     private func regionTick() {
         DispatchQueue.main.asyncAfter(deadline: .now()+0.4) { [self] in
             guard let reader = smokePrimary,let output = smokeOutput else { failSmoke("Region fixture"); return }
             if Date()>smokeDeadline { failSmoke("Region stage \(smokeStage)"); return }
             do {
+                if CommandLine.arguments.count==5,let page=Int(CommandLine.arguments[4]),page>0 {
+                    try regionPDFStep(reader,output,page);regionTick();return
+                }
                 switch smokeStage {
                 case 0:
                     guard reader.hasRenderedImage,let book = reader.book else { regionTick(); return }
