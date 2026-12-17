@@ -1,7 +1,42 @@
 {
-  "auditedOn": "2026-12-17",
+  "auditedOn": "2026-12-18",
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
+    {
+      "version": "0.32.1",
+      "status": "original-release",
+      "sourceCommit": "84ae8590662a85db0dd200b5322ba2d9aed1c58c",
+      "releaseId": 486856493,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.32.1",
+      "publishedAt": "2026-12-17T18:45:23Z",
+      "releaseNotes": "## 0.32.1 · 2026.12.18\n\n- 修复框选识别后点“添加到目录”或关闭窗口时可能意外退出的问题。重复点击只导入一次，取消后保留原草稿。页面校对也采用相同的核对窗口关闭方式。\n- 改进繁体竖排目录中的成对括号、单字短题、断开的字形及长标题识别。分开判断标题和压缩排印的汉字页码。\n- 浅色目录增加局部对比度增强和标题复读，改善横排误判为竖排、漏“的”、点线残留及页码粘在标题末尾的问题。人名、古字、跨列标题仍请对照原页核实。\n\n适用于 Apple 芯片 Mac，macOS 14 及以上。临时签名，未经 Apple 公证。建议保存前备份。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.32.1-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "054d2b3ff54393672359742ca802135a021973111703791338e450a33dd98fc2",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.32.1/UVZReaderLab-0.32.1-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.32.1-macOS-arm64.dmg",
+          "bytes": 13473882,
+          "sha256": "c04d813e62d10a46c6372d44650efb26da6bcb66de4331586cc5b27e7322bec0",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.32.1/UVZReaderLab-0.32.1-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.32.1-verification.json",
+          "bytes": 2249,
+          "sha256": "ef19bc07317ad3a51d8945cc9e322a7a287d0cc6a63c963f0ca3f8ab69960944",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.32.1/UVZReaderLab-0.32.1-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.32.1.zip",
+          "bytes": 21254659,
+          "sha256": "b9d1872bb0d10a739194fa3c1d8aee474b3eccdb3c8d90dda1cf106ef4c23d9a",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.32.1/UVZReaderLab-0.32.1.zip"
+        }
+      ]
+    },
     {
       "version": "0.32.0",
       "status": "original-release",
