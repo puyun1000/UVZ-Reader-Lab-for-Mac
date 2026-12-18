@@ -25,7 +25,7 @@ enum PageInspection {
         }
         guard book.usesPDGNumbering else { return [] }
         var result: [PageFinding] = []
-        for group in 0..<9 {
+        for group in PageKey.titles.indices {
             let indices = book.pages.indices.filter { book.pages[$0].key.group == group }
             let grouped = Dictionary(grouping:indices,by:{ book.pages[$0].number })
             let numbers = grouped.keys.sorted()
@@ -36,7 +36,7 @@ enum PageInspection {
             for number in numbers where grouped[number]!.count > 1 {
                 result.append(PageFinding(id:"duplicate:\(group):\(number)",text:"\(PageAddressing.titles[group])第 \(number) 页对应多个文件，需纠正重号。",page:grouped[number]!.first!+1,suggestedGroup:nil,suggestedNumber:nil))
             }
-            if group == 8, let first = indices.first { result.append(PageFinding(id:"unknown",text:"存在无法识别页面类型的文件，可人工核对并改编码。",page:first+1,suggestedGroup:nil,suggestedNumber:nil)) }
+            if group == PageKey.prefixes.count, let first = indices.first { result.append(PageFinding(id:"unknown",text:"存在无法识别页面类型的文件，可人工核对并改编码。",page:first+1,suggestedGroup:nil,suggestedNumber:nil)) }
         }
         if let notice = book.contentsNotice { result.append(PageFinding(id:"contents-notice",text:notice,page:nil,suggestedGroup:nil,suggestedNumber:nil)) }
         return result
@@ -46,7 +46,7 @@ enum PageInspection {
         let map = PageAddressing(book)
         return text.components(separatedBy:.newlines).compactMap { line in
             let fields = line.components(separatedBy:"|")
-            guard fields.count >= 5, let number = Int(fields[2].trimmingCharacters(in:.whitespaces)), let type = Int(fields[4].trimmingCharacters(in:.whitespaces)), (1...8).contains(type), number > 0 else { return nil }
+            guard fields.count >= 5, let number = Int(fields[2].trimmingCharacters(in:.whitespaces)), let type = Int(fields[4].trimmingCharacters(in:.whitespaces)), (1...PageKey.prefixes.count).contains(type), number > 0 else { return nil }
             let token = PageAddressing.prefixes[type-1]+String(number)
             guard (try? map.resolve(token)) == nil else { return nil }
             return InspectionTarget(title:fields[0],group:type-1,number:number)
@@ -251,7 +251,7 @@ enum PageInspection {
         var targets = Array(Set(Self.targets(book)+extra)), result = structural(book)
         let map = PageAddressing(book)
         let directories = Array(book.pages.indices.filter { book.pages[$0].key.group == 4 }.prefix(12))
-        let candidates = Array(book.pages.indices.filter { [1,3,6,8].contains(book.pages[$0].key.group) }.prefix(max(0,limit)))
+        let candidates = Array(book.pages.indices.filter { [1,3,6,8,9,PageKey.prefixes.count].contains(book.pages[$0].key.group) }.prefix(max(0,limit)))
         let total = directories.count + candidates.count
         for (offset,index) in directories.enumerated() {
             if cancelled() { return result }; progress(offset,total)
@@ -271,7 +271,7 @@ enum PageInspection {
             result.append(contentsOf:titleMatches(evidence,targets:targets,page:index+1,name:book.pages[index].name))
         }
         progress(total,total)
-        if book.pages.filter({ [1,3,6,8].contains($0.key.group) }).count > candidates.count {
+        if book.pages.filter({ [1,3,6,8,9,PageKey.prefixes.count].contains($0.key.group) }).count > candidates.count {
             result.append(PageFinding(id:"scan-limit",text:"本次检查了前 \(candidates.count) 张候选页面；其余页面尚未作内容核对。",page:nil,suggestedGroup:nil,suggestedNumber:nil))
         }
         var seen = Set<String>()

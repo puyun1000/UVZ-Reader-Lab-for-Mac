@@ -46,7 +46,7 @@ final class LooseBook {
         let error=ReaderFailure("文档内页码表与实际页数不符，请核对文档版本。")
         for run in encoded.split(separator:";") {
             let parts=run.split(separator:",",omittingEmptySubsequences:false).map{Int($0)}
-            guard parts.count==3,let g=parts[0],let n=parts[1],let c=parts[2],(0...7).contains(g),
+            guard parts.count==3,let g=parts[0],let n=parts[1],let c=parts[2],PageKey.prefixes.indices.contains(g),
                   n>=0,c>0,c<=count-keys.count,n<=1000000-c else {throw error}
             for i in 0..<c {keys.append(PageKey(group:g,number:n+i,name:name))}
         }

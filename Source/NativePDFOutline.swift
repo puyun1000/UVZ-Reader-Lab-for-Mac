@@ -471,19 +471,20 @@ extension NativePDFOutline {
             branch["Kids"]=Data(("[ "+kids.joined(separator:" ")+" ]").utf8)
             branch["Count"]=Data(String(kids.count).utf8)
             try revision.append(parent.number,parent.generation,serialize(branch))
-            if catalog["PageLabels"] != nil {
-                var position=0,runs=[String]()
-                for run in map.split(separator:";") {
-                    let parts=run.split(separator:",").compactMap{Int($0)}
-                    guard parts.count==3 else {throw failure("页码表无效")}
-                    let prefix=["cov","bok","leg","fow","!","","att","bac"][parts[0]]
-                    if parts[1]==0 {runs.append("\(position) << /P (\(prefix)0) >>")}
-                    if parts[1]>0 || parts[2]>1 {runs.append("\(position+(parts[1]==0 ? 1:0)) << /S /D /P (\(prefix)) /St \(max(1,parts[1])) >>")}
-                    position+=parts[2]
-                }
-                catalog["PageLabels"]=Data(("<< /Nums [ "+runs.joined(separator:" ")+" ] >>").utf8)
-                try revision.append(root.number,root.generation,serialize(catalog))
+        }
+        if catalog["PageLabels"] != nil || map != "5,1,\(order.count)" {
+            var position=0,runs=[String]()
+            for run in map.split(separator:";") {
+                let parts=run.split(separator:",").compactMap{Int($0)}
+                guard parts.count==3 else {throw failure("页码表无效")}
+                guard PageKey.prefixes.indices.contains(parts[0]) else {throw failure("页码类型无效")}
+                let prefix=PageKey.prefixes[parts[0]]
+                if parts[1]==0 {runs.append("\(position) << /P (\(prefix)0) >>")}
+                if parts[1]>0 || parts[2]>1 {runs.append("\(position+(parts[1]==0 ? 1:0)) << /S /D /P (\(prefix)) /St \(max(1,parts[1])) >>")}
+                position+=parts[2]
             }
+            catalog["PageLabels"]=Data(("<< /Nums [ "+runs.joined(separator:" ")+" ] >>").utf8)
+            try revision.append(root.number,root.generation,serialize(catalog))
         }
         try revision.write(root:root,info:pdf.size,newSize:next,to:target)
     }

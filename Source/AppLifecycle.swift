@@ -388,7 +388,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     guard repair.didScan else { repairTick(); return }
                     guard let row = repair.findings.firstIndex(where:{$0.page == 14 && $0.suggestedGroup == 5 && $0.suggestedNumber == 441}) else { throw ReaderFailure("Automatic cross-type title finding missing: \(repair.findings.map(\.text))") }
                     guard try Data(contentsOf:reader.book!.url) == editedBytes else { throw ReaderFailure("Inspection modified book") }
-                    repair.pageTable.selectRowIndexes(IndexSet([13,14]),byExtendingSelection:false); repair.typePopup.selectItem(at:5); repair.numberField.stringValue = "441"; repair.queueSelection()
+                    repair.typeButtons[-2]?.performClick(nil)
+                    func assign(_ id:Int,_ group:Int) {
+                        repair.pageTable.selectRowIndexes(IndexSet(integer:id),byExtendingSelection:false)
+                        repair.typeButtons[group]?.performClick(nil)
+                    }
+                    assign(0,0);assign(1,8);assign(3,3);assign(6,5);assign(8,9);assign(9,0)
+                    guard repair.sequence.needsNumbering,!repair.sequence.changed else {throw ReaderFailure("标记时提前重排")}
+                    repair.numberingButtons[1].performClick(nil)
+                    guard repair.sequence.order==Array(reader.book!.pages.indices),
+                          repair.sequence.keys[2]?.name=="ffl002.pdg",repair.sequence.keys[5]?.name=="fow003.pdg",
+                          repair.sequence.keys[9]?.name=="cov002.pdg" else {throw ReaderFailure("按行编号或继承错误")}
+                    repair.removeSelection()
+                    guard repair.sequence.needsNumbering else {throw ReaderFailure("撤销未恢复指定类型")}
+                    repair.numberingButtons[0].performClick(nil)
+                    guard repair.sequence.keys[2]?.name=="000001.pdg",repair.sequence.order.last==9,
+                          repair.sequence.order.dropLast().last==8,repair.pageTable.selectedRow==repair.sequence.order.count-1
+                    else {throw ReaderFailure("按类排序、封底定位或选区错误")}
+                    repair.clearChanges()
+                    smokeChecks.append("按钮标记、按行继承、撤销、按类编号、折页与第二张封面定位")
+                    repair.pageTable.selectRowIndexes(IndexSet([13,14]),byExtendingSelection:false); repair.typeButtons[5]?.performClick(nil); repair.numberField.stringValue = "441"; repair.queueSelection()
                     guard repair.pending[13]?.number == 441,repair.pending[14]?.number == 442 else { throw ReaderFailure("Batch continuous numbering") }
                     repair.clearChanges()
                     repair.findingTable.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false); repair.useFinding()

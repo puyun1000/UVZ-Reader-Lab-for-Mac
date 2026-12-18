@@ -2,8 +2,8 @@ import Foundation
 
 /// One page map for typed navigation, directory text and the directory tree.
 struct PageAddressing {
-    static let titles = ["封面", "书名", "版权", "前言", "目录", "正文", "附录", "封底", "其他"]
-    static let prefixes = ["cov", "bok", "leg", "fow", "!", "", "att", "bac"]
+    static let titles = PageKey.titles
+    static let prefixes = PageKey.prefixes
     let book: BookArchive
     let base: Int
     private let lookup: [String: [Int]]
@@ -37,13 +37,13 @@ struct PageAddressing {
         if value.hasPrefix("@"), let number = Int(value.dropFirst()) { return (-1, number) }
         for (group, title) in (titles + ["物理页"]).enumerated() where value.hasPrefix(title) {
             let digits = value.dropFirst(title.count).trimmingCharacters(in: .whitespaces)
-            if let number = Int(digits) { return (group == 9 ? -1 : group, number) }
+            if let number = Int(digits) { return (group == titles.count ? -1 : group, number) }
         }
         for (group, prefix) in prefixes.enumerated() where !prefix.isEmpty && value.hasPrefix(prefix) {
             if let number = Int(value.dropFirst(prefix.count)) { return (group == 0 && number >= 2 ? 7 : group, number) }
         }
         if let number = Int(value) { return (defaultGroup, number) }
-        throw ReaderFailure("页号应为数字、cov／bok／leg／fow／!／att／bac 加数字，或 @加物理页码。")
+        throw ReaderFailure("页号应为数字、cov／bok／leg／fow／!／att／bac／ffl／bfl 加数字，或 @加物理页码。")
     }
     func resolve(_ text: String, defaultGroup: Int = 5) throws -> Int {
         let address = try Self.address(text, defaultGroup: defaultGroup)

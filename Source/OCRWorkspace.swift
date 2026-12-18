@@ -317,7 +317,7 @@ enum ContentsRegionRecognizer {
             let fragments = row.sorted { $0.box.minX < $1.box.minX }
             return fragments.enumerated().map { index,line in
                 if index == 0 { return line.text }
-                let page = index == fragments.count-1 && line.text.range(of: "^(?:cov|bok|leg|fow|!|att|bac|@)?-?[0-9]+$",options: [.regularExpression,.caseInsensitive]) != nil
+                let page = index == fragments.count-1 && line.text.range(of: "^(?:cov|bok|leg|fow|!|att|bac|ffl|bfl|@)?-?[0-9]+$",options: [.regularExpression,.caseInsensitive]) != nil
                 return (page ? "\t" : " ")+line.text
             }.joined()
         }.joined(separator: "\n")
@@ -463,7 +463,7 @@ enum ContentsOCRText {
         let leaders = "(?:"+dots+"|[_＿‐‑‒–—－─-])"
         let dotted = "(?:"+leaders+#"(?:[\p{Zs}\t\u200b]*"# + leaders + #")+|[…⋯●○•◦⋅∙]|(?<=\s)·(?=\s)|[·‧・･﹒](?=[\p{Zs}\t]))"#
         let separator = #"(?:[\p{Zs}\t]*"# + dotted + #"[\p{Zs}\t]*|[\p{Zs}\t]*[/／\\＼|｜∣][\p{Zs}\t]*|[\p{Zs}\t]+)"#
-        let token = #"(?:cov|bok|leg|fow|!|att|bac|@)?(?:[-−－]?[0-9０-９]{1,6}|["# + ChinesePageNumber.characters + #"]{1,12})"#
+        let token = #"(?:cov|bok|leg|fow|!|att|bac|ffl|bfl|@)?(?:[-−－]?[0-9０-９]{1,6}|["# + ChinesePageNumber.characters + #"]{1,12})"#
         let parenthesized = #"[（(][\p{Zs}\t]*("# + token + #")[\p{Zs}\t]*[）)]"#
         let suffix = #"^(.+?)(?:"# + separator + "(" + token + ")|(?:" + separator + ")?" + parenthesized + #")[\p{Zs}\t]*$"#
         let prefix = #"^[\p{Zs}\t]*(?:"# + parenthesized + #"[\p{Zs}\t]*(?:"# + separator + ")?|(" + token + ")" + separator + #")(.+?)\s*$"#

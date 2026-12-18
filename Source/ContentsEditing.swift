@@ -38,7 +38,7 @@ enum ContentsTextCodec {
         return result
     }
     static func splitTrailingNumbers(_ text: String) -> String {
-        let expression=try! NSRegularExpression(pattern:"^(\\t*)(.+?)(?:[\\p{Zs} ]+|[.．·…⋯]{2,}[\\p{Zs} ]*)((?:cov|bok|leg|fow|!|att|bac|@)?-?[0-9０-９]+)[\\p{Zs} ]*$",options:.caseInsensitive)
+        let expression=try! NSRegularExpression(pattern:"^(\\t*)(.+?)(?:[\\p{Zs} ]+|[.．·…⋯]{2,}[\\p{Zs} ]*)((?:cov|bok|leg|fow|!|att|bac|ffl|bfl|@)?-?[0-9０-９]+)[\\p{Zs} ]*$",options:.caseInsensitive)
         return text.components(separatedBy:.newlines).map { line in
             if line.drop(while:{$0 == "\t"}).contains("\t") {return line}
             let value=line as NSString

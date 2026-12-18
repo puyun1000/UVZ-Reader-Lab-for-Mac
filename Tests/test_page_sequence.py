@@ -135,4 +135,67 @@ with TemporaryDirectory() as tmp:
         with Image.open(d/'out.ppm') as image:
             check(image.size==(800,1100) and (image.getextrema()[0][0]<128)==marked,'DjVu 核对尺寸及墨迹 '+str(n))
     check(len(edit(path,[[1,1,0]])['pages'])==4,'DjVu 同位置再次插入时避开已有页面标识')
+    # Markers use stable page identities. Both modes accumulate in input
+    # order, even when a category is interrupted by another category.
+    def resolve(path,token):
+        return json.loads(run(exe,'--resolve-page',path,'5',str(token)))['physical']
+    def marked(rows,mode,start=1):
+        return [[11,1]]+[[8,i,g] for i,g in rows]+[[mode,1,start]]
+    sections=[(1,0),(2,8),(4,3),(6,4),(8,5),(10,3),(11,9),(12,0)]
+    custom=marked(sections,10,31)
+    sorted_ops=marked(sections,9,31)
+    logical=['封面 · 1','前折页 · 1','前折页 · 2','前言 · 1','前言 · 2','目录 · 1','目录 · 2','正文 · 31','正文 · 32','前言 · 3','后折页 · 1','封底 · 2']
+    sorted_labels=['封面 · 1','前折页 · 1','前言 · 1','前言 · 2','目录 · 1']+['正文 · '+str(n) for n in range(31,36)]+['后折页 · 1','封底 · 2']
+    moved=[1,2,6,3,7,5,8,9,10,4,11,12]
+    for ext in ['zip','uvz','pdf','djvu']:
+        path=d/('markers.'+ext)
+        if ext in ['zip','uvz']:
+            with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as z:
+                for i in range(1,13):
+                    b=io.BytesIO()
+                    Image.new('RGB',(320,460),(i,0,0)).save(b,'PNG')
+                    z.writestr('p/%06d.pdg'%i,b.getvalue())
+                z.writestr('p/bookcontents.dat',''.join('Page%d|%02d|%d|0|6\r\n'%(i,i,i) for i in range(1,13)))
+        elif ext=='pdf':
+            pdf=canvas.Canvas(str(path),pagesize=(320,460))
+            for i in range(1,13):
+                pdf.drawString(40,150,'Test '+str(i))
+                pdf.bookmarkPage(str(i));pdf.addOutlineEntry(str(i),str(i),0);pdf.showPage()
+            pdf.save()
+        else:
+            with tarfile.open(root/'ThirdParty/DjVuLibre/djvulibre-3.5.30.tar.gz') as t:
+                path.write_bytes(t.extractfile('djvulibre-3.5.30/doc/djvulibre-book-en.djvu').read())
+            run(helpers/'djvused','-e','set-outline\n(bookmarks '+' '.join('("P%d" "#%d")'%(i,i) for i in range(1,13))+')\n.\n','-s',path)
+        extra=[[8,13,5]] if ext=='djvu' else []
+        def actions(ops):
+            return ops[:-1]+extra+ops[-1:]
+        result=edit(path,actions(custom))
+        check(result['pages'][:12]==logical and result['chapters']==list(range(1,13)),ext+' 按行继承、分段累计、保留物理顺序与书签')
+        check([resolve(path,k) for k in ['ffl2','前折页1','bfl1','后折页1','fow3','cov002','31']]==[3,2,11,11,10,12,8],ext+' 重开后按折页、封底及分段页号定位')
+        if ext in ['zip','uvz']:
+            with zipfile.ZipFile(path) as z:
+                check('p/ReaderLabPageOrder.v1.json' in z.namelist() and 'p/cov002.pdg' in z.namelist() and 'p/bfl001.pdg' in z.namelist(),ext+' 自定页序写入包内，封底和折页独立命名')
+                check(Image.open(io.BytesIO(z.read('p/fow003.pdg'))).getpixel((1,1))[0]==10,ext+' 分类和图像身份一致')
+        if ext=='pdf':
+            labels=PdfReader(path).page_labels
+            check(labels[2]=='ffl2' and labels[10]=='bfl1','PDF 未移动页面也同步折页标签')
+        before=path.read_bytes()
+        run(exe,'--page-sequence',path,json.dumps(marked([],10,999999)),reject=True)
+        check(path.read_bytes()==before,ext+' 号段溢出未替换文件')
+        result=edit(path,actions(sorted_ops))
+        if ext=='djvu':
+            extra_count=len(result['pages'])-12
+            moved_result=moved[:10]+[11+extra_count,12+extra_count]
+            ordered=result['pages'][:10]+result['pages'][-2:]
+        else:
+            moved_result=moved;ordered=result['pages']
+        check(ordered==sorted_labels and result['chapters']==moved_result,ext+' 空白归正文、稳定排序及书签跟随原图')
+        if ext in ['zip','uvz']:
+            with zipfile.ZipFile(path) as z:
+                check('p/ReaderLabPageOrder.v1.json' not in z.namelist(),ext+' 恢复标准顺序时移除内部页序表')
+        if ext=='pdf':
+            pdf=PdfReader(path)
+            check([pdf.get_destination_page_number(x)+1 for x in pdf.outline]==moved and pdf.pages[3].extract_text().strip()=='Test 10','独立读取 PDF 书签和重排文字')
+        result=edit(path,marked([(3,3),(6,5)],10))
+        check(result['pages'][:6]==['正文 · 1','正文 · 2','前言 · 1','前言 · 2','前言 · 3','正文 · 3'],ext+' 首行空白默认正文，正文再次出现时续号')
 print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))

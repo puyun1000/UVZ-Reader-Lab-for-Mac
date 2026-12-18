@@ -12,6 +12,61 @@ struct PageSequence {
     var keys:[Int:PageKey]
     var inserts=[Int:Insert]()
     private var nextID = -1
+    // Sparse user marks travel with page identity even while the table
+    // is filtered. The committed keys remain a separate preview.
+    private(set) var marks=[Int:Int]()
+    private(set) var unnumbered=Set<Int>()
+    var needsNumbering:Bool {!unnumbered.isEmpty}
+    private(set) var normalizedNames=false
+    enum Numbering { case sorted, inPlace }
+    mutating func useCurrentTypes() {
+        marks.removeAll()
+        var previous=5
+        for id in order {
+            guard let group=keys[id]?.group else {continue}
+            if (group != 5 || previous != 5) && PageKey.prefixes.indices.contains(group) {marks[id]=group}
+            previous=group
+        }
+        unnumbered.removeAll()
+    }
+    mutating func mark(_ ids:[Int],group:Int?) {
+        for id in ids where keys[id] != nil {marks[id]=group}
+        unnumbered.formUnion(ids)
+    }
+    mutating func renumber(_ mode:Numbering,bodyStart:Int=1) throws {
+        guard (0...999999).contains(bodyStart) else {throw ReaderFailure("正文起号须在 0—999999 之间。")}
+        var counters=[5:bodyStart-1,7:1],previous=5,frontSeen=false
+        var result=[Int:PageKey]()
+        for id in order {
+            let category=marks[id] ?? (mode == .inPlace ? previous:5)
+            guard PageKey.prefixes.indices.contains(category) else {throw ReaderFailure("页面类型无法编号。")}
+            previous=category
+            // cov001 is the front. Further cov marks share the back
+            // cover counter with explicit back-cover marks.
+            let group=category == 0 && frontSeen ? 7:category
+            if category==0 {frontSeen=true}
+            let n=(counters[group] ?? 0)+1
+            guard n<=999999 else {throw ReaderFailure("累计页号超过 999999，请调低正文起号。")}
+            counters[group]=n
+            result[id]=Self.key(group,n)
+        }
+        keys=result
+        if mode == .sorted {sortByKey()}
+        normalizedNames=true
+        unnumbered.removeAll()
+    }
+    private mutating func sortByKey() {
+        let old=order
+        order.sort {keys[$0]! < keys[$1]!}
+        if order != old {remapGaps(from:old)}
+    }
+    private mutating func remapGaps(from old:[Int]) {
+        guard !gaps.isEmpty else {return}
+        let positions=Dictionary(uniqueKeysWithValues:order.enumerated().map{($1,$0)})
+        for (index,gap) in gaps where old.indices.contains(gap.slot) {
+            gaps[index]?.slot=positions[old[gap.slot]] ?? gap.slot
+        }
+    }
     // Keep each bookmark's identity even when it temporarily shares a page
     // with an unrelated bookmark. A gap is a boundary in the current order.
     private(set) var anchors:[Int]
@@ -50,10 +105,16 @@ struct PageSequence {
             gaps=saved.filter{book.chapters.indices.contains($0.key) && (0...book.pages.count).contains($0.value.slot) && $0.value.rank>=0}
         }
         keys=Dictionary(uniqueKeysWithValues:book.pages.enumerated().map{($0.offset,$0.element.key)})
+        useCurrentTypes()
     }
     var removed:Set<Int> {Set(book.pages.indices).subtracting(order)}
     var changed:Bool {
-        !order.elementsEqual(book.pages.indices) || order.contains { keys[$0]?.group != book.pages[$0].key.group || keys[$0]?.number != book.pages[$0].number }
+        guard order.elementsEqual(book.pages.indices) else {return true}
+        return order.contains { id in
+            let page=book.pages[id]
+            return keys[id]?.group != page.key.group || keys[id]?.number != page.number ||
+                (normalizedNames && book.isZip && keys[id]?.name != page.name)
+        }
     }
     var map:[Int:Int] {
         var result=[Int:Int]()
@@ -73,21 +134,25 @@ struct PageSequence {
         return runs.joined(separator:";")
     }
     static func key(_ group:Int,_ number:Int)->PageKey {
-        let prefix=PageAddressing.prefixes.indices.contains(group) ? PageAddressing.prefixes[group]:"other"
+        let prefix=group==7 && number>=2 ? "cov":(PageAddressing.prefixes.indices.contains(group) ? PageAddressing.prefixes[group]:"other")
         let name=prefix+String(format:"%0*d",[4,5].contains(group) ? 6:3,number)+".pdg"
         return PageKey(group:group,number:number,name:name)
     }
     mutating func recode(_ ids:[Int],group:Int,number:Int) {
-        for (i,id) in ids.enumerated() {keys[id]=Self.key(group,number+i)}
-        order.sort {keys[$0]! < keys[$1]!}
+        let wasSorted=zip(order,order.dropFirst()).allSatisfy{keys[$0]! <= keys[$1]!}
+        for (i,id) in ids.enumerated() {keys[id]=Self.key(group,number+i);marks[id]=group}
+        unnumbered.subtract(ids)
+        if wasSorted {sortByKey()}
     }
     mutating func move(_ selected:Set<Int>,to destination:Int) throws {
         let picked=order.filter(selected.contains)
         guard !picked.isEmpty,destination>=0,destination<=order.count-picked.count else {throw ReaderFailure("请输入移动后首张所在的有效物理页。")}
-        let layout=order.map {keys[$0]!}
+        let old=order,layout=order.map {keys[$0]!}
         order.removeAll(where:selected.contains)
         order.insert(contentsOf:picked,at:destination)
         for (id,k) in zip(order,layout) {keys[id]=k}
+        remapGaps(from:old)
+        if !needsNumbering {useCurrentTypes()}
     }
     @discardableResult mutating func insert(by id:Int,before:Bool,marked:Bool) throws ->Int {
         guard let position=order.firstIndex(of:id),let k=keys[id],order.count<100000 else {throw ReaderFailure("请选择相邻页面。")}
@@ -101,12 +166,14 @@ struct PageSequence {
         else {group=k.group}
         let n:Int
         if group==0 && before && k.number==1 {n=0}
-        else if let left,left.group==group {n=left.number+1}
+        else if let left=order.prefix(at).reversed().first(where:{keys[$0]?.group==group}),
+                let prior=keys[left] {n=prior.number+1}
         else if let right,right.group==group,right.number>1 {n=right.number-1}
         else {n=1}
         var target=n
         for item in order.dropFirst(at) {
-            guard let prior=keys[item],prior.group==group,prior.number==target else {break}
+            guard let prior=keys[item],prior.group==group else {continue}
+            guard prior.number==target else {break}
             keys[item]=Self.key(group,target+1);target+=1
         }
         let newID=nextID;nextID-=1
@@ -120,6 +187,7 @@ struct PageSequence {
             }
         }
         order.insert(newID,at:at)
+        if !needsNumbering {useCurrentTypes()}
         return newID
     }
     mutating func replaceWithMarkers(_ selected:Set<Int>) throws -> [Int] {
@@ -128,6 +196,8 @@ struct PageSequence {
         for i in order.indices where selected.contains(order[i]) {
             let old=order[i],new=nextID;nextID-=1
             inserts[new]=Insert(reference:inserts[old]?.reference ?? old,marked:true)
+            if unnumbered.remove(old) != nil {unnumbered.insert(new)}
+            marks[new]=marks.removeValue(forKey:old)
             keys[new]=keys.removeValue(forKey:old);inserts[old]=nil
             for index in affected([old]) {anchors[index]=new;gaps[index]=nil}
             for (src,dst) in redirected where dst==old {redirected[src]=new}
@@ -166,21 +236,21 @@ struct PageSequence {
         for id in order {
             let key=keys[id]!
             if selected.contains(id) {
-                shifts[key.group,default:0]+=1;inserts[id]=nil;keys[id]=nil
+                unnumbered.remove(id);marks[id]=nil;shifts[key.group,default:0]+=1;inserts[id]=nil;keys[id]=nil
             } else if let delta=shifts[key.group] {keys[id]=Self.key(key.group,key.number-delta)}
         }
         order.removeAll(where:selected.contains)
+        if !needsNumbering {useCurrentTypes()}
     }
     func validate() throws {
         guard book.canCorrectPages,book.isZip || book.storesNativeInformation,!order.isEmpty,order.count<=100000,Set(order).count==order.count else {throw ReaderFailure("页面顺序无效。")}
         guard !book.hasUnreadableContents else {throw ReaderFailure("原目录无法完整读取，未修改图书。")}
         if book.isZip,book.pages.contains(where:{$0.pdfPage != nil}) {throw ReaderFailure("多页文本 PDG 请先转为 PDF 再调整页序。")}
-        var seen=Set<Int>(),last:PageKey?
+        guard !needsNumbering else {throw ReaderFailure("类型已标记，请先选择一种重新编号方式。")}
+        var seen=Set<Int>()
         for id in order {
-            guard (book.pages.indices.contains(id) || inserts[id] != nil),let k=keys[id],(0...7).contains(k.group),(0...999999).contains(k.number),(!book.isZip || pageKey(k.name).group==k.group) else {throw ReaderFailure("请核对页面类型及页号。压缩包的封面只支持 0、1，其他封面可改为封底。")}
+            guard (book.pages.indices.contains(id) || inserts[id] != nil),let k=keys[id],PageKey.prefixes.indices.contains(k.group),(0...999999).contains(k.number),(!book.isZip || pageKey(k.name).group==k.group) else {throw ReaderFailure("请核对页面类型及页号。压缩包的封面只支持 0、1，其他封面可改为封底。")}
             guard seen.insert(k.group*1000000+k.number).inserted else {throw ReaderFailure("\(PageAddressing.titles[k.group])第 \(k.number) 页重复，请调整冲突页或用移动功能交换位置。")}
-            if let last,k<last {throw ReaderFailure("页序与页码不一致，请重新编号。")}
-            last=k
         }
     }
     func chapters()->[BookChapter] {
@@ -210,9 +280,13 @@ struct PageSequence {
     private func writeZip(_ target:URL) throws {
         let prefix=book.archiveFolder.isEmpty ? "":book.archiveFolder+"/"
         var renames=[String:String](),extra=[String:Data](),replace=[String:Data]()
-        let omit=Set(removed.map{prefix+book.pages[$0].name})
+        var omit=Set(removed.map{prefix+book.pages[$0].name})
+        var leaves=[String]()
         for id in order {
-            let k=keys[id]!,dest=prefix+k.name
+            let k=keys[id]!
+            let keepName=id>=0 && !normalizedNames && k.group==book.pages[id].key.group && k.number==book.pages[id].number
+            let leaf=keepName ? book.pages[id].name:k.name,dest=prefix+leaf
+            leaves.append(leaf)
             if let item=inserts[id] {
                 let image=try blank(item),bytes=NSMutableData()
                 guard let output=CGImageDestinationCreateWithData(bytes,UTType.png.identifier as CFString,1,nil) else {throw ReaderFailure("无法创建插页。")}
@@ -221,9 +295,16 @@ struct PageSequence {
                 extra[dest]=bytes as Data
             } else {
                 let p=book.pages[id]
-                if k.group != p.key.group || k.number != p.number {renames[prefix+p.name]=dest}
+                if leaf != p.name {renames[prefix+p.name]=dest}
             }
         }
+        let orderName=prefix+ArchivePageOrder.file
+        let existing=book.entries.first{$0.name==orderName}
+        if let existing {try book.checkOrderEntry(existing)}
+        if zip(order,order.dropFirst()).contains(where:{keys[$0]! > keys[$1]!}) {
+            let bytes=try JSONEncoder().encode(ArchivePageOrder(leaves:leaves))
+            if existing != nil {replace[orderName]=bytes} else {extra[orderName]=bytes}
+        } else if existing != nil {omit.insert(orderName)}
         let names=book.entries.filter{!omit.contains($0.name)}.map{renames[$0.name] ?? $0.name}+Array(extra.keys)
         guard Set(names.map{$0.lowercased()}).count==names.count else {throw ReaderFailure("修改后的页面与已有成员重名。")}
         if let data=try book.contentsData(),let name=names.first(where:{$0.lowercased()==(prefix+"bookcontents.dat").lowercased()}) {

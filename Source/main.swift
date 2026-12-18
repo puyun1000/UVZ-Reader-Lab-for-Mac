@@ -23,7 +23,10 @@ if args.count==4,args[1]=="--page-sequence" {
             case 7 where op.count==3 && (1...draft.order.count).contains(op[2]):try draft.delete([id],fallback:.page(draft.order[op[2]-1]))
             case 1,2: try draft.insert(by:id,before:op.last==0,marked:op[0]==2)
             case 3 where op.count==3 && op[2]>0:try draft.move([id],to:op[2]-1)
-            case 4 where op.count==4 && (0...7).contains(op[2]) && (0...999999).contains(op[3]):draft.recode([id],group:op[2],number:op[3])
+            case 8 where op.count==3 && (-1..<PageKey.prefixes.count).contains(op[2]):draft.mark([id],group:op[2]<0 ? nil:op[2])
+            case 9,10:try draft.renumber(op[0]==9 ? .sorted:.inPlace,bodyStart:op.count==3 ? op[2]:1)
+            case 11:draft.mark(draft.order,group:nil)
+            case 4 where op.count==4 && PageKey.prefixes.indices.contains(op[2]) && (0...999999).contains(op[3]):draft.recode([id],group:op[2],number:op[3])
             default:throw ReaderFailure("未知的页面调整。")
             }
         }

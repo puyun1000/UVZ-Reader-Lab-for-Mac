@@ -99,14 +99,14 @@ func navigationNodes(for book: BookArchive, includePages: Bool) -> [NavigationNo
             let (group, title) = entry
             guard !coveredGroups.contains(group), let page = firstPages[group] else { return nil }
             return NavigationNode(title, page: page, pageGroup: group)
-        }
+        }.sorted { ($0.page ?? Int.max) < ($1.page ?? Int.max) }
 
         // Insert by page type without moving or splitting any authored subtree.
         roots = []
         var pending = fallbacks[...]
         for node in authored {
             if let group = node.orderingGroup {
-                while let fallback = pending.first, let fallbackGroup = fallback.pageGroup, fallbackGroup < group {
+                while let fallback = pending.first, let position=fallback.page, position < (node.page ?? firstPages[group] ?? Int.max) {
                     roots.append(fallback)
                     pending = pending.dropFirst()
                 }

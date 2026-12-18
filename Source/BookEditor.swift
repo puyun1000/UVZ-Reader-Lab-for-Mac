@@ -181,7 +181,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc func repairPages() {
         finishEditing(); guard !busy,book.canCorrectPages,!window.hasDocumentDialog,commitText() else { return }
         let targets = draft.chapters.compactMap { chapter -> InspectionTarget? in
-            guard let target = chapter.unresolvedTarget,let address = try? PageAddressing.address(target),address.group >= 0,address.group < 8 else { return nil }
+            guard let target = chapter.unresolvedTarget,let address = try? PageAddressing.address(target),address.group >= 0,address.group < PageKey.prefixes.count else { return nil }
             return InspectionTarget(title:chapter.title,group:address.group,number:address.number)
         }
         let controller = PageRepairWindow(book:book,current:currentPage,extra:targets); pageRepair = controller
@@ -237,10 +237,10 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { !(item as! EditorTreeNode).children.isEmpty }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? { tableView(contentsTable, viewFor: tableColumn, row: (item as! EditorTreeNode).index) }
     private func buildTextPane() -> NSView {
-        categoryPopup.addItems(withTitles: ["全部类型", "封面", "书名", "版权", "前言", "目录", "正文", "附录", "封底"])
+        categoryPopup.addItems(withTitles: ["全部类型"] + PageKey.titles.dropLast())
         categoryPopup.target = self; categoryPopup.action = #selector(categoryChanged)
-        categoryControl.segmentCount = 9; categoryControl.trackingMode = .selectOne; categoryControl.selectedSegment = 0
-        for (index,title) in ["全部", "封面", "书名", "版权", "前言", "目录", "正文", "附录", "封底"].enumerated() { categoryControl.setLabel(title,forSegment:index); categoryControl.setWidth(54,forSegment:index) }
+        categoryControl.segmentCount = PageKey.prefixes.count+1; categoryControl.trackingMode = .selectOne; categoryControl.selectedSegment = 0
+        for (index,title) in (["全部"] + PageKey.titles.dropLast()).enumerated() { categoryControl.setLabel(title,forSegment:index); categoryControl.setWidth(index>=9 ? 60:48,forSegment:index) }
         categoryControl.target = self; categoryControl.action = #selector(categorySelected); categoryControl.isHidden = !book.usesPDGNumbering
         pageSummary.font = .systemFont(ofSize: 11); pageSummary.textColor = .secondaryLabelColor
         baseField.widthAnchor.constraint(equalToConstant: 56).isActive = true; baseField.delegate = self
@@ -289,7 +289,13 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                     } else { updated.append(draft.chapters[index]) }
                 }
                 if slots.isEmpty {
-                    let insertion = updated.firstIndex { $0.page > 0 && ContentsTextCodec.category($0,book:book) > activeCategory - 1 } ?? updated.count
+                    let start=book.pages.firstIndex{$0.key.group==activeCategory-1}.map{$0+1}
+                    let insertion = updated.firstIndex { row in
+                        guard row.page>0 else {return false}
+                        if let start {return row.page>start}
+                        let group=ContentsTextCodec.category(row,book:book)
+                        return (PageKey.rank[group] ?? Int.max) > (PageKey.rank[activeCategory-1] ?? Int.max)
+                    } ?? updated.count
                     updated.insert(contentsOf:parsed,at:insertion)
                 }
                 draft.chapters = updated
@@ -306,7 +312,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc func categorySelected() { categoryPopup.selectItem(at: categoryControl.selectedSegment); categoryChanged() }
     private func updateScope() {
         guard categoryControl.segmentCount > 0 else { return }
-        for index in 0..<9 {
+        for index in 0..<categoryControl.segmentCount {
             let title = index == 0 ? "全部" : PageAddressing.titles[index - 1]
             let count = index == 0 ? draft.chapters.count : draft.chapters.filter { ContentsTextCodec.category($0,book:book) == index - 1 }.count
             categoryControl.setLabel(title + (count > 0 ? " +\(count)" : ""),forSegment:index)

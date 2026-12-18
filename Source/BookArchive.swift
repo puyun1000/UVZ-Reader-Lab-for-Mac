@@ -30,11 +30,17 @@ struct ReaderFailure: LocalizedError {
 }
 
 struct PageKey: Comparable {
+    // Persisted group IDs are independent of the reading order. Keep the
+    // original eight IDs stable in both DAT targets and native page maps.
+    static let titles = ["封面","书名","版权","前言","目录","正文","附录","封底","前折页","后折页","其他"]
+    static let prefixes = ["cov","bok","leg","fow","!","","att","bac","ffl","bfl"]
+    static let readingOrder = [0,8,1,2,3,4,5,6,9,7]
+    static let rank = Dictionary(uniqueKeysWithValues:readingOrder.enumerated().map{($1,$0)})
     let group: Int
     let number: Int
     let name: String
     static func < (a: Self, b: Self) -> Bool {
-        if a.group != b.group { return a.group < b.group }
+        if a.group != b.group { return (rank[a.group] ?? Int.max) < (rank[b.group] ?? Int.max) }
         if a.number != b.number { return a.number < b.number }
         return a.name < b.name
     }
@@ -57,7 +63,9 @@ func pageKey(_ filename: String) -> PageKey {
     case "": group = 5
     case "att": group = 6
     case "bac": group = 7
-    default: group = 8
+    case "ffl": group = 8
+    case "bfl": group = 9
+    default: group = 10
     }
     return PageKey(group: group, number: number, name: name)
 }
@@ -75,6 +83,19 @@ struct ArchiveEntry {
     let centralLength: Int
 }
 
+/// Only noncanonical ZIP orders need a manifest. A stale or foreign
+/// manifest must never hide a page or substitute a different archive entry.
+struct ArchivePageOrder: Codable {
+    static let file = "ReaderLabPageOrder.v1.json"
+    let leaves:[String]
+    static func decode(_ entry:ArchiveEntry,bytes:Data) throws -> ArchivePageOrder {
+        guard entry.size<=8*1024*1024,
+              let value=try? JSONDecoder().decode(Self.self,from:BookArchive.read(entry,from:bytes)),
+              value.leaves.count<=100_000 else {throw ReaderFailure("包内页序表无法读取，未覆盖。")}
+        return value
+    }
+}
+
 struct BookPage {
     let entry: Int
     let name: String
@@ -82,7 +103,7 @@ struct BookPage {
     var pdfPage: Int? = nil
     var number: Int { key.number + (pdfPage ?? 0) }
     var label: String {
-        let titles = ["封面", "书名", "版权", "前言", "目录", "正文", "附录", "封底", "其他"]
+        let titles = PageKey.titles
         return "\(titles[key.group]) · \(number)"
     }
 }
@@ -92,7 +113,7 @@ struct DATPageTarget: Hashable {
     let number: Int
 
     var token: String {
-        let prefixes = ["cov", "bok", "leg", "fow", "!", "", "att", "bac"]
+        let prefixes = PageKey.prefixes
         return (type == 1 && number >= 2 ? "封面" : prefixes[type - 1]) + String(number)
     }
 }
@@ -115,6 +136,9 @@ final class BookArchive {
     let chapters: [BookChapter]
     let contentsNotice: String?
     let hasUnreadableContents: Bool
+    func checkOrderEntry(_ entry:ArchiveEntry) throws {
+        _ = try ArchivePageOrder.decode(entry,bytes:bytes)
+    }
     private let bytes: Data
     let isPDZ:Bool
     let entries: [ArchiveEntry]
@@ -162,9 +186,18 @@ final class BookArchive {
         guard folders.count == 1 else { throw ReaderFailure("压缩包包含多个 PDG 文件夹，请先选择单本书籍。") }
         let folder = folders.first!
         archiveFolder = folder
-        let basePages = candidates.map { BookPage(entry: $0.offset, name: ($0.element.name as NSString).lastPathComponent, key: pageKey($0.element.name)) }.sorted { $0.key < $1.key }
+        var basePages = candidates.map { BookPage(entry: $0.offset, name: ($0.element.name as NSString).lastPathComponent, key: pageKey($0.element.name)) }.sorted { $0.key < $1.key }
         guard Set(basePages.map { $0.name.lowercased() }).count == basePages.count else {
             throw ReaderFailure("书籍存在重复页面文件名。")
+        }
+        let orderName=(folder.isEmpty ? "":folder+"/")+ArchivePageOrder.file
+        var staleOrder=false
+        if let entry=entries.first(where:{$0.name==orderName}) {
+            let byName=Dictionary(uniqueKeysWithValues:basePages.map{($0.name,$0)})
+            if let custom=try? ArchivePageOrder.decode(entry,bytes:bytes),
+               custom.leaves.count==basePages.count,Set(custom.leaves)==Set(byName.keys) {
+                basePages=custom.leaves.compactMap{byName[$0]}
+            } else {staleOrder=true}
         }
         var pages: [BookPage] = []
         for page in basePages {
@@ -212,7 +245,7 @@ final class BookArchive {
             } catch { notice = "电子目录未能读取：" + error.localizedDescription; unreadable = true }
         }
         self.chapters = chapters
-        self.contentsNotice = notice
+        self.contentsNotice = staleOrder ? "包内自定页序与文件不符，已按页面类型显示。" : notice
         self.hasUnreadableContents = unreadable
         self.bytes = bytes
         sourceDigest = Data(SHA256.hash(data: original))
@@ -330,7 +363,7 @@ final class BookArchive {
             guard fields.count >= 5,
                   let number = Int(fields[2].trimmingCharacters(in: .whitespaces)),
                   let type = Int(fields[4].trimmingCharacters(in: .whitespaces)),
-                  ((1...8).contains(type) && number >= 0) || (type == 0 && number == 0) else {
+                  ((1...PageKey.prefixes.count).contains(type) && number >= 0) || (type == 0 && number == 0) else {
                 ignored += 1
                 continue
             }
@@ -609,7 +642,7 @@ extension BookArchive {
             if chapter.pageIndex < 0 { lines.append("\(chapter.title)|\(chapter.path!)|0|0|0\r\n"); continue }
             let page = pages[chapter.pageIndex]
             let target = DATPageTarget(type: page.key.group + 1, number: page.number)
-            guard target.type <= 8, pageTargets[target] == [chapter.pageIndex] else {
+            guard target.type <= PageKey.prefixes.count, pageTargets[target] == [chapter.pageIndex] else {
                 throw ReaderFailure("该页无法唯一表示为 DAT 页码，请选择具有唯一页号的页面。")
             }
             lines.append("\(chapter.title)|\(chapter.path!)|\(page.number)|0|\(page.key.group + 1)\r\n")
@@ -927,7 +960,7 @@ struct PageCorrectionPlan {
     init(book: BookArchive, changes: [PageCorrection]) throws {
         guard book.canCorrectPages, !changes.isEmpty else { throw ReaderFailure("请选择 ZIP／UVZ 或 PDG 文件夹中的页面。") }
         guard Set(changes.map(\.page)).count == changes.count else { throw ReaderFailure("同一页面不能重复设置。") }
-        let prefixes = ["cov","bok","leg","fow","!","","att","bac"]
+        let prefixes = PageKey.prefixes
         var renames: [String:String] = [:], keys = book.pages.map { PageKey(group:$0.key.group,number:$0.number,name:$0.key.name) }
         for change in changes {
             guard book.pages.indices.contains(change.page-1), prefixes.indices.contains(change.group), (0...999999).contains(change.number) else { throw ReaderFailure("页面类型或页号无效；页号须在 0—999999 之间。") }
@@ -1037,6 +1070,10 @@ extension BookArchive {
         guard Data(SHA256.hash(data:try Data(contentsOf:url,options:.mappedIfSafe))) == sourceDigest else { throw ReaderFailure("图书已被其他程序修改，请重新打开。") }
         var replacements: [String:Data] = [:]
         if let contents, let entry = entries.first(where: { $0.name.lowercased() == (prefix+"Bookcontents.dat").lowercased() }) { replacements[entry.name] = contents }
+        if let entry=entries.first(where:{$0.name==prefix+ArchivePageOrder.file}) {
+            try checkOrderEntry(entry)
+            replacements[entry.name]=try JSONEncoder().encode(ArchivePageOrder(leaves:pages.map{plan.renames[$0.name] ?? $0.name}))
+        }
         let output = try rewrittenArchive(replacements:replacements,renames:renames)
         let stage = url.deletingLastPathComponent().appendingPathComponent(".uvz-page-"+UUID().uuidString+".uvz")
         defer { try? fm.removeItem(at:stage) }; try output.write(to:stage,options:.atomic)

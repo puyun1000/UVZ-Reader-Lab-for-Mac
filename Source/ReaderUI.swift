@@ -352,7 +352,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
                 case .success(let book):
                     self.book = book; self.pageMap = PageAddressing(book)
                     self.pageTypePopup.removeAllItems()
-                    for group in (0..<PageAddressing.titles.count) where !self.pageMap!.pages(in:group).isEmpty {
+                    for group in PageKey.readingOrder+[PageKey.prefixes.count] where !self.pageMap!.pages(in:group).isEmpty {
                         self.pageTypePopup.addItem(withTitle:PageAddressing.titles[group]); self.pageTypePopup.lastItem?.tag = group
                     }
                     self.pageTypePopup.addItem(withTitle:"物理页"); self.pageTypePopup.lastItem?.tag = -1

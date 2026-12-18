@@ -68,9 +68,16 @@ def main():
    assert z.read('中文书/000001.pdg')==png('blue') and z.read('中文书/000002.pdg')==png('red')
    assert '甲|01|2|0|6' in z.read('中文书/Bookcontents.dat').decode()
   checks.append('同时交换页号时保留两张原图与各自目录目标')
-  for changes in [[change(1,5,447)],[change(1,5,-1)],[change(1,9,1)],[change(99,5,1)],[change(1,0,2)],[change(1,5,1),change(1,5,2)]]:
+  for changes in [[change(1,5,447)],[change(1,5,-1)],[change(1,10,1)],[change(1,-1,1)],[change(99,5,1)],[change(1,0,2)],[change(1,5,1),change(1,5,2)]]:
    before=book.read_bytes();run('--correct-pages',book,payload(f,changes),ok=False);assert book.read_bytes()==before
   checks.append('重号、非法类型页号、越界位置、重复设置和错误封面编号拒绝且原件不变')
+  flaps=f/'flaps.uvz'
+  archive(flaps,{'000001.pdg':png('red'),'000002.pdg':png('blue')},'前折|01|1|0|6\r\n后折|02|2|0|6\r\n')
+  run('--correct-pages',flaps,payload(f,[change(1,8,1),change(2,9,1)]))
+  verified=run('--inspect',flaps)
+  assert [p['file'] for p in verified['pages']]==['ffl001.pdg','bfl001.pdg']
+  assert [c['page'] for c in verified['chapters']]==[1,2]
+  checks.append('单独改号支持两类折页，分别保留原图目标')
   # A suffixed target is still the same semantic page number.
   dup=f/'duplicate.uvz';archive(dup,{'fow007.pdg':png('red'),'000441_note.pdg':png('blue')})
   run('--correct-pages',dup,payload(f,[change(1,5,441)]),ok=False)

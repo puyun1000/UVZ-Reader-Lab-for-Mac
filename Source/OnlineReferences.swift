@@ -31,11 +31,11 @@ enum OnlineReferenceClient {
         let lines=input.replacingOccurrences(of:"\u{feff}",with:"").components(separatedBy:.newlines)
         let converted=lines.map {line -> String in
             let parts=line.components(separatedBy:"|")
-            guard parts.count>=5,let type=Int(parts[4]),(0...8).contains(type),let number=Int(parts[2]) else{return line}
+            guard parts.count>=5,let type=Int(parts[4]),(0...PageKey.prefixes.count).contains(type),let number=Int(parts[2]) else{return line}
             let path=parts[1],level=max(0,path.count/2-1)
             if type == 0,number == 0 {return String(repeating:"\t",count:min(32,level))+parts[0]}
             guard type>0 else {return line}
-            let prefix=["cov","bok","leg","fow","!","","att","bac"][type-1]
+            let prefix=PageKey.prefixes[type-1]
             return String(repeating:"\t",count:min(32,level))+parts[0]+"\t"+prefix+parts[2]
         }.joined(separator:"\n")
         return ContentsOCRText.prepare(converted)
