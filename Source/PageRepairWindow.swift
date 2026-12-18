@@ -6,6 +6,16 @@ final class PageProofImageView: NSImageView {
 final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
     let window = ChineseWindow(contentRect:NSRect(x:0,y:0,width:1220,height:850),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
     let pageTable = NSTableView(), findingTable = NSTableView()
+    let displayMode=NSSegmentedControl(labels:["列表","缩略图"],trackingMode:.selectOne,target:nil,action:nil)
+    let grid=NSCollectionView()
+    private let gridScroll=NSScrollView(),listScroll=NSScrollView()
+    private let tileLayout=NSCollectionViewFlowLayout()
+    private let tileSize=NSSlider(value:112,minValue:98,maxValue:200,target:nil,action:nil)
+    private let selectionLabel=NSTextField(labelWithString:"")
+    private let thumbnails=NSCache<NSNumber,NSImage>(),thumbnailQueue=OperationQueue()
+    private var syncing=false
+    private static let pageType=NSPasteboard.PasteboardType("lab.reader.proof-page")
+    private let extended:Bool
     let numberField = CenteredTextField(string:"1")
     let search = NSSearchField(), physicalField = CenteredTextField(string:"1")
     let preview = PageProofImageView()
@@ -25,8 +35,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     private(set) var sequence:PageSequence
     private let folio=NSTextField(labelWithString:"")
     private var folios=[Int:Int]()
-    private var history=[(PageSequence,[Int:PageCorrection])]()
-    private var extended:Bool {book.storesNativeInformation || book.isZip && !book.pages.contains{$0.pdfPage != nil}}
+    private var history=[(PageSequence,[Int:PageCorrection],[Int])]()
     private let book: BookArchive
     private let extra: [InspectionTarget]
     private var rows: [Int] = []
@@ -39,6 +48,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     var onApplied: ((BookArchive,[Int:Int]) -> Void)?
     var onClosed: (() -> Void)?
     init(book: BookArchive, current: Int, extra: [InspectionTarget] = [], findings: [PageFinding]? = nil) {
+        extended=book.storesNativeInformation || book.isZip && !book.pages.contains{$0.pdfPage != nil}
         self.book = book;sequence=PageSequence(book);self.extra = extra; self.findings = findings ?? PageInspection.structural(book)
         super.init(); rows = Array(book.pages.indices);positions=Dictionary(uniqueKeysWithValues:rows.map{($0,$0)})
         window.title = "页面校对与缺页检查 — " + book.title; window.isReleasedWhenClosed = false; window.minSize = NSSize(width:1000,height:760); window.delegate = self
@@ -50,14 +60,23 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         intro.font = .systemFont(ofSize:12);intro.textColor = .secondaryLabelColor
         search.placeholderString = "按文件名或类型筛选"; search.target = self; search.action = #selector(filterRows)
         physicalField.widthAnchor.constraint(equalToConstant:60).isActive = true; physicalField.target = self; physicalField.action = #selector(goPhysical)
-        let navigation = NSStackView(views:[search,folio,CenteredTextField(labelWithString:"物理页"),physicalField,button("定位",#selector(goPhysical)),button("对照页码",#selector(compareFolios))]); navigation.spacing = 8
+        displayMode.target=self;displayMode.action=#selector(changeDisplay);displayMode.selectedSegment=0
+        displayMode.setImage(NSImage(systemSymbolName:"list.bullet",accessibilityDescription:nil),forSegment:0)
+        displayMode.setImage(NSImage(systemSymbolName:"square.grid.2x2",accessibilityDescription:nil),forSegment:1)
+        search.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        let navigation = NSStackView(views:[displayMode,search,CenteredTextField(labelWithString:"物理页"),physicalField,button("定位",#selector(goPhysical))]); navigation.spacing = 8
         configure(pageTable,columns:[("file","行序 · 来源",166),("number","原类型 · 页号",102),("type","指定类型",82),("target",book.isZip || !extended ? "目标文件名":"目标类型 · 页号",170)])
         pageTable.allowsMultipleSelection = true
-        let pages = NSScrollView(); pages.documentView = pageTable; pages.hasVerticalScroller = true; pages.hasHorizontalScroller = true; pages.borderType = .bezelBorder
+        let pages=NSView()
+        configureViews(in:pages)
         preview.imageScaling = .scaleProportionallyUpOrDown; preview.wantsLayer = true; preview.layer?.backgroundColor = NSColor.underPageBackgroundColor.cgColor
         let left = NSStackView(views:[navigation,pages]); left.orientation = .vertical; left.alignment = .leading; left.spacing = 8
         navigation.widthAnchor.constraint(equalTo:left.widthAnchor).isActive = true; pages.widthAnchor.constraint(equalTo:left.widthAnchor).isActive = true
-        let main = NSSplitView(); main.isVertical = true; main.dividerStyle = .thin; main.addArrangedSubview(left); main.addArrangedSubview(preview)
+        let previewBar=NSStackView(views:[NSView(),folio,button("对照页码",#selector(compareFolios))])
+        let right=NSStackView(views:[previewBar,preview]);right.orientation = .vertical;right.spacing=8
+        previewBar.widthAnchor.constraint(equalTo:right.widthAnchor).isActive=true
+        preview.widthAnchor.constraint(equalTo:right.widthAnchor).isActive=true
+        let main = NSSplitView(); main.isVertical = true; main.dividerStyle = .thin; main.addArrangedSubview(left); main.addArrangedSubview(right)
         left.widthAnchor.constraint(greaterThanOrEqualToConstant:530).isActive = true; preview.widthAnchor.constraint(greaterThanOrEqualToConstant:320).isActive = true
         func tool(_ title:String,_ symbol:String,_ action:Selector,_ tag:Int=0)->NSButton {
             let b=button(title,action);b.tag=tag
@@ -95,7 +114,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         numberField.widthAnchor.constraint(equalToConstant:70).isActive=true
         let jump=NSStackView(views:[CenteredTextField(labelWithString:"移至第"),destination,tool("移动","arrow.up.arrow.down",modify)])
         jump.isHidden = !extended
-        let edits=NSStackView(views:[CenteredTextField(labelWithString:"选页起号"),numberField,button("选页设号",#selector(queueSelection)),jump,NSView(),
+        let edits=NSStackView(views:[CenteredTextField(labelWithString:"选页起号"),numberField,button("选页设号",#selector(queueSelection)),jump,NSView(),selectionLabel,tileSize,
             tool("撤销","arrow.uturn.backward",#selector(removeSelection)),button("重置",#selector(clearChanges))])
         edits.spacing=8
         numberField.target=self;numberField.action=#selector(queueSelection)
@@ -104,7 +123,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         configure(findingTable,columns:[("finding","检查结果（疑似问题须核对原图）",1120)])
         let issues = NSScrollView(); issues.documentView = findingTable; issues.hasVerticalScroller = true; issues.hasHorizontalScroller = true; issues.borderType = .bezelBorder; issues.heightAnchor.constraint(equalToConstant:102).isActive = true
         scanButton.target = self; scanButton.action = #selector(startScan); scanButton.bezelStyle = .rounded
-        let checking = NSStackView(views:[scanButton,button("采用所选建议",#selector(useFinding)),CenteredTextField(labelWithString:"建议只加入修改列表，确认后才写入图书。"),NSView()]); checking.spacing = 8
+        let checking = NSStackView(views:[scanButton,button("采用所选建议",#selector(useFinding)),CenteredTextField(labelWithString:"文件仅在点击“应用页面修改”后写入。"),NSView()]); checking.spacing = 8
         backup.state = AppSettings().backups ? .on : .off; preserveDates.state = AppSettings().preserveFileDates ? .on : .off
         saveButton.target = self; saveButton.action = #selector(applyChanges); saveButton.bezelStyle = .rounded
         let close = button("关闭",#selector(closeWindow)); close.keyEquivalent = "\u{1b}"
@@ -153,7 +172,10 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         field.toolTip=field.stringValue;return field
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if notification.object as? NSTableView === pageTable { selectPreview() }
+        if notification.object as? NSTableView === pageTable {
+            guard !syncing else {return}
+            selectPreview()
+        }
         else if findings.indices.contains(findingTable.selectedRow) {
             let finding=findings[findingTable.selectedRow];evidenceLabel.stringValue=finding.text
             if let physical=finding.page {selectPhysical(physical)}
@@ -164,11 +186,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func focus(_ ids:[Int]) {
         search.stringValue="";rows=sequence.order
         positions=Dictionary(uniqueKeysWithValues:rows.enumerated().map{($1,$0)})
-        pageTable.reloadData()
-        let selection=IndexSet(ids.compactMap{positions[$0]})
-        pageTable.selectRowIndexes(selection,byExtendingSelection:false)
-        if let row=selection.first {pageTable.scrollRowToVisible(row)}
-        selectPreview()
+        reloadPages(selecting:IndexSet(ids.compactMap{positions[$0]}))
     }
     func selectPhysical(_ physical:Int) {
         guard physical>0,physical<=book.pages.count,sequence.keys[physical-1] != nil else {
@@ -201,13 +219,13 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             if let mark=sequence.marks[id],PageKey.titles[mark].contains(value) {return true}
             return value.isEmpty || key.name.lowercased().contains(value) || PageAddressing.titles[key.group].contains(value) || (id>=0 && book.pages[id].name.lowercased().contains(value))
         }
-        pageTable.reloadData()
-        if !rows.isEmpty {pageTable.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)}
-        selectPreview()
+        reloadPages(selecting:rows.isEmpty ? IndexSet():IndexSet(integer:0))
     }
     private func selectPreview() {
         let generation=UUID();previewGeneration=generation;previewQueue.cancelAllOperations();preview.image=nil
-        guard let id=selected.first,let key=sequence.keys[id] else {refreshTypes();return}
+        let ids=selected
+        selectionLabel.stringValue="已选 \(ids.count) 页" + (extended ? " · 可拖动排序":"")
+        guard !closed,!isSaving,let id=ids.first,let key=sequence.keys[id] else {folio.stringValue="";refreshTypes();return}
         physicalField.integerValue=(positions[id] ?? id)+1
         refreshTypes();numberField.integerValue=key.number
         let snapshot=sequence,needsReading=id>=0 && folios[id]==nil
@@ -229,7 +247,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
     }
     private func remember(){
-        history.append((sequence,pending))
+        history.append((sequence,pending,selected))
         if history.count>12 {history.removeFirst()}
     }
     private func refreshTypes() {
@@ -260,6 +278,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
     private func refreshMarks() {
         pageTable.reloadData(forRowIndexes:IndexSet(integersIn:0..<rows.count),columnIndexes:IndexSet([2,3]))
+        if showingGrid {syncGrid(reveal:false)}
         refreshTypes();updateMessage()
     }
     @objc func renumber(_ sender:NSButton) {
@@ -289,9 +308,8 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
     @objc func removeSelection(){
         guard !isSaving,let last=history.popLast() else {return}
-        let old=selected.first ?? 0
         sequence=last.0;pending=last.1
-        focus([sequence.keys[old]==nil ? sequence.order[0]:old]);updateMessage()
+        focus(last.2);updateMessage()
     }
     @objc func clearChanges(){
         guard !isSaving else {return}
@@ -373,7 +391,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             message.stringValue=extended ? "已标记 \(sequence.marks.count) 页 · 全书 \(sequence.order.count) 页。请选择编号方式，或用“选页设号”单独修改选中页。":"标记后请点击“选页设号”。"
             return
         }
-        guard changed else {message.stringValue="共 \(sequence.order.count) 页 · 当前页序及页号与原书一致。双击行可指定选页起号。";return}
+        guard changed else {message.stringValue="共 \(sequence.order.count) 页 · 当前页序及页号与原书一致。双击列表行可指定选页起号。";return}
         do {
             if extended {try sequence.validate()}
             else {_=try PageCorrectionPlan(book:book,changes:Array(pending.values))}
@@ -421,6 +439,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         let changes = Array(pending.values)
         do { if useSequence {try draft.validate()} else {_ = try PageCorrectionPlan(book:book,changes:changes)} } catch { message.stringValue = error.localizedDescription; return }
+        thumbnailQueue.cancelAllOperations();previewQueue.cancelAllOperations()
         isSaving = true; scanButton.title="检查缺页与错编";saveButton.isEnabled = false; pageTable.isEnabled = false; findingTable.isEnabled = false; scanQueue.cancelAllOperations(); scanGeneration = UUID()
         message.stringValue = "正在校验图书并应用页面修改…"
         let backups = backup.state == .on, preserve = preserveDates.state == .on
@@ -435,12 +454,12 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
                 guard let self else { return }; self.isSaving = false; self.pageTable.isEnabled = true; self.findingTable.isEnabled = true
                 switch result {
                 case .success(let (updated,map)): self.onApplied?(updated,map); self.closeWindow()
-                case .failure(let error): self.message.stringValue = error.localizedDescription; self.message.textColor = .systemRed; self.saveButton.isEnabled = true; self.scanButton.isEnabled = true
+                case .failure(let error): if self.showingGrid {self.syncGrid(reveal:false)}; self.selectPreview();self.message.stringValue = error.localizedDescription; self.message.textColor = .systemRed; self.saveButton.isEnabled = true; self.scanButton.isEnabled = true
                 }
             }
         }
     }
-    @objc func closeWindow() { guard !isSaving else { return }; closed = true; proof.close(); scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
+    @objc func closeWindow() { guard !isSaving else { return }; closed = true; thumbnailQueue.cancelAllOperations(); proof.close(); scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { closeWindow(); return false }
 }
 
@@ -517,5 +536,227 @@ final class ProofWindow: NSObject {
         window.orderOut(nil)
         records.removeAll()
         columns.arrangedSubviews.forEach{$0.removeFromSuperview()}
+    }
+}
+
+private final class ProofTile:NSCollectionViewItem {
+    static let reuseID=NSUserInterfaceItemIdentifier("ProofTile")
+    let page=PageProofImageView(),caption=NSTextField(labelWithString:""),detail=NSTextField(labelWithString:"")
+    let status=NSTextField(labelWithString:"")
+    var task:BlockOperation?
+    override func loadView() {
+        let card=NSView()
+        card.wantsLayer=true;card.layer?.cornerRadius=8
+        page.imageScaling = .scaleProportionallyUpOrDown
+        caption.font = .systemFont(ofSize:12,weight:.medium)
+        detail.font = .systemFont(ofSize:11);status.font = .systemFont(ofSize:11)
+        status.textColor = .secondaryLabelColor
+        for label in [caption,detail,status] {
+            label.alignment = .center;label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        }
+        for part in [page,caption,detail,status] {
+            card.addSubview(part);part.translatesAutoresizingMaskIntoConstraints=false
+            part.leadingAnchor.constraint(equalTo:card.leadingAnchor,constant:5).isActive=true
+            part.trailingAnchor.constraint(equalTo:card.trailingAnchor,constant:-5).isActive=true
+        }
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo:card.topAnchor,constant:7),
+            status.centerYAnchor.constraint(equalTo:page.centerYAnchor),
+            caption.topAnchor.constraint(equalTo:page.bottomAnchor,constant:5),
+            detail.topAnchor.constraint(equalTo:caption.bottomAnchor,constant:1),
+            detail.bottomAnchor.constraint(equalTo:card.bottomAnchor,constant:-5)
+        ])
+        view=card;highlight()
+    }
+    override var isSelected:Bool {didSet {if isViewLoaded {highlight()}}}
+    private func highlight() {
+        view.layer?.backgroundColor=(isSelected ? NSColor.controlAccentColor.withAlphaComponent(0.16):NSColor.quaternaryLabelColor.withAlphaComponent(0.055)).cgColor
+        view.layer?.borderWidth=isSelected ? 2:0
+        view.layer?.borderColor=NSColor.controlAccentColor.cgColor
+    }
+    override func prepareForReuse() {
+        task?.cancel();task=nil;page.image=nil
+        super.prepareForReuse()
+    }
+}
+
+extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
+    private var showingGrid:Bool {displayMode.selectedSegment==1}
+    private func configureViews(in host:NSView) {
+        thumbnailQueue.maxConcurrentOperationCount=2;thumbnailQueue.qualityOfService = .utility
+        thumbnails.totalCostLimit=40*1024*1024;thumbnails.countLimit=160
+        listScroll.documentView=pageTable;listScroll.hasHorizontalScroller=true
+        tileSize.target=self;tileSize.action=#selector(resizeTiles);tileSize.isHidden=true
+        tileSize.toolTip="缩略图大小";tileSize.setAccessibilityLabel("缩略图大小")
+        tileSize.widthAnchor.constraint(equalToConstant:105).isActive=true
+        selectionLabel.font = .systemFont(ofSize:12);selectionLabel.textColor = .secondaryLabelColor
+        tileLayout.minimumLineSpacing=8;tileLayout.minimumInteritemSpacing=6
+        tileLayout.sectionInset=NSEdgeInsets(top:9,left:9,bottom:9,right:9)
+        tileLayout.itemSize=tileDimensions
+        grid.collectionViewLayout=tileLayout;grid.isSelectable=true;grid.allowsMultipleSelection=true
+        grid.register(ProofTile.self,forItemWithIdentifier:ProofTile.reuseID)
+        grid.delegate=self;grid.dataSource=self
+        gridScroll.documentView=grid;gridScroll.isHidden=true
+        for scroll in [listScroll,gridScroll] {
+            scroll.hasVerticalScroller=true;scroll.borderType = .bezelBorder
+            scroll.translatesAutoresizingMaskIntoConstraints=false;host.addSubview(scroll)
+            NSLayoutConstraint.activate([
+                scroll.leadingAnchor.constraint(equalTo:host.leadingAnchor),scroll.topAnchor.constraint(equalTo:host.topAnchor),
+                scroll.trailingAnchor.constraint(equalTo:host.trailingAnchor),scroll.bottomAnchor.constraint(equalTo:host.bottomAnchor)
+            ])
+        }
+        guard extended else {return}
+        for view:NSView in [pageTable,grid] {
+            view.registerForDraggedTypes([Self.pageType])
+            view.toolTip="按住 ⌘ 点选多页，按住 ⇧ 连选。拖至插入线松开，按原顺序移动。"
+        }
+        for local in [true,false] {
+            pageTable.setDraggingSourceOperationMask(local ? .move:[],forLocal:local)
+            grid.setDraggingSourceOperationMask(local ? .move:[],forLocal:local)
+        }
+    }
+    private var tileDimensions:NSSize {
+        let w=CGFloat(tileSize.integerValue)
+        return NSSize(width:w,height:round((w-12)*1.32)+48)
+    }
+    @objc private func resizeTiles() {
+        tileLayout.itemSize=tileDimensions
+        tileLayout.invalidateLayout()
+        revealGridSelection()
+    }
+    private func revealGridSelection() {
+        guard let first=pageTable.selectedRowIndexes.first,rows.indices.contains(first) else {return}
+        grid.layoutSubtreeIfNeeded()
+        grid.scrollToItems(at:[IndexPath(item:first,section:0)],scrollPosition:.nearestHorizontalEdge.union(.nearestVerticalEdge))
+    }
+    @objc func changeDisplay() {
+        gridScroll.isHidden = !showingGrid;listScroll.isHidden=showingGrid;tileSize.isHidden = !showingGrid
+        window.contentView?.layoutSubtreeIfNeeded()
+        syncGrid(reveal:true)
+        if !showingGrid,let first=pageTable.selectedRowIndexes.first {pageTable.scrollRowToVisible(first)}
+        window.makeFirstResponder(showingGrid ? grid:pageTable)
+    }
+    private func reloadPages(selecting indexes:IndexSet) {
+        syncing=true
+        pageTable.reloadData()
+        pageTable.selectRowIndexes(indexes,byExtendingSelection:false)
+        syncing=false
+        if showingGrid {syncGrid(reveal:true)}
+        else if let first=indexes.first {pageTable.scrollRowToVisible(first)}
+        selectPreview()
+    }
+    private func syncGrid(reveal:Bool) {
+        syncing=true;defer {syncing=false}
+        thumbnailQueue.cancelAllOperations()
+        grid.reloadData()
+        guard showingGrid else {return}
+        grid.selectionIndexes=pageTable.selectedRowIndexes
+        if reveal {revealGridSelection()}
+    }
+    private func gridSelectionChanged() {
+        guard showingGrid,!syncing,!isSaving,pageTable.selectedRowIndexes != grid.selectionIndexes else {return}
+        pageTable.selectRowIndexes(grid.selectionIndexes,byExtendingSelection:false)
+    }
+    func collectionView(_ collectionView:NSCollectionView,didSelectItemsAt indexPaths:Set<IndexPath>) {gridSelectionChanged()}
+    func collectionView(_ collectionView:NSCollectionView,didDeselectItemsAt indexPaths:Set<IndexPath>) {gridSelectionChanged()}
+    func collectionView(_ collectionView:NSCollectionView,numberOfItemsInSection section:Int)->Int {showingGrid ? rows.count:0}
+    func collectionView(_ collectionView:NSCollectionView,itemForRepresentedObjectAt indexPath:IndexPath)->NSCollectionViewItem {
+        let cell=grid.makeItem(withIdentifier:ProofTile.reuseID,for:indexPath) as! ProofTile
+        let id=rows[indexPath.item],key=sequence.keys[id]!,insert=sequence.inserts[id]
+        let unnumbered=sequence.unnumbered.contains(id)
+        let target=unnumbered ? (sequence.marks[id].map{PageKey.titles[$0]} ?? "留空") : "\(PageKey.titles[key.group]) \(key.number)"
+        cell.caption.stringValue="\((positions[id] ?? indexPath.item)+1) · "+target
+        let source=insert.map{$0.marked ? "本页缺":"空白页"} ?? "原第 \(id+1) 页"
+        cell.detail.stringValue=source+(unnumbered ? " · 待编号":"")
+        cell.detail.textColor=unnumbered ? .controlAccentColor:.secondaryLabelColor
+        cell.view.toolTip=(id>=0 ? book.pages[id].name:source)+" → "+(unnumbered ? "待编号":key.name)
+        cell.task?.cancel();cell.task=nil
+        cell.page.image=thumbnails.object(forKey:NSNumber(value:id))
+        cell.status.stringValue=""
+        guard cell.page.image==nil,!closed,!isSaving else {return cell}
+        cell.status.stringValue="读取中…"
+        let op=BlockOperation();cell.task=op
+        op.addExecutionBlock { [weak op,weak cell,weak self,book] in
+            guard op?.isCancelled==false else {return}
+            let bitmap:CGImage?=autoreleasepool {
+                guard let image=try? book.pageImage(at:insert?.reference ?? id,thumbnailLimit:384) else {return nil}
+                if let insert {return try? PageSequence.paper(image.width,image.height,marked:insert.marked)}
+                return image
+            }
+            DispatchQueue.main.async {
+                guard let self,!self.closed,!self.isSaving,let op,!op.isCancelled,let cell,cell.task===op else {return}
+                cell.task=nil
+                guard let bitmap else {cell.status.stringValue="无法预览";return}
+                let image=NSImage(cgImage:bitmap,size:NSSize(width:bitmap.width,height:bitmap.height))
+                if id>=0 {self.thumbnails.setObject(image,forKey:NSNumber(value:id),cost:bitmap.bytesPerRow*bitmap.height)}
+                cell.page.image=image;cell.status.stringValue=""
+            }
+        }
+        thumbnailQueue.addOperation(op)
+        return cell
+    }
+}
+
+extension PageRepairWindow {
+    private var canReorder:Bool {extended && !isSaving && !closed}
+    private func pageWriter(at index:Int)->NSPasteboardWriting? {
+        guard canReorder,rows.indices.contains(index) else {return nil}
+        let item=NSPasteboardItem()
+        item.setString(String(rows[index]),forType:Self.pageType)
+        return item
+    }
+    private func localDrag(_ info:NSDraggingInfo,from view:NSView)->Bool {
+        canReorder && (info.draggingSource as? NSView) === view &&
+            info.draggingPasteboard.availableType(from:[Self.pageType]) != nil
+    }
+    func tableView(_ tableView:NSTableView,pasteboardWriterForRow row:Int)->NSPasteboardWriting? {
+        tableView===pageTable ? pageWriter(at:row):nil
+    }
+    func tableView(_ tableView:NSTableView,validateDrop info:NSDraggingInfo,proposedRow row:Int,proposedDropOperation operation:NSTableView.DropOperation)->NSDragOperation {
+        guard tableView===pageTable,localDrag(info,from:pageTable),(0...rows.count).contains(row) else {return []}
+        if operation == .on,rows.indices.contains(row) {
+            let below=pageTable.convert(info.draggingLocation,from:nil).y >= pageTable.rect(ofRow:row).midY
+            pageTable.setDropRow(row+(below ? 1:0),dropOperation:.above)
+        }
+        return .move
+    }
+    func tableView(_ tableView:NSTableView,acceptDrop info:NSDraggingInfo,row:Int,dropOperation:NSTableView.DropOperation)->Bool {
+        tableView===pageTable && localDrag(info,from:pageTable) && dropPages(info.draggingPasteboard,at:row)
+    }
+    func collectionView(_ collectionView:NSCollectionView,pasteboardWriterForItemAt indexPath:IndexPath)->NSPasteboardWriting? {
+        pageWriter(at:indexPath.item)
+    }
+    func collectionView(_ collectionView:NSCollectionView,validateDrop info:NSDraggingInfo,proposedIndexPath path:AutoreleasingUnsafeMutablePointer<NSIndexPath>,dropOperation operation:UnsafeMutablePointer<NSCollectionView.DropOperation>)->NSDragOperation {
+        let index=path.pointee as IndexPath
+        guard localDrag(info,from:grid),index.count==2,index.section==0,(0...rows.count).contains(index.item) else {return []}
+        if operation.pointee == .on,index.item<rows.count,let frame=grid.layoutAttributesForItem(at:index)?.frame,
+           grid.convert(info.draggingLocation,from:nil).x >= frame.midX {
+            path.pointee=IndexPath(item:index.item+1,section:0) as NSIndexPath
+        }
+        operation.pointee = .before
+        return .move
+    }
+    func collectionView(_ collectionView:NSCollectionView,acceptDrop info:NSDraggingInfo,indexPath:IndexPath,dropOperation:NSCollectionView.DropOperation)->Bool {
+        localDrag(info,from:grid) && indexPath.section==0 && dropPages(info.draggingPasteboard,at:indexPath.item)
+    }
+    // AppKit reports the gap before removing the dragged pages. PageSequence
+    // takes the final physical index of the first moved page, even when filtered.
+    private func dropPages(_ pasteboard:NSPasteboard,at gap:Int)->Bool {
+        guard canReorder,(0...rows.count).contains(gap),let last=rows.last,
+              let items=pasteboard.pasteboardItems,!items.isEmpty else {return false}
+        let ids=Set(items.compactMap{$0.string(forType:Self.pageType).flatMap(Int.init)})
+        guard ids.count==items.count,ids.isSubset(of:Set(rows)) else {return false}
+        let boundary=gap==rows.count ? positions[last]!+1:positions[rows[gap]]!
+        var next=sequence
+        do {
+            try next.drop(ids,at:boundary)
+            guard next.order != sequence.order else {return true}
+            remember();sequence=next;focus(Array(ids));updateMessage()
+            return true
+        } catch {
+            message.stringValue=error.localizedDescription;message.textColor = .systemRed
+            return false
+        }
     }
 }

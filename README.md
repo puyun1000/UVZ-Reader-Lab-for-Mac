@@ -1,17 +1,16 @@
-# UVZ Reader Lab 0.33.0
+# UVZ Reader Lab 0.34.0
 
 独立实现的原生macOS扫描图书阅读与整理应用。支持UVZ／ZIP、PDZ、EPUB、PDG及PDG文件夹、PDF、DjVu和多页TIFF。适用于Apple芯片Mac、macOS14及以上；当前使用临时签名，未经Apple公证。
 
-0.33 支持按类型重排、按行编号以及前后折页校对。提供 PDF 与 DjVu 印刷页码检查，支持在四种格式中重排、删除、插入空白页或缺页提示。支持从浙图读秀检索图书，补齐单本和书单草稿。封面编号推算采用 [Wenbin Fan 的 DuXiu iid v3 Decoder 代码本](https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS)（CC BY 4.0），保留原始表格，用 Swift 实现离线候选查找。
+0.34 支持列表和缩略图拖动排序、按类型重排、按行编号以及前后折页校对。提供 PDF 与 DjVu 印刷页码检查，支持在四种格式中重排、删除、插入空白页或缺页提示。支持从浙图读秀检索图书，补齐单本和书单草稿。封面编号推算采用 [Wenbin Fan 的 DuXiu iid v3 Decoder 代码本](https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS)（CC BY 4.0），保留原始表格，用 Swift 实现离线候选查找。
 
 **历史版本：[版本历史与下载](Docs/VersionHistory.md) · [每次更新记录](CHANGELOG.md) · [全部发行版](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)**。原包、仅源码和仅文字记录分别标明；历史附件长期保留。
 
 ## 本版变化
 
-- 页面校对采用直接标记按钮。上移、下移后，可点工具条第 3 个按钮“编号并排序”或第 4 个按钮“按行编号”。支持多选、指定正文起号、选页设号、插空白页和缺页提示、撤销及保存前预览。
-- “编号并排序”把空白类型当作正文，按行累计后按类型和序号排列。“按行编号”保留行序，空白继承上一类型。先点“全部留空”后可只标每段首页。
-- 新增前折页和后折页，分别从 ffl001 和 bfl001 起算。第二张封面按 cov002 归入封底。目录、类型导航和缺页检查同步支持折页。
-- 图像型 ZIP／UVZ 在需要时将自定顺序写入包内。PDF 和 DjVu 在文档中保存类型与页号。其他阅读器可能按自己的顺序解释折页和自定页序。
+- 页面校对新增“列表／缩略图”切换，保留选区和右侧原图。缩略图按需加载，大小可调，图下显示物理页、类型、页号和原页位置。
+- 图像型 UVZ、ZIP、PDF 与 DjVu 可在两种视图直接拖动排序。支持单页、连续多页和分散多页，按书中顺序一起移动。仍可上移、下移或指定物理页。
+- 移动只改草稿。待编号的类型标记和书签跟随原图，撤销恢复页序和选区。确认“应用页面修改”后才写入。
 
 ## 联网题录
 
@@ -36,7 +35,7 @@
 
 使用macOS自带命令行开发工具运行 `./build.sh`，输出应用包及应用ZIP；运行时无需Python或Homebrew。DjVuLibre许可与对应源码随包提供。
 
-`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.33.0.md)。
+`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.34.0.md)。
 
 图书信息推荐依赖本机OCR和规则，不能替代人工书目核对。单一冲突来源、书法竖排、模糊扫描、多个丛书／ISBN及多卷合订仍可能无法准确分解。批量执行逐本完成，尚不提供执行后整批撤销。
 

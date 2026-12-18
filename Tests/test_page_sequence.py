@@ -169,6 +169,18 @@ with TemporaryDirectory() as tmp:
         extra=[[8,13,5]] if ext=='djvu' else []
         def actions(ops):
             return ops[:-1]+extra+ops[-1:]
+        dragged=d/('dragged.'+ext)
+        dragged.write_bytes(path.read_bytes())
+        # Drop original pages 4 and 2 (reverse click order) after original page 6.
+        result=edit(dragged,[[12,4,6,2]])
+        check(result['chapters']==[1,5,2,6,3,4,7,8,9,10,11,12],ext+' 分散拖动后重开核对书签顺序')
+        run(exe,'--render-thumbnail',dragged,'5',d/'tile.png')
+        with Image.open(d/'tile.png') as tile:
+            check(max(tile.size)<=384 and min(tile.size)>0,ext+' 缩略图尺寸限制')
+            if ext in ['zip','uvz']:
+                check(tile.convert('RGB').getpixel((10,10))[0]==2,ext+' 缩略图对应移动后的页面')
+        if ext=='pdf':
+            check(PdfReader(dragged).pages[4].extract_text().strip()=='Test 2','PDF 分散拖动后矢量文字保留')
         result=edit(path,actions(custom))
         check(result['pages'][:12]==logical and result['chapters']==list(range(1,13)),ext+' 按行继承、分段累计、保留物理顺序与书签')
         check([resolve(path,k) for k in ['ffl2','前折页1','bfl1','后折页1','fow3','cov002','31']]==[3,2,11,11,10,12,8],ext+' 重开后按折页、封底及分段页号定位')

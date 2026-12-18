@@ -288,9 +288,9 @@ final class BookArchive {
         else {guard let parsed=PDFDocument(data:try pageData(at:index)) else{return nil};vectorDocuments.setObject(parsed,forKey:key);doc=parsed}
         return doc.page(at:number)
     }
-    func pageImage(at index: Int) throws -> CGImage {
+    func pageImage(at index: Int, thumbnailLimit:Int? = nil) throws -> CGImage {
         guard pages.indices.contains(index) else { throw ReaderFailure("页码超出范围。") }
-        if let loose { return try loose.pageImage(at: index) }
+        if let loose { return try loose.pageImage(at: index, thumbnailLimit:thumbnailLimit) }
         let page = pages[index]
         if let pdfPage = page.pdfPage {
             pdfLock.lock(); defer { pdfLock.unlock() }
@@ -301,9 +301,9 @@ final class BookArchive {
                 guard let parsed = PDFDocument(data: try pageData(at: index)) else { throw ReaderFailure("PDF 无法读取。") }
                 document = parsed; pdfDocuments.setObject(parsed, forKey: key)
             }
-            return try PageDecoder.image(document, at: pdfPage)
+            return try PageDecoder.image(document, at: pdfPage, thumbnailLimit:thumbnailLimit)
         }
-        return try PageDecoder.image(pageData(at: index))
+        return try PageDecoder.image(pageData(at: index), thumbnailLimit:thumbnailLimit)
     }
 
     /// Conversion reads the same decoded payload without applying reading appearance options.

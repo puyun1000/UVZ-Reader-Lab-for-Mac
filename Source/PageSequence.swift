@@ -144,6 +144,14 @@ struct PageSequence {
         unnumbered.subtract(ids)
         if wasSorted {sortByKey()}
     }
+    /// Gap is in the full draft, before the selected pages are lifted.
+    mutating func drop(_ selected:Set<Int>,at gap:Int) throws {
+        guard (0...order.count).contains(gap),selected.allSatisfy({keys[$0] != nil}) else {
+            throw ReaderFailure("拖动页面或插入位置已失效。")
+        }
+        let lifted=order.prefix(gap).lazy.filter(selected.contains).count
+        try move(selected,to:gap-lifted)
+    }
     mutating func move(_ selected:Set<Int>,to destination:Int) throws {
         let picked=order.filter(selected.contains)
         guard !picked.isEmpty,destination>=0,destination<=order.count-picked.count else {throw ReaderFailure("请输入移动后首张所在的有效物理页。")}

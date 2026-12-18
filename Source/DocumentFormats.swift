@@ -183,10 +183,10 @@ final class LooseBook {
         vectorDocuments.countLimit=4;vectorDocuments.setObject(doc,forKey:key)
         return doc.page(at:files.isEmpty ? index:pages[index].pdfPage!)
     }
-    func pageImage(at index: Int) throws -> CGImage {
-        if let pdf { lock.lock(); defer { lock.unlock() }; return try PageDecoder.image(pdf, at: index) }
-        if ["djvu", "djv"].contains(kind) { return try DjVuTools.render(url, page: index + 1) }
-        return try PageDecoder.image(pageData(at: index), pdfPage: files.isEmpty ? index : pages[index].pdfPage)
+    func pageImage(at index: Int, thumbnailLimit:Int? = nil) throws -> CGImage {
+        if let pdf { lock.lock(); defer { lock.unlock() }; return try PageDecoder.image(pdf, at: index, thumbnailLimit:thumbnailLimit) }
+        if ["djvu", "djv"].contains(kind) { return try DjVuTools.render(url, page: index + 1, thumbnailLimit:thumbnailLimit) }
+        return try PageDecoder.image(pageData(at: index), pdfPage: files.isEmpty ? index : pages[index].pdfPage, thumbnailLimit:thumbnailLimit)
     }
 }
 
@@ -302,8 +302,9 @@ enum DjVuTools {
         guard let match=pattern.firstMatch(in:text,range:NSRange(location:0,length:value.length)),let dpi=Double(value.substring(with:match.range(at:1))),(25...6000).contains(dpi) else {return nil}
         return dpi
     }
-    static func render(_ url: URL, page: Int, fullResolution: Bool = true, superstarPhoto:DjVuPageProperties? = nil) throws -> CGImage {
-        let data = try run("ddjvu", ["-format=ppm", "-page=\(page)"]+(fullResolution ? ["-subsample=1"] : ["-size=4000x4000"])+[url.path])
+    static func render(_ url: URL, page: Int, fullResolution: Bool = true, superstarPhoto:DjVuPageProperties? = nil, thumbnailLimit:Int? = nil) throws -> CGImage {
+        let size = thumbnailLimit.map { "-size=\($0)x\($0)" } ?? (fullResolution ? "-subsample=1" : "-size=4000x4000")
+        let data = try run("ddjvu", ["-format=ppm", "-page=\(page)",size,url.path])
         var at = 0
         func token() -> String? {
             while at < data.count {

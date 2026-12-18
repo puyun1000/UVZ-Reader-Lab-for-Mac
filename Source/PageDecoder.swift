@@ -95,16 +95,16 @@ enum PageDecoder {
         return decoded
     }
 
-    static func image(_ data: Data, pdfPage: Int? = nil, applyOrientation:Bool = true) throws -> CGImage {
+    static func image(_ data: Data, pdfPage: Int? = nil, applyOrientation:Bool = true, thumbnailLimit:Int? = nil) throws -> CGImage {
         if data.starts(with:Data("AT&TFORM".utf8)) {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("uvz-page-"+UUID().uuidString+".djvu")
             defer { try? FileManager.default.removeItem(at:url) }
             try data.write(to:url)
-            return try DjVuTools.render(url,page:(pdfPage ?? 0)+1,fullResolution:true)
+            return try DjVuTools.render(url,page:(pdfPage ?? 0)+1,fullResolution:true,thumbnailLimit:thumbnailLimit)
         }
         if data.starts(with: Data("%PDF-".utf8)) {
             guard let document = PDFDocument(data: data) else { throw ReaderFailure("PDF 无法读取。") }
-            return try image(document, at: pdfPage ?? 0)
+            return try image(document, at: pdfPage ?? 0, thumbnailLimit:thumbnailLimit)
         }
         let frame = pdfPage ?? 0
         if data.starts(with:[0xff,0xd8]), !completeJPEG(data) {throw ReaderFailure("JPEG 页面数据被截断或标记不完整。")}
@@ -112,8 +112,16 @@ enum PageDecoder {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, frame, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= 30_000, height <= 30_000, width * height <= 60_000_000,
-              let image = CGImageSourceCreateImageAtIndex(source, frame, [kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else { throw ReaderFailure("页面图像无法读取或尺寸超出限制。") }
+              width > 0, height > 0, width <= 30_000, height <= 30_000, width * height <= 60_000_000 else { throw ReaderFailure("页面图像无法读取或尺寸超出限制。") }
+        if let limit=thumbnailLimit {
+            let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:applyOrientation,
+                kCGImageSourceThumbnailMaxPixelSize:limit,kCGImageSourceShouldCacheImmediately:true]
+            guard let thumbnail=CGImageSourceCreateThumbnailAtIndex(source,frame,options as CFDictionary),
+                  CGImageSourceGetStatusAtIndex(source,frame) == .statusComplete else {throw ReaderFailure("缩略图解码失败。")}
+            return thumbnail
+        }
+        guard let image = CGImageSourceCreateImageAtIndex(source, frame, [kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else { throw ReaderFailure("页面图像无法读取或尺寸超出限制。") }
         guard CGImageSourceGetStatusAtIndex(source,frame) == .statusComplete else {throw ReaderFailure("页面图像不完整或解码失败。")}
         let orientation=properties[kCGImagePropertyOrientation] as? Int ?? 1
         if applyOrientation,(2...8).contains(orientation) {
@@ -123,11 +131,11 @@ enum PageDecoder {
         return image
     }
 
-    static func image(_ document: PDFDocument, at index: Int) throws -> CGImage {
+    static func image(_ document: PDFDocument, at index: Int, thumbnailLimit:Int? = nil) throws -> CGImage {
         guard !document.isLocked, let page = document.page(at: index) else { throw ReaderFailure("PDF 页面不存在或无法读取。") }
         let bounds = page.orientedCropSize
         guard bounds.width > 0, bounds.height > 0, bounds.width < 30_000, bounds.height < 30_000 else { throw ReaderFailure("PDF 页面尺寸异常。") }
-        let scale = min(4000 / max(bounds.width,bounds.height), max(2.0,2400 / max(bounds.width,bounds.height)))
+        let scale = thumbnailLimit.map { CGFloat($0) / max(bounds.width,bounds.height) } ?? min(4000 / max(bounds.width,bounds.height), max(2.0,2400 / max(bounds.width,bounds.height)))
         let width = max(1, Int(bounds.width * scale)), height = max(1, Int(bounds.height * scale))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ReaderFailure("PDF 页面渲染失败。") }

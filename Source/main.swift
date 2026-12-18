@@ -26,6 +26,8 @@ if args.count==4,args[1]=="--page-sequence" {
             case 8 where op.count==3 && (-1..<PageKey.prefixes.count).contains(op[2]):draft.mark([id],group:op[2]<0 ? nil:op[2])
             case 9,10:try draft.renumber(op[0]==9 ? .sorted:.inPlace,bodyStart:op.count==3 ? op[2]:1)
             case 11:draft.mark(draft.order,group:nil)
+            case 12 where op.count>=4 && op.dropFirst(3).allSatisfy({(1...draft.order.count).contains($0)}):
+                try draft.drop(Set(([id]+op.dropFirst(3).map{draft.order[$0-1]})),at:op[2])
             case 4 where op.count==4 && PageKey.prefixes.indices.contains(op[2]) && (0...999999).contains(op[3]):draft.recode([id],group:op[2],number:op[3])
             default:throw ReaderFailure("未知的页面调整。")
             }
@@ -282,10 +284,10 @@ if args.count == 4, args[1] == "--decode-page" {
     do { try PageDecoder.decodedData(Data(contentsOf: URL(fileURLWithPath: args[2]))).write(to: URL(fileURLWithPath: args[3])); exit(0) }
     catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
 }
-if args.count == 5, args[1] == "--render-page" {
+if args.count == 5, ["--render-page","--render-thumbnail"].contains(args[1]) {
     do {
         let book = try BookArchive(url: URL(fileURLWithPath: args[2]))
-        let image = try book.pageImage(at: (Int(args[3]) ?? 1) - 1)
+        let image = try book.pageImage(at: (Int(args[3]) ?? 1) - 1,thumbnailLimit:args[1]=="--render-thumbnail" ? 384:nil)
         guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw ReaderFailure("PNG 输出失败。") }
         try png.write(to: URL(fileURLWithPath: args[4])); exit(0)
     } catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }

@@ -388,6 +388,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     guard repair.didScan else { repairTick(); return }
                     guard let row = repair.findings.firstIndex(where:{$0.page == 14 && $0.suggestedGroup == 5 && $0.suggestedNumber == 441}) else { throw ReaderFailure("Automatic cross-type title finding missing: \(repair.findings.map(\.text))") }
                     guard try Data(contentsOf:reader.book!.url) == editedBytes else { throw ReaderFailure("Inspection modified book") }
+                    if repair.displayMode.selectedSegment==0 {
+                        repair.pageTable.selectRowIndexes(IndexSet([10,13]),byExtendingSelection:false)
+                        repair.displayMode.selectedSegment=1;repair.changeDisplay()
+                        repairTick();return
+                    }
+                    let grid=repair.grid
+                    guard grid.visibleItems().contains(where:{$0.view.subviews.compactMap{$0 as? NSImageView}.first?.image != nil}) else {repairTick();return}
+                    guard grid.selectionIndexes==IndexSet([10,13]),grid.visibleItems().count<50,
+                          repair.responds(to:NSSelectorFromString("collectionView:validateDrop:proposedIndexPath:dropOperation:")),
+                          repair.responds(to:NSSelectorFromString("collectionView:pasteboardWriterForItemAtIndexPath:")),
+                          repair.responds(to:NSSelectorFromString("collectionView:acceptDrop:indexPath:dropOperation:"))
+                    else {throw ReaderFailure("缩略图可见区域、拖放代理或选区错误")}
+                    try captureView(repair.window.contentView!,to:output.deletingPathExtension().appendingPathExtension("grid.png"))
+                    smokeChecks.append("长书切换缩略图，按可见范围显示并保留多选")
+                    let drag=RepairTestDrag()
+                    defer {drag.draggingPasteboard.releaseGlobally()}
+                    func dragPages(_ indexes:[Int],_ gap:Int,gridMode:Bool=true)->Bool {
+                        let board=drag.draggingPasteboard
+                        board.clearContents()
+                        drag.draggingSource=gridMode ? grid:repair.pageTable
+                        let writers=indexes.compactMap{gridMode ? repair.collectionView(grid,pasteboardWriterForItemAt:IndexPath(item:$0,section:0)):repair.tableView(repair.pageTable,pasteboardWriterForRow:$0)}
+                        guard writers.count==indexes.count,board.writeObjects(writers) else {return false}
+                        if gridMode {
+                            var path=IndexPath(item:gap,section:0) as NSIndexPath
+                            var op=NSCollectionView.DropOperation.before
+                            return repair.collectionView(grid,validateDrop:drag,proposedIndexPath:&path,dropOperation:&op) == .move &&
+                                repair.collectionView(grid,acceptDrop:drag,indexPath:path as IndexPath,dropOperation:op)
+                        }
+                        return repair.tableView(repair.pageTable,validateDrop:drag,proposedRow:gap,proposedDropOperation:.above) == .move &&
+                            repair.tableView(repair.pageTable,acceptDrop:drag,row:gap,dropOperation:.above)
+                    }
+                    repair.typeButtons[9]?.performClick(nil)
+                    let count=repair.sequence.order.count
+                    guard dragPages([13,10],count),Array(repair.sequence.order.suffix(2))==[10,13],
+                          grid.selectionIndexes==IndexSet([count-2,count-1]),repair.sequence.marks[10]==9,
+                          dragPages([count-2,count-1],count-1) else {throw ReaderFailure("分散拖至书末或原地放下失败")}
+                    repair.removeSelection()
+                    guard grid.selectionIndexes==IndexSet([10,13]),repair.sequence.order==Array(0..<count) else {throw ReaderFailure("撤销拖动失败")}
+                    repair.removeSelection()
+                    smokeChecks.append("缩略图分散多选拖至书末、原地松开、保留标记及撤销选区")
+                    grid.selectionIndexes=IndexSet([2,4])
+                    repair.collectionView(grid,didSelectItemsAt:grid.selectionIndexPaths)
+                    guard repair.pageTable.selectedRowIndexes==IndexSet([2,4]),dragPages([2,4],0),
+                          Array(repair.sequence.order.prefix(4))==[2,4,0,1] else {throw ReaderFailure("缩略图选区同步或向前拖动错误")}
+                    repair.displayMode.selectedSegment=0;repair.changeDisplay()
+                    guard repair.pageTable.selectedRowIndexes==IndexSet([0,1]) else {throw ReaderFailure("返回列表时选区丢失")}
+                    repair.removeSelection()
+                    repair.search.stringValue="fow";repair.filterRows()
+                    guard dragPages([0],7,gridMode:false),repair.sequence.order[13]==7,repair.sequence.order[14]==14 else {throw ReaderFailure("列表筛选拖动错误")}
+                    repair.removeSelection()
+                    guard try Data(contentsOf:reader.book!.url)==editedBytes else {throw ReaderFailure("拖动提前写书")}
+                    smokeChecks.append("缩略图移至开头、列表筛选后单页拖动、跨视图选区同步及原书不变")
                     repair.typeButtons[-2]?.performClick(nil)
                     func assign(_ id:Int,_ group:Int) {
                         repair.pageTable.selectRowIndexes(IndexSet(integer:id),byExtendingSelection:false)
@@ -920,4 +972,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         guard let cg = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { throw ReaderFailure("截图失败。") }
         try png.write(to: output)
     }
+}
+
+/// Exercise the real drag delegates without moving the user's mouse or using the general pasteboard.
+private final class RepairTestDrag:NSObject,NSDraggingInfo {
+    let draggingPasteboard=NSPasteboard.withUniqueName()
+    var draggingSource:Any?
+    var draggingDestinationWindow:NSWindow? {nil}
+    var draggingSourceOperationMask:NSDragOperation {.move}
+    var draggingLocation:NSPoint = .zero
+    var draggedImageLocation:NSPoint {.zero}
+    var draggedImage:NSImage? {nil}
+    var draggingSequenceNumber:Int {1}
+    var draggingFormation:NSDraggingFormation = .none
+    var animatesToDestination=false
+    var numberOfValidItemsForDrop=1
+    var springLoadingHighlight:NSSpringLoadingHighlight {.none}
+    func resetSpringLoading() {}
+    func slideDraggedImage(to screenPoint:NSPoint) {}
+    func enumerateDraggingItems(options:NSDraggingItemEnumerationOptions = [],for view:NSView?,classes classArray:[AnyClass],searchOptions:[NSPasteboard.ReadingOptionKey:Any] = [:],using block:@escaping (NSDraggingItem,Int,UnsafeMutablePointer<ObjCBool>)->Void) {}
 }
