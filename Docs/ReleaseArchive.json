@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.34.0",
+      "status": "original-release",
+      "sourceCommit": "ec206e4e4e346d4274e5dfb5a0d83c4db865cb4a",
+      "releaseId": 487691666,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.34.0",
+      "publishedAt": "2026-12-18T10:00:35Z",
+      "releaseNotes": "## 0.34.0 · 2026.12.18\n\n- 页面校对新增“列表／缩略图”切换，保留选区和右侧原图。缩略图按需加载，大小可调，图下显示物理页、类型、页号和原页位置。\n- 图像型 UVZ、ZIP、PDF 与 DjVu 可在两种视图直接拖动排序。支持单页、连续多页和分散多页，按书中顺序一起移动。仍可上移、下移或指定物理页。\n- 移动只改草稿。待编号的类型标记和书签跟随原图，撤销恢复页序和选区。确认“应用页面修改”后才写入。\n\n适用于 Apple 芯片 Mac，macOS 14 及以上。临时签名，未经 Apple 公证。建议应用修改前先备份。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.34.0-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "d6590dc27390d693dad9c00b33af317185789b9958ea7b72b413799f562f975e",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.0/UVZReaderLab-0.34.0-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.34.0-macOS-arm64.dmg",
+          "bytes": 13933617,
+          "sha256": "ce64589698384e2e3f52ef3c516511a78c5c1b6f102243ecdfac621317b09392",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.0/UVZReaderLab-0.34.0-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.34.0-verification.json",
+          "bytes": 2319,
+          "sha256": "055f1c766533f3ee07bf472cbbadb0548758a6f6eec37c406184f0cda3c5e4c5",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.0/UVZReaderLab-0.34.0-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.34.0.zip",
+          "bytes": 21338316,
+          "sha256": "a43430a25431c55e1ca58e5bae59311b0349ca916dba95df7054a15087202420",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.0/UVZReaderLab-0.34.0.zip"
+        }
+      ]
+    },
+    {
       "version": "0.33.0",
       "status": "original-release",
       "sourceCommit": "ae03131e878097f46a30a8d78a5071dc33cbca51",
