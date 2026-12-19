@@ -419,6 +419,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         return repair.tableView(repair.pageTable,validateDrop:drag,proposedRow:gap,proposedDropOperation:.above) == .move &&
                             repair.tableView(repair.pageTable,acceptDrop:drag,row:gap,dropOperation:.above)
                     }
+                    // Feed a stale proposed index while the cursor is over a different, visible tile.
+                    guard let frame=grid.layoutAttributesForItem(at:IndexPath(item:8,section:0))?.frame else {
+                        throw ReaderFailure("缩略图布局缺失")
+                    }
+                    let location=grid.convert(NSPoint(x:frame.minX+12,y:frame.midY),to:nil)
+                    guard let click=NSEvent.mouseEvent(with:.leftMouseDown,location:location,modifierFlags:.shift,
+                        timestamp:0,windowNumber:repair.window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1) else {
+                        throw ReaderFailure("无法生成连续选择事件")
+                    }
+                    grid.mouseDown(with:click)
+                    guard repair.pageTable.selectedRowIndexes==IndexSet(8...10) else {throw ReaderFailure("缩略图反向连选缺页")}
+                    drag.draggingDestinationWindow=repair.window;drag.draggingLocation=location
+                    guard dragPages([12,14],1),Array(repair.sequence.order[8...9])==[12,14] else {
+                        throw ReaderFailure("滚动后沿用旧插入位置")
+                    }
+                    drag.draggingDestinationWindow=nil
+                    repair.removeSelection()
+                    grid.selectionIndexes=IndexSet([10,13])
+                    repair.collectionView(grid,didSelectItemsAt:grid.selectionIndexPaths)
+                    smokeChecks.append("缩略图反向连续选取，拖放以当前指针位置为准")
                     repair.typeButtons[9]?.performClick(nil)
                     let count=repair.sequence.order.count
                     guard dragPages([13,10],count),Array(repair.sequence.order.suffix(2))==[10,13],
@@ -978,7 +998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 private final class RepairTestDrag:NSObject,NSDraggingInfo {
     let draggingPasteboard=NSPasteboard.withUniqueName()
     var draggingSource:Any?
-    var draggingDestinationWindow:NSWindow? {nil}
+    weak var draggingDestinationWindow:NSWindow?
     var draggingSourceOperationMask:NSDragOperation {.move}
     var draggingLocation:NSPoint = .zero
     var draggedImageLocation:NSPoint {.zero}

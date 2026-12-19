@@ -7,7 +7,9 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     let window = ChineseWindow(contentRect:NSRect(x:0,y:0,width:1220,height:850),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
     let pageTable = NSTableView(), findingTable = NSTableView()
     let displayMode=NSSegmentedControl(labels:["列表","缩略图"],trackingMode:.selectOne,target:nil,action:nil)
-    let grid=NSCollectionView()
+    let grid=ProofGrid()
+    private let edgeScroll=ProofEdgeScroll()
+    private var dropHint:(location:NSPoint,gap:Int)?
     private let gridScroll=NSScrollView(),listScroll=NSScrollView()
     private let tileLayout=NSCollectionViewFlowLayout()
     private let tileSize=NSSlider(value:112,minValue:98,maxValue:200,target:nil,action:nil)
@@ -439,7 +441,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         let changes = Array(pending.values)
         do { if useSequence {try draft.validate()} else {_ = try PageCorrectionPlan(book:book,changes:changes)} } catch { message.stringValue = error.localizedDescription; return }
-        thumbnailQueue.cancelAllOperations();previewQueue.cancelAllOperations()
+        edgeScroll.stop();thumbnailQueue.cancelAllOperations();previewQueue.cancelAllOperations()
         isSaving = true; scanButton.title="检查缺页与错编";saveButton.isEnabled = false; pageTable.isEnabled = false; findingTable.isEnabled = false; scanQueue.cancelAllOperations(); scanGeneration = UUID()
         message.stringValue = "正在校验图书并应用页面修改…"
         let backups = backup.state == .on, preserve = preserveDates.state == .on
@@ -459,7 +461,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             }
         }
     }
-    @objc func closeWindow() { guard !isSaving else { return }; closed = true; thumbnailQueue.cancelAllOperations(); proof.close(); scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
+    @objc func closeWindow() { guard !isSaving else { return }; closed = true; edgeScroll.stop();thumbnailQueue.cancelAllOperations(); proof.close(); scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { closeWindow(); return false }
 }
 
@@ -591,12 +593,14 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         tileSize.toolTip="缩略图大小";tileSize.setAccessibilityLabel("缩略图大小")
         tileSize.widthAnchor.constraint(equalToConstant:105).isActive=true
         selectionLabel.font = .systemFont(ofSize:12);selectionLabel.textColor = .secondaryLabelColor
+        selectionLabel.toolTip="拖动时，在页面区上下边缘停留可连续滚动。移回中间停止，按 Esc 取消拖动。"
         tileLayout.minimumLineSpacing=8;tileLayout.minimumInteritemSpacing=6
         tileLayout.sectionInset=NSEdgeInsets(top:9,left:9,bottom:9,right:9)
         tileLayout.itemSize=tileDimensions
         grid.collectionViewLayout=tileLayout;grid.isSelectable=true;grid.allowsMultipleSelection=true
         grid.register(ProofTile.self,forItemWithIdentifier:ProofTile.reuseID)
         grid.delegate=self;grid.dataSource=self
+        grid.rangeSelected={ [weak self] in self?.gridSelectionChanged() }
         gridScroll.documentView=grid;gridScroll.isHidden=true
         for scroll in [listScroll,gridScroll] {
             scroll.hasVerticalScroller=true;scroll.borderType = .bezelBorder
@@ -609,7 +613,7 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         guard extended else {return}
         for view:NSView in [pageTable,grid] {
             view.registerForDraggedTypes([Self.pageType])
-            view.toolTip="按住 ⌘ 点选多页，按住 ⇧ 连选。拖至插入线松开，按原顺序移动。"
+            view.toolTip="按住 ⌘ 点选多页，按住 ⇧ 连选。拖至上下边缘可滚动，在插入线处松开。"
         }
         for local in [true,false] {
             pageTable.setDraggingSourceOperationMask(local ? .move:[],forLocal:local)
@@ -631,6 +635,7 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         grid.scrollToItems(at:[IndexPath(item:first,section:0)],scrollPosition:.nearestHorizontalEdge.union(.nearestVerticalEdge))
     }
     @objc func changeDisplay() {
+        edgeScroll.stop()
         gridScroll.isHidden = !showingGrid;listScroll.isHidden=showingGrid;tileSize.isHidden = !showingGrid
         window.contentView?.layoutSubtreeIfNeeded()
         syncGrid(reveal:true)
@@ -652,6 +657,7 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         grid.reloadData()
         guard showingGrid else {return}
         grid.selectionIndexes=pageTable.selectedRowIndexes
+        grid.rangeAnchor=grid.selectionIndexes.first
         if reveal {revealGridSelection()}
     }
     private func gridSelectionChanged() {
@@ -699,6 +705,64 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
 }
 
 extension PageRepairWindow {
+    func tableView(_ tableView:NSTableView,draggingSession session:NSDraggingSession,willBeginAt screenPoint:NSPoint,forRowIndexes rowIndexes:IndexSet) {
+        if tableView===pageTable,canReorder {beginEdgeScroll(pageTable)}
+    }
+    func tableView(_ tableView:NSTableView,draggingSession session:NSDraggingSession,endedAt screenPoint:NSPoint,operation:NSDragOperation) {
+        edgeScroll.stop()
+    }
+    func collectionView(_ collectionView:NSCollectionView,draggingSession session:NSDraggingSession,willBeginAt screenPoint:NSPoint,forItemsAt indexPaths:Set<IndexPath>) {
+        if canReorder {beginEdgeScroll(grid)}
+    }
+    func collectionView(_ collectionView:NSCollectionView,draggingSession session:NSDraggingSession,endedAt screenPoint:NSPoint,dragOperation:NSDragOperation) {
+        edgeScroll.stop()
+    }
+    private func beginEdgeScroll(_ view:NSView) {
+        let normal=selectionLabel.stringValue
+        edgeScroll.start(view,update:{ [weak self,weak view] point in
+            guard let self,let view else {return}
+            guard let point,let gap=self.insertionGap(in:view,at:point) else {
+                self.dropHint=nil;self.selectionLabel.stringValue=normal;return
+            }
+            self.dropHint=(point,gap)
+            let text=gap<self.rows.count ? "插至第 \((self.positions[self.rows[gap]] ?? gap)+1) 页前":"插至结果末尾"
+            if self.selectionLabel.stringValue != text {self.selectionLabel.stringValue=text}
+        })
+    }
+
+    // Drag destinations supplied by AppKit can describe the old viewport
+    // after scrolling under a stationary pointer. Use the same hit test
+    // for feedback and mouse-up, including the spaces between tiles.
+    private func insertionGap(in view:NSView,at location:NSPoint)->Int? {
+        guard !rows.isEmpty else {return nil}
+        let point=view.convert(location,from:nil)
+        if view===pageTable {
+            let row=pageTable.row(at:point)
+            guard rows.indices.contains(row) else {return point.y<0 ? 0:rows.count}
+            return row+(point.y>=pageTable.rect(ofRow:row).midY ? 1:0)
+        }
+        let band=NSRect(x:0,y:point.y-tileLayout.itemSize.height,width:grid.bounds.width,height:tileLayout.itemSize.height*2)
+        let cells=tileLayout.layoutAttributesForElements(in:band).filter{$0.representedElementCategory == .item}
+        guard let nearest=cells.min(by:{abs($0.frame.midY-point.y)<abs($1.frame.midY-point.y)}) else {
+            return point.y<tileLayout.sectionInset.top ? 0:rows.count
+        }
+        let line=cells.filter{abs($0.frame.midY-nearest.frame.midY)<1}.sorted{$0.frame.midX<$1.frame.midX}
+        if let next=line.first(where:{$0.frame.midX>point.x})?.indexPath {return next.item}
+        return line.last?.indexPath.map{$0.item+1}
+    }
+    private func currentGap(_ info:NSDraggingInfo,in view:NSView,fallback:Int)->Int {
+        guard info.draggingDestinationWindow===window else {return fallback}
+        return insertionGap(in:view,at:info.draggingLocation) ?? fallback
+    }
+    // A final native scroll can arrive between the last frame and mouse-up.
+    // Honor the displayed target when the pointer stayed at the same place.
+    private func acceptGap(_ info:NSDraggingInfo,in view:NSView,fallback:Int)->Int {
+        if let hint=dropHint,info.draggingDestinationWindow===window,
+           abs(hint.location.x-info.draggingLocation.x)<1,abs(hint.location.y-info.draggingLocation.y)<1 {
+            return hint.gap
+        }
+        return currentGap(info,in:view,fallback:fallback)
+    }
     private var canReorder:Bool {extended && !isSaving && !closed}
     private func pageWriter(at index:Int)->NSPasteboardWriting? {
         guard canReorder,rows.indices.contains(index) else {return nil}
@@ -715,14 +779,12 @@ extension PageRepairWindow {
     }
     func tableView(_ tableView:NSTableView,validateDrop info:NSDraggingInfo,proposedRow row:Int,proposedDropOperation operation:NSTableView.DropOperation)->NSDragOperation {
         guard tableView===pageTable,localDrag(info,from:pageTable),(0...rows.count).contains(row) else {return []}
-        if operation == .on,rows.indices.contains(row) {
-            let below=pageTable.convert(info.draggingLocation,from:nil).y >= pageTable.rect(ofRow:row).midY
-            pageTable.setDropRow(row+(below ? 1:0),dropOperation:.above)
-        }
+        let gap=currentGap(info,in:pageTable,fallback:row)
+        pageTable.setDropRow(gap,dropOperation:.above)
         return .move
     }
     func tableView(_ tableView:NSTableView,acceptDrop info:NSDraggingInfo,row:Int,dropOperation:NSTableView.DropOperation)->Bool {
-        tableView===pageTable && localDrag(info,from:pageTable) && dropPages(info.draggingPasteboard,at:row)
+        tableView===pageTable && localDrag(info,from:pageTable) && dropPages(info.draggingPasteboard,at:acceptGap(info,in:pageTable,fallback:row))
     }
     func collectionView(_ collectionView:NSCollectionView,pasteboardWriterForItemAt indexPath:IndexPath)->NSPasteboardWriting? {
         pageWriter(at:indexPath.item)
@@ -730,19 +792,17 @@ extension PageRepairWindow {
     func collectionView(_ collectionView:NSCollectionView,validateDrop info:NSDraggingInfo,proposedIndexPath path:AutoreleasingUnsafeMutablePointer<NSIndexPath>,dropOperation operation:UnsafeMutablePointer<NSCollectionView.DropOperation>)->NSDragOperation {
         let index=path.pointee as IndexPath
         guard localDrag(info,from:grid),index.count==2,index.section==0,(0...rows.count).contains(index.item) else {return []}
-        if operation.pointee == .on,index.item<rows.count,let frame=grid.layoutAttributesForItem(at:index)?.frame,
-           grid.convert(info.draggingLocation,from:nil).x >= frame.midX {
-            path.pointee=IndexPath(item:index.item+1,section:0) as NSIndexPath
-        }
+        let gap=currentGap(info,in:grid,fallback:index.item)
+        path.pointee=IndexPath(item:gap,section:0) as NSIndexPath
         operation.pointee = .before
         return .move
     }
     func collectionView(_ collectionView:NSCollectionView,acceptDrop info:NSDraggingInfo,indexPath:IndexPath,dropOperation:NSCollectionView.DropOperation)->Bool {
-        localDrag(info,from:grid) && indexPath.section==0 && dropPages(info.draggingPasteboard,at:indexPath.item)
+        localDrag(info,from:grid) && indexPath.section==0 && dropPages(info.draggingPasteboard,at:acceptGap(info,in:grid,fallback:indexPath.item))
     }
-    // AppKit reports the gap before removing the dragged pages. PageSequence
-    // takes the final physical index of the first moved page, even when filtered.
+    // Translate the visible gap to the full draft before lifting the dragged pages.
     private func dropPages(_ pasteboard:NSPasteboard,at gap:Int)->Bool {
+        edgeScroll.stop()
         guard canReorder,(0...rows.count).contains(gap),let last=rows.last,
               let items=pasteboard.pasteboardItems,!items.isEmpty else {return false}
         let ids=Set(items.compactMap{$0.string(forType:Self.pageType).flatMap(Int.init)})
@@ -758,5 +818,78 @@ extension PageRepairWindow {
             message.stringValue=error.localizedDescription;message.textColor = .systemRed
             return false
         }
+    }
+}
+
+
+// NSCollectionView may extend a selection by only the clicked item.
+// Match Finder's contiguous Shift-click behavior across rows of thumbnails.
+final class ProofGrid:NSCollectionView {
+    override func wantsPeriodicDraggingUpdates()->Bool {true}
+    var rangeAnchor:Int?
+    var rangeSelected:(()->Void)?
+    override func mouseDown(with event:NSEvent) {
+        let point=convert(event.locationInWindow,from:nil)
+        if let item=indexPathForItem(at:point)?.item {
+            if event.modifierFlags.contains(.shift),let anchor=rangeAnchor ?? selectionIndexes.first,
+               anchor<numberOfItems(inSection:0) {
+                window?.makeFirstResponder(self)
+                let range=IndexSet(integersIn:min(anchor,item)...max(anchor,item))
+                selectionIndexes=event.modifierFlags.contains(.command) ? selectionIndexes.union(range):range
+                rangeSelected?()
+                return
+            }
+            rangeAnchor=item
+        } else {rangeAnchor=nil}
+        super.mouseDown(with:event)
+    }
+}
+
+/// A stationary pointer may stop receiving drag updates, especially under
+/// the table header. Add only the distance AppKit did not already scroll.
+private final class ProofEdgeScroll {
+    private var timer:Timer?
+    private weak var document:NSView?
+    private var previousY:CGFloat=0
+    private var previousTime:TimeInterval=0
+    private var direction:CGFloat=0
+    private var entered:TimeInterval=0
+    private var feedback:((NSPoint?)->Void)?
+    func start(_ view:NSView,update:@escaping (NSPoint?)->Void) {
+        stop()
+        feedback=update
+        document=view;previousY=view.visibleRect.minY
+        previousTime=ProcessInfo.processInfo.systemUptime
+        let clock=Timer(timeInterval:1.0/30,repeats:true) { [weak self] _ in self?.tick() }
+        timer=clock
+        RunLoop.main.add(clock,forMode:.common)
+    }
+    func stop() {
+        timer?.invalidate();timer=nil;document=nil;direction=0
+        feedback?(nil);feedback=nil
+    }
+    deinit {timer?.invalidate()}
+    private func tick() {
+        guard let view=document,let window=view.window,window.isVisible,
+              NSEvent.pressedMouseButtons & 1 != 0 else {timer?.invalidate();timer=nil;return}
+        let now=ProcessInfo.processInfo.systemUptime,dt=min(now-previousTime,0.06)
+        defer {previousTime=now;previousY=view.visibleRect.minY}
+        let location=window.mouseLocationOutsideOfEventStream
+        let point=view.convert(location,from:nil)
+        let rect=view.visibleRect,band=min(44,rect.height/4)
+        defer {feedback?(rect.contains(point) ? location:nil)}
+        guard band>0,point.x>=rect.minX,point.x<=rect.maxX,
+              point.y>=rect.minY-28,point.y<=rect.maxY+12 else {direction=0;return}
+        let top=point.y-rect.minY,bottom=rect.maxY-point.y
+        let sign:CGFloat=top<band ? -1:(bottom<band ? 1:0)
+        if sign != direction {direction=sign;entered=now}
+        guard sign != 0,now-entered>0.16 else {return}
+        let depth=1-max(0,min(top,bottom))/band
+        let distance=(110+560*depth)*dt
+        let remaining=distance-max(0,(rect.minY-previousY)*sign)
+        guard remaining>0 else {return}
+        var origin=rect.origin
+        origin.y=min(max(0,view.bounds.height-rect.height),max(0,rect.minY+sign*remaining))
+        if origin.y != rect.minY {view.scroll(origin)}
     }
 }
