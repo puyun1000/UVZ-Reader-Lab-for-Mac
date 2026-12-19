@@ -280,8 +280,8 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         listHint.textColor = .secondaryLabelColor
         listHint.font = .systemFont(ofSize: 11)
         onlineButton.target=self;onlineButton.action = #selector(searchList)
-        onlineButton.toolTip="依次向读秀提交书单中各书的 ISBN 或书名，自动补齐可确认的空白项，不改原文件"
-        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(),onlineButton, button("核对与导入…", #selector(openCatalog)), button("展开书单", #selector(toggleBookList))])
+        onlineButton.toolTip="逐本按出版地推荐，或统一使用指定来源。仅提交 ISBN 或书名。"
+        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(),sourcePicker,onlineButton, button("核对与导入…", #selector(openCatalog)), button("展开书单", #selector(toggleBookList))])
         formatRow.spacing = 6
         let books = verticalStack([formatRow, list], spacing: 6)
         list.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -486,7 +486,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     }
     @objc func rescanFolder() { if let folder,!isApplying { loadFolder(folder) } }
     func loadFolder(_ url: URL) {
-        pendingSearch=[];cancelLookup();onlineButton.title="读秀检索书单"
+        pendingSearch=[];cancelLookup();onlineButton.title="检索书单"
         catalog?.close()
         guard !isApplying, !bookmarkFlowActive else { return }; stopAnalysis(); folder = url; folderLabel.stringValue = url.path; folderLabel.toolTip = url.path
         items = []; selectedIndex = nil; planIssues = [:]; lastPages = [:]; table.reloadData(); loadDetails()
@@ -855,17 +855,18 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let controller = NamingSourceWindow(url:items[index].url,proposal:proposal); sourceWindow = controller
         controller.onClosed = { [weak self] in self?.sourceWindow = nil }; controller.show(on:window)
     }
-    private let onlineButton=NSButton(title:"读秀检索书单",target:nil,action:nil)
+    private let sourcePicker=SourcePicker()
+    private let onlineButton=NSButton(title:"检索书单",target:nil,action:nil)
     private var onlineTask:Task<Void,Never>?
     private var pendingSearch=[Int]()
     private func cancelLookup(){
         guard let onlineTask else {return}
-        onlineTask.cancel();CatalogBrowser.shared.cancel(window)
+        onlineTask.cancel();CatalogSource.cancel(window)
         finishLookup()
     }
     private func finishLookup(){
         onlineTask=nil
-        onlineButton.title=pendingSearch.isEmpty ? "读秀检索书单":"继续检索"
+        onlineButton.title=pendingSearch.isEmpty ? "检索书单":"继续检索"
         updateControls()
     }
     @objc func searchList(){
@@ -875,10 +876,12 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         window.makeFirstResponder(nil)
         if pendingSearch.isEmpty {pendingSearch=Array(items.indices.reversed())}
         let total=pendingSearch.count
+        let choice=sourcePicker.source
         onlineButton.title="暂停检索"
         onlineTask=Task { @MainActor [weak self] in
             guard let self else {return}
             var filled=0,review=0,skipped=0,empty=0
+            var unavailable=Set<CatalogSource>()
             defer {if !Task.isCancelled {self.finishLookup()}}
             while let i=self.pendingSearch.last,!Task.isCancelled,!self.closed {
                 let item=self.items[i]
@@ -889,9 +892,18 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                     item.lookupStatus="缺检索词";skipped+=1;self.pendingSearch.removeLast()
                     self.reloadRows(IndexSet(integer:i));continue
                 }
-                let prefix="读秀 \(total-self.pendingSearch.count+1)/\(total) · "
+                guard let site=choice.resolve(old) else {
+                    item.lookupStatus="待选来源";review+=1;self.pendingSearch.removeLast()
+                    self.reloadRows(IndexSet(integer:i));continue
+                }
+                item.catalogRows=[]
+                if unavailable.contains(site) {
+                    item.lookupStatus=site.rawValue+" · 暂停";review+=1;self.pendingSearch.removeLast()
+                    self.reloadRows(IndexSet(integer:i));continue
+                }
+                let prefix=site.rawValue+" \(total-self.pendingSearch.count+1)/\(total) · "
                 do {
-                    let hits=try await CatalogBrowser.shared.search(old,on:self.window){self.note.stringValue=prefix+$0}
+                    let hits=try await site.search(old,on:self.window){self.note.stringValue=prefix+$0}
                     guard !Task.isCancelled,!self.closed,self.items.indices.contains(i),self.items[i]===item else {return}
                     self.pendingSearch.removeLast()
                     item.catalogRows=hits.records
@@ -908,8 +920,14 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                         if !values.isEmpty {filled+=1}
                         if self.selectedItem===item {self.loadDetails()}
                     } else {review+=1;item.lookupStatus="核对题录"}
+                    item.lookupStatus=site.rawValue+" · "+(item.lookupStatus ?? "")
                     self.reloadRows(IndexSet(integer:i))
                 } catch {
+                    if !Task.isCancelled,!site.duxiu,!(error is CancellationError) {
+                        if error is SiteBrowser.AccessIssue || error is URLError {unavailable.insert(site)}
+                        item.lookupStatus=site.rawValue+" · 待核对";review+=1;self.pendingSearch.removeLast()
+                        self.reloadRows(IndexSet(integer:i));continue
+                    }
                     if !Task.isCancelled {self.note.stringValue=prefix+(error is CancellationError ? "已暂停，可继续检索。":error.localizedDescription)}
                     return
                 }
@@ -925,7 +943,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
             note.stringValue="请先选择已分析且尚未保存的图书。";return
         }
         window.makeFirstResponder(nil)
-        let controller=CatalogWindow(fields:before,title:item.url.lastPathComponent,isBatch:true)
+        let controller=CatalogWindow(fields:before,title:item.url.lastPathComponent,isBatch:true,source:sourcePicker.source)
         controller.onApply={ [weak self,weak item] values in
             guard let self,let item,!self.closed,!self.isApplying,self.selectedItem===item,item.proposal?.metadata==before,item.outcome==nil else {return false}
             for (k,v) in values { self.updateField(k,value:v,reflectEditor:true) }
@@ -1105,6 +1123,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let count = items.filter { $0.included && $0.proposal != nil && $0.outcome == nil }.count
         inclusionSummary.stringValue = "共 \(items.count) 本 · 已勾选 \(count) 本"
         applyButton.title = count == 0 ? "保存并改名" : "保存并改名 \(count) 本"
+        sourcePicker.isEnabled=onlineTask==nil && !isApplying
         onlineButton.isEnabled = !isAnalysing && !isApplying && !bookmarkFlowActive && !items.isEmpty
         applyButton.isEnabled = onlineTask==nil && !isAnalysing && !isApplying && !bookmarkFlowActive && count > 0
         supplementButton.isEnabled = onlineTask==nil && selectedIndex != nil && !isAnalysing && !isApplying && !bookmarkFlowActive

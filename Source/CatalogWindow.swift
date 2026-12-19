@@ -6,6 +6,8 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
     typealias Fields = CatalogRecord.Fields
     let window=ChineseWindow(contentRect:NSRect(x:0,y:0,width:880,height:600),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
     private let original:Fields
+    let picker=SourcePicker()
+    private let recommendation=NSTextField(labelWithString:"")
     private let query=CenteredTextField()
     private let results=NSPopUpButton()
     let list=NSScrollView()
@@ -28,7 +30,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
             view.trailingAnchor.constraint(equalTo:box.trailingAnchor,constant:-18),
             view.topAnchor.constraint(equalTo:box.topAnchor,constant:16),view.bottomAnchor.constraint(equalTo:box.bottomAnchor,constant:-16)])
     }
-    init(fields:Fields,title:String,isBatch:Bool=false) {
+    init(fields:Fields,title:String,isBatch:Bool=false,source:CatalogSource = .automatic) {
         original=fields
         super.init()
         window.title="检索与导入题录 — "+title;window.isReleasedWhenClosed=false;window.delegate=self
@@ -38,7 +40,13 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         query.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         search.target=self;search.action = #selector(online)
         query.target=self;query.action = #selector(online)
-        let top=NamingFormLayout.row([query,search,NSButton(title:"浙图网页…",target:self,action:#selector(browse)),
+        picker.source=source
+        picker.target=self;picker.action = #selector(changeSite)
+        recommendation.stringValue=CatalogSource.recommendation(fields).1
+        recommendation.textColor = .secondaryLabelColor
+        recommendation.lineBreakMode = .byTruncatingTail
+        let routing=NamingFormLayout.row([NSTextField(labelWithString:"检索来源"),picker,recommendation,NSView()])
+        let top=NamingFormLayout.row([query,search,NSButton(title:"检索网页…",target:self,action:#selector(browse)),
             NSButton(title:"粘贴题录",target:self,action:#selector(pasteRecord)),
             NSButton(title:"导入文件…",target:self,action:#selector(openFile))])
         results.target=self;results.action = #selector(render)
@@ -59,21 +67,27 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         batch.target=self;batch.action = #selector(matchBatch);batch.isHidden = !isBatch;batch.isEnabled=false
         let cancel=NSButton(title:"取消",target:self,action:#selector(close));cancel.keyEquivalent="\u{1b}"
         let footer=NamingFormLayout.row([batch,NSView(),cancel,apply])
-        let stack=NamingFormLayout.column([top,message,results,header,list,status,footer],spacing:12)
+        let stack=NamingFormLayout.column([routing,top,message,results,header,list,status,footer],spacing:12)
         Self.embed(stack,in:window)
     }
     func show(on parent:NSWindow){NativeDialog.present(window,on:parent)}
+    @objc private func changeSite(){
+        cancelSearch()
+        _=beginImport()
+        message.stringValue="点击检索读取候选，或打开检索网页选定版本。"
+    }
     @objc private func online(){
         if lookup != nil {cancelSearch();message.stringValue="已停止检索";return}
         let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !term.isEmpty else {status.stringValue="请填写 ISBN 或书名";return}
+        guard let source=picker.source.resolve(original) else {message.stringValue="请先在上方指定检索来源。";return}
         let id=beginImport()
         usedBrowser=true;search.title="停止"
         lookup=Task { @MainActor [weak self] in
             guard let self else {return}
             defer {if self.importID==id {self.lookup=nil;self.search.title="检索"}}
             do {
-                let hits=try await CatalogBrowser.shared.search(self.original,on:self.window,query:term){ self.message.stringValue=$0 }
+                let hits=try await source.search(self.original,on:self.window,query:term){ self.message.stringValue=$0 }
                 guard self.importID==id,!Task.isCancelled else {return}
                 self.load(hits.records)
             } catch {
@@ -83,12 +97,23 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
     }
     private func cancelSearch(){
         lookup?.cancel();lookup=nil;search.title="检索"
-        if usedBrowser {CatalogBrowser.shared.cancel(window)}
+        if usedBrowser {CatalogSource.cancel(window)}
     }
     @objc private func browse(){
         cancelSearch()
         usedBrowser=true
-        do {try CatalogBrowser.shared.browse(on:window){[weak self] in self?.load($0)}}
+        let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let source=picker.source.resolve(original) else {message.stringValue="请先指定检索来源。";return}
+        guard source.duxiu || !term.isEmpty else {message.stringValue="请填写 ISBN 或书名。";return}
+        let token=UUID();importID=token
+        let consume:([CatalogRecord])->Void={ [weak self] rows in
+            guard let self,self.importID==token else {return}
+            self.load(rows)
+        }
+        do {
+            if source.duxiu {try CatalogBrowser.shared.browse(on:window,source:source,receive:consume)}
+            else {try SiteBrowser.shared.browse(source,term:term,parent:window,receive:consume)}
+        }
         catch {status.stringValue=error.localizedDescription}
     }
     @objc private func pasteRecord(){

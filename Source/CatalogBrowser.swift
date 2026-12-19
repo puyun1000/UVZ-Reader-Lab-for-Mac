@@ -210,6 +210,9 @@ extension CatalogPage {
 final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDelegate {
     static let shared=CatalogBrowser()
     static let portal=URL(string:"https://www.zjlib.cn/resource/digital")!
+    private var startingAfter = -1
+    private var route=CatalogSource.zhejiang
+    private let homeButton=NSButton(title:"浙图资源",target:nil,action:nil)
     private let store=WKWebsiteDataStore(forIdentifier:UUID(uuidString:"9C4E84E8-46AE-4D62-98EC-E4545AD065A2")!)
     private let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1080,height:720),styleMask:[.titled,.resizable,.closable],backing:.buffered,defer:false)
     private let status=NSTextField(labelWithString:"")
@@ -235,15 +238,16 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         window.minSize=NSSize(width:760,height:520)
         status.lineBreakMode = .byTruncatingTail
         status.textColor = .secondaryLabelColor
+        homeButton.target=self;homeButton.action = #selector(home)
         read.target=self;read.action = #selector(readPage)
         stop.target=self;stop.action = #selector(close)
         let controls=NamingFormLayout.row([NSButton(title:"后退",target:self,action:#selector(back)),
-            NSButton(title:"浙图资源",target:self,action:#selector(home)),NSView(),read,stop])
+            homeButton,NSView(),read,stop])
         let footer=NamingFormLayout.row([status,NSView(),NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
         CatalogWindow.embed(NamingFormLayout.column([controls,web,footer],spacing:10),in:window)
         window.contentView?.layoutSubtreeIfNeeded()
     }
-    @objc private func home(){failure=nil;web.load(URLRequest(url:Self.portal))}
+    @objc private func home(){failure=nil;web.load(URLRequest(url:route.queryURL("") ?? Self.portal))}
     @objc private func back(){if web.canGoBack {web.goBack()}}
     @objc private func clearSession(){
         clearing=true;close()
@@ -266,20 +270,25 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         web?.configuration.preferences.inactiveSchedulingPolicy = .throttle
     }
     func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
-    private func reserve(_ parent:NSWindow) throws ->Int {
+    private func reserve(_ parent:NSWindow,source:CatalogSource) throws ->Int {
         guard !clearing,owner==nil else {
             if window.isVisible {window.makeKeyAndOrderFront(nil)}
             throw ReaderFailure(clearing ? "正在清除登录状态，请稍后重试。" : "另一个窗口正在使用读秀，请先完成或停止检索。")
         }
+        guard source.duxiu else {throw ReaderFailure("请选择读秀入口。")}
+        let changed=source != route
+        route=source
+        homeButton.title=source == .zhejiang ? "浙图资源":"读秀官网"
         generation+=1;owner=parent
         web.configuration.preferences.inactiveSchedulingPolicy = .none
-        if web.url==nil || failure != nil || !isBook {home()}
+        startingAfter = -1
+        if changed || web.url==nil || failure != nil || !isBook {startingAfter=committed;home()}
         return generation
     }
-    func browse(on parent:NSWindow, receive:@escaping ([CatalogRecord])->Void) throws {
-        _=try reserve(parent)
+    func browse(on parent:NSWindow,source:CatalogSource = .zhejiang,receive:@escaping ([CatalogRecord])->Void) throws {
+        _=try reserve(parent,source:source)
         manual=receive;read.isHidden=false;stop.title="关闭"
-        present("在图书列表或单本详情页点击“采用本页题录”。")
+        present(route == .carsi ? "在读秀官网点 CARSI 登录并选择所属机构。进入详情后采用题录。":"在图书列表或单本详情页点击“采用本页题录”。")
     }
     private var isBook:Bool {
         guard let u=web?.url,u.scheme=="https",let h=u.host?.lowercased() else {return false}
@@ -310,7 +319,8 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
             }
         }
         guard let url=action.request.url,url.scheme=="https",url.user==nil,url.password==nil,url.port==nil,let h=url.host?.lowercased(),
-              ["zjlib.cn","duxiu.com","chaoxing.com","superlib.net"].contains(where:{h==$0 || h.hasSuffix("."+$0)}) else {
+              ["zjlib.cn","duxiu.com","chaoxing.com","superlib.net"].contains(where:{h==$0 || h.hasSuffix("."+$0)}) ||
+                (route == .carsi && (h.hasSuffix(".carsi.edu.cn") || (window.isVisible && h.hasSuffix(".edu.cn")))) else {
             status.stringValue="此跳转不在支持范围内。可从系统浏览器导入题录。"
             decisionHandler(.cancel);return
         }
@@ -379,12 +389,12 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         return nil
     }
 
-    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,
+    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,source:CatalogSource = .zhejiang,
                            progress:@escaping(String)->Void) async throws ->CatalogHits {
         try Task.checkCancellation()
         let terms=query.map{[$0]} ?? CatalogHits.terms(fields)
         guard !terms.isEmpty,!terms[0].isEmpty else {throw ReaderFailure("请先填写有效 ISBN 或书名。")}
-        let id=try reserve(parent)
+        let id=try reserve(parent,source:source)
         defer {if id==generation {hide();owner=nil;web.configuration.preferences.inactiveSchedulingPolicy = .throttle}}
         read.isHidden=true;stop.title="停止检索"
         for term in terms {
@@ -425,7 +435,8 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     @MainActor private func lookup(_ term:String,id:Int,progress:@escaping(String)->Void) async throws -> CatalogHits {
         if Date().timeIntervalSince(lastQuery)<1.6 {try await Task.sleep(nanoseconds:1_600_000_000)}
         try validate(id)
-        let data=try await waitPage(term,id:id,after:-1,mode:"submit",progress:progress)
+        let after=startingAfter;startingAfter = -1
+        let data=try await waitPage(term,id:id,after:after,mode:"submit",progress:progress)
         try validate(id)
         if data["state"] as? String=="empty" {return CatalogHits(records:[])}
         let rows=try CatalogPage.records(data)
@@ -444,6 +455,12 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                 throw ReaderFailure(failure!)
             }
             if committed>previous,web.url != nil {
+                if route == .carsi,!isBook,web.url?.host?.hasSuffix(".edu.cn")==true {
+                    present("请在所属机构完成登录，返回读秀后自动继续。")
+                    deadline=Date().addingTimeInterval(35)
+                    try await Task.sleep(nanoseconds:700_000_000)
+                    continue
+                }
                 let version=committed
                 let args:[String:Any]=["term":term,"field":CatalogRecord.isbn(term)==nil ? "slt1":"slt0",
                     "mode":phase,"isBook":isBook,"canEnter":!entered]
@@ -451,13 +468,13 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                 try validate(id)
                 switch state as? String {
                 case "expired":
-                    guard !didRecover else {throw ReaderFailure("授权已失效，请从浙图网页重新登录。")}
+                    guard !didRecover else {throw ReaderFailure("授权已失效，请从所选入口重新登录。")}
                     didRecover=true;entered=false;phase="submit";previous=committed;home()
                 case "entered": entered=true
                 case "verify","login":
                     let login=state as? String=="login"
                     if !waiting {
-                        let text=login ? "请在浙图页面登录，完成后自动继续。" : "请在网页完成验证后继续。"
+                        let text=login ? (route == .carsi ? "点击 CARSI 登录，选择所属机构。登录后自动继续。":"请在所选入口登录，完成后自动继续。") : "请在网页完成验证后继续。"
                         present(text);progress(text);waiting=true
                     }
                     deadline=Date().addingTimeInterval(35);entered=false

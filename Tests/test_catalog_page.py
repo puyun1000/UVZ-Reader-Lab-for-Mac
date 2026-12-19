@@ -9,8 +9,9 @@ with tempfile.TemporaryDirectory(prefix="catalog-dom-") as td:
     source = Path(td) / "Page.swift"
     program = Path(td) / "fixture"
     code = (root / "Source/CatalogBrowser.swift").read_text()
-    source.write_text(code.split("extension CatalogPage {", 1)[0])
+    site = (root / "Source/RegionalCatalog.swift").read_text()
+    source.write_text(code.split("extension CatalogPage {", 1)[0] + site[site.index("enum SitePage {"):site.index("/// An isolated")])
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", source,
                     root / "Tests/CatalogPageTests.swift", "-o", program], check=True)
     subprocess.run([program], check=True, timeout=20)
-print(json.dumps({"passed": 1, "checks": ["读秀详情字段和同册链接"]}, ensure_ascii=False))
+print(json.dumps({"passed": 10, "checks": ["读秀详情字段和同册链接","国图","豆瓣","孔网","台湾国图","香港公图","日本国会图书馆","美国国会图书馆","建议改词","验证中止"]}, ensure_ascii=False))

@@ -20,12 +20,43 @@ import AppKit
         web.loadHTMLString(html,baseURL:URL(string:"https://book.duxiu.com/bookDetail.jsp?dxNumber=000000123456")!)
     }
     func webView(_ webView:WKWebView,didFinish navigation: WKNavigation!) {
+        if web.url?.host != "book.duxiu.com" {inspectSite();return}
         web.callAsyncJavaScript("return "+CatalogPage.inspect,arguments:[:],in:nil,in:.defaultClient){r in
             do {
                 let value=try r.get() as? [String:Any]
                 guard let row=(value?["rows"] as? [[String:Any]])?.first,let fields=row["fields"] as? [String:String],fields["作者"]=="张三主编",fields["出版社"]=="北京：甲社",fields["出版日期"]=="2019.01",fields["ISBN"]=="978-0-306-40615-7",fields["中图法分类号"]=="K294.11-53",fields["参考文献格式"]=="例子[M]",row["ss"] as? [String]==["12345678"],value?["trial"] as? Bool==true else {exit(1)}
-                exit(0)
+                self.nextPage()
             } catch {print(error);exit(1)}
+        }
+    }
+    let fixtures:[(String,String,[String:String])]=[
+        ("meta.nlc.cn/v2/detail/1","测试书<br>著者：甲编著<br>出版社：甲社<br>ISBN：9787539135601<br>馆藏分布",["书名":"测试书","作者":"甲编著","ISBN":"9787539135601"]),
+        ("book.douban.com/subject/1/","<h1>甲</h1><div id='info'>副标题: 乙<br>作者: 丙<br>出版年: 2020-12</div>",["书名":"甲：乙","作者":"丙","出版日期":"2020-12"]),
+        ("item.kongfz.com/item/book/1","<h1>甲</h1>作者: 乙 著<br>定价: 38.00<br>101人买过<br>定价: 8.00",["书名":"甲","原书定价":"38.00"]),
+        ("isbn.ncl.edu.tw/NEW_ISBNNet/main_DisplayRecord.php","<table><tr><td>書名</td><td>甲</td></tr><tr><td>9789573342229</td><td>352頁</td><td>平裝</td><td>114/01</td><td>NT$540</td><td>初版</td></tr></table>",["书名":"甲","出版日期":"2025.01","原书定价":"NT$540","页数":"352"]),
+        ("webcat.hkpl.gov.hk/lib/item","甲 / 乙<br>出版地<br>[香港] :<br>標準號碼<br>9780141387451",["书名":"甲","作者":"乙","出版地":"香港","ISBN":"9780141387451"]),
+        ("ndlsearch.ndl.go.jp/books/1","タイトル<br>甲<br>著者・編者<br>乙 著<br>ISBN<br>4-10-101001-3<br>ページ数・大きさ等<br>610p",["书名":"甲","ISBN":"4-10-101001-3","页数":"610"]),
+        ("search.catalog.loc.gov/instances/1","Book<br>Title.<br>Publisher<br>Press, Boston<br>Published: 2020<br>Physical description<br>126 pages",["书名":"Title","出版地":"Boston","出版日期":"2020","页数":"126"]),
+        ("webcat.hkpl.gov.hk/search/query","系統建議使用 9780141387451",["state":"empty"]),
+        ("book.douban.com/subject/1/","<input type='password'>请登录",["state":"verify"])
+    ]
+    var index=0
+    func nextPage(){
+        guard index<fixtures.count else {exit(0)}
+        let entry=fixtures[index]
+        web.loadHTMLString(entry.1,baseURL:URL(string:"https://"+entry.0)!)
+    }
+    func inspectSite(){
+        let entry=fixtures[index]
+        web.callAsyncJavaScript("return "+SitePage.inspect,arguments:[:],in:nil,in:.defaultClient){r in
+            guard let result=(try? r.get()) as? [String:Any] else {print(entry.0);exit(1)}
+            let fields=result["fields"] as? [String:String]
+            for (key,value) in entry.2 {
+                guard key=="state" ? (result[value] as? Bool)==true : fields?[key]==value else {
+                    print(entry.0,key,result);exit(1)
+                }
+            }
+            self.index+=1;self.nextPage()
         }
     }
 }

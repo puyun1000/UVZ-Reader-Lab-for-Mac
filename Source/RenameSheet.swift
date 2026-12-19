@@ -85,8 +85,8 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         recognizeButton.action = #selector(recognizeCopyright)
         recognizeButton.bezelStyle = .rounded
         onlineButton.target=self;onlineButton.action = #selector(searchBook)
-        onlineButton.toolTip="向读秀提交 ISBN 或书名，自动补齐可确认的空白项"
-        let top = row([old, NSView(), onlineButton, button("核对与导入…", #selector(openCatalog)), recognizeButton, button("识别选项…", #selector(showRecognitionOptions))])
+        onlineButton.toolTip="向选定的检索源提交 ISBN 或书名，按出版地推荐时先识别地区"
+        let top = row([old, NSView(), sourcePicker,onlineButton, button("核对与导入…", #selector(openCatalog)), recognizeButton, button("识别选项…", #selector(showRecognitionOptions))])
 
         for (key, field) in zip(keys, fields) {
             field.delegate = self
@@ -383,6 +383,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     var selectedPattern: String { selectedStyleID == "draft" ? templateField.stringValue : NamingPreferences.pattern(selectedStyleID,metadata:metadataSnapshot) }
     @objc func styleChanged() { if selectedStyleID != "draft" { AppSettings().set(selectedStyleID,"namingStyle") }; nameEdited = false; refreshName() }
     private func refreshName() {
+        sourcePicker.indicate(metadataSnapshot)
         if automaticallyGeneratesCitation {
             citationView.string = BookMetadata.citationDraft(metadataSnapshot) ?? ""
         }
@@ -392,12 +393,13 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         if !custom { templateField.stringValue = selectedPattern }
         if !nameEdited,let name = try? FilenameTemplate.render(selectedPattern,metadata:metadataSnapshot) { nameField.stringValue = name; if isPDF { updateVectorName() } }
     }
-    private let onlineButton=NSButton(title:"读秀检索",target:nil,action:nil)
+    private let sourcePicker=SourcePicker()
+    private let onlineButton=NSButton(title:"联网检索",target:nil,action:nil)
     private var onlineTask:Task<Void,Never>?
     private var candidates=[CatalogRecord]()
     private func endLookup(){
-        if let onlineTask {onlineTask.cancel();CatalogBrowser.shared.cancel(window)}
-        onlineTask=nil;onlineButton.title="读秀检索"
+        if let onlineTask {onlineTask.cancel();CatalogSource.cancel(window)}
+        onlineTask=nil;sourcePicker.isEnabled=true;onlineButton.title="联网检索"
     }
     @objc func searchBook(){
         if onlineTask != nil {endLookup();message.stringValue="已停止检索。";return}
@@ -407,12 +409,13 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         window.makeFirstResponder(nil)
         let before=metadataSnapshot
         guard !CatalogHits.terms(before).isEmpty else {openCatalog();return}
-        onlineButton.title="停止检索";candidates=[]
+        guard let source=sourcePicker.source.resolve(before) else {candidates=[];openCatalog();return}
+        onlineButton.title="停止检索";candidates=[];sourcePicker.isEnabled=false
         onlineTask=Task { @MainActor [weak self] in
             guard let self else {return}
             defer {if !Task.isCancelled {self.endLookup()}}
             do {
-                let hits=try await CatalogBrowser.shared.search(before,on:self.window){self.message.stringValue=$0}
+                let hits=try await source.search(before,on:self.window){self.message.stringValue=$0}
                 guard !Task.isCancelled,!self.closed else {return}
                 self.candidates=hits.records
                 if hits.records.isEmpty {self.message.stringValue="未找到题录，可在“核对与导入”中修改检索词。";return}
@@ -421,7 +424,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
                 }
                 guard let values=hits.additions(before,locked:self.editedKeys) else {
                     self.message.stringValue="请核对候选版本，草稿未修改。"
-                    self.onlineTask=nil;self.onlineButton.title="读秀检索";self.openCatalog();return
+                    self.onlineTask=nil;self.onlineButton.title="联网检索";self.openCatalog();return
                 }
                 if !values.isEmpty {
                     self.autoChanges=[:];self.citationWasAutomatic=self.automaticallyGeneratesCitation
@@ -432,9 +435,11 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
                     if values["参考文献格式"] != nil {self.automaticallyGeneratesCitation=false}
                     self.refreshName()
                 }
-                self.message.stringValue="读秀已匹配 · 补入 \(values.count) 项，尚未保存。可在“核对与导入”中查看来源。"
+                self.message.stringValue=source.rawValue+"已匹配 · 补入 \(values.count) 项，尚未保存。可在“核对与导入”中查看来源。"
             } catch {
-                if !Task.isCancelled {self.message.stringValue=error is CancellationError ? "已停止检索。":error.localizedDescription}
+                if !Task.isCancelled {
+                    self.message.stringValue=error is CancellationError ? "已停止检索。":error.localizedDescription+" 可到“核对与导入”打开检索网页。"
+                }
             }
         }
     }
@@ -445,7 +450,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         guard !busy,!recognitionRunning else {message.stringValue="请等当前识别或保存完成。";return}
         window.makeFirstResponder(nil)
         let before=metadataSnapshot
-        let controller=CatalogWindow(fields:before,title:book.title)
+        let controller=CatalogWindow(fields:before,title:book.title,source:sourcePicker.source)
         controller.onApply={ [weak self] fields in
             guard let self,!self.busy,!self.closed,!self.recognitionRunning,self.metadataSnapshot==before else {return false}
             for (k,v) in fields { self.setValue(v,for:k);self.editedKeys.insert(k);self.autoChanges[k]=nil }
