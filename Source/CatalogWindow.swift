@@ -43,6 +43,11 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         picker.source=source
         picker.target=self;picker.action = #selector(changeSite)
         recommendation.stringValue=CatalogSource.recommendation(fields).1
+        if let region=PublicationRegion.infer(fields).0 {
+            recommendation.stringValue=region.rawValue+" · "+CatalogSource.automatic.priority(fields).map(\.rawValue).joined(separator:" → ")
+        }
+        recommendation.toolTip=recommendation.stringValue
+        recommendation.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         recommendation.textColor = .secondaryLabelColor
         recommendation.lineBreakMode = .byTruncatingTail
         let routing=NamingFormLayout.row([NSTextField(labelWithString:"检索来源"),picker,recommendation,NSView()])
@@ -80,14 +85,15 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         if lookup != nil {cancelSearch();message.stringValue="已停止检索";return}
         let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !term.isEmpty else {status.stringValue="请填写 ISBN 或书名";return}
-        guard let source=picker.source.resolve(original) else {message.stringValue="请先在上方指定检索来源。";return}
+        let source=picker.source
+        guard source.resolve(original) != nil else {message.stringValue="请先在上方指定检索来源。";return}
         let id=beginImport()
         usedBrowser=true;search.title="停止"
         lookup=Task { @MainActor [weak self] in
             guard let self else {return}
             defer {if self.importID==id {self.lookup=nil;self.search.title="检索"}}
             do {
-                let hits=try await source.search(self.original,on:self.window,query:term){ self.message.stringValue=$0 }
+                let hits=try await CatalogRun().search(source,fields:self.original,on:self.window,query:term){ self.message.stringValue=$0 }
                 guard self.importID==id,!Task.isCancelled else {return}
                 self.load(hits.records)
             } catch {
@@ -171,9 +177,10 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
             results.addItem(withTitle:"\(i+1)　"+record.source+" · "+(desc.isEmpty ? "编号信息":desc))
             if record.matches(original) {hits.append(i)}
         }
-        results.isEnabled = !input.isEmpty;batch.isEnabled = !input.isEmpty
+        results.isEnabled = !input.isEmpty;batch.isEnabled = !input.isEmpty && input.first?.comparison == nil
         if input.isEmpty {list.documentView=nil;apply.isEnabled=false;message.stringValue="未检索到题录，可更改检索词重试。";return}
-        if hits.count==1 {results.selectItem(at:hits[0])}
+        if input.first?.comparison != nil {results.selectItem(at:0)}
+        else if hits.count==1 {results.selectItem(at:hits[0])}
         else if input.count>1 {results.addItem(withTitle:"请选择对应版本");results.selectItem(at:input.count);results.lastItem?.isEnabled=false}
         render()
     }
@@ -186,16 +193,38 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         let notices=[record.warning,diff.isEmpty ? "" : "请核对差异："+diff.joined(separator:"、"),record.inferredSS ? "SS 号由封面推算，需独立核实。":""].filter{!$0.isEmpty}
         status.textColor=notices.isEmpty ? .secondaryLabelColor:.systemOrange
         status.stringValue=notices.isEmpty ? "请核实卷册与版次。勾选后填入草稿，保存前仍可修改。":notices.joined(separator:" · ")
+        if let audit=record.comparison {
+            message.stringValue=audit.headline+"。可从上方列表逐一查看原始题录。"
+            status.stringValue="橙色项有差异，请选择原始题录核对后采用。"
+            if audit.conflicts.isEmpty {status.stringValue="自动填入仅补空项，原有信息保持不变。"}
+        }
         var rows=[NSView]()
+        if let audit=record.comparison {
+            let log=NSTextField(wrappingLabelWithString:audit.steps.joined(separator:"  →  "))
+            log.font = .systemFont(ofSize:12);log.textColor = .secondaryLabelColor
+            log.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+            log.setContentCompressionResistancePriority(.required,for:.vertical)
+            rows.append(log)
+        }
         for key in BookMetadata.formFields {
-            guard let new=record.values[key] else {continue}
+            let detail=record.comparison?.evidence[key]
+            guard record.values[key] != nil || detail != nil else {continue}
+            let new=record.values[key] ?? ""
             let old=original[key] ?? ""
             let check=NSButton(checkboxWithTitle:BookMetadata.label(key)+(key=="SS号" && record.inferredSS ? "（推算）":""),target:self,action:#selector(update))
             check.widthAnchor.constraint(equalToConstant:130).isActive=true;choices[key]=check
-            check.isEnabled=old != new;check.state=(missing.contains(key) && diff.isEmpty && record.warning.isEmpty) ? .on:.off
+            check.isEnabled=old != new && !new.isEmpty;check.state=(missing.contains(key) && diff.isEmpty && record.warning.isEmpty) ? .on:.off
             let a=NSTextField(wrappingLabelWithString:old.isEmpty ? "—":old), b=NSTextField(wrappingLabelWithString:new)
             for v in [a,b] {v.toolTip=v.stringValue;v.lineBreakMode = .byCharWrapping;v.maximumNumberOfLines=0;v.setContentCompressionResistancePriority(.required,for:.vertical);v.isSelectable=true;v.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)}
             if old==new {b.textColor = .secondaryLabelColor} else if !old.isEmpty {b.textColor = .systemOrange}
+            if let detail {
+                let warning=record.comparison?.conflicts.contains(key)==true
+                let held=key=="页数" ? "正文页数未获两家确认":"仅供核对"
+                let label=warning ? "有差异，待核对":(new.isEmpty ? held:"建议  "+new)
+                b.stringValue=label+"\n"+detail.joined(separator:"\n")
+                b.toolTip=b.stringValue
+                b.textColor=warning ? .systemOrange:(new.isEmpty ? .secondaryLabelColor:.labelColor)
+            }
             let row=NamingFormLayout.row([check,a,b]);a.widthAnchor.constraint(equalTo:b.widthAnchor).isActive=true;row.heightAnchor.constraint(greaterThanOrEqualToConstant:26).isActive=true;rows.append(row)
         }
         let body=NamingFormLayout.column(rows,spacing:4)

@@ -881,7 +881,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         onlineTask=Task { @MainActor [weak self] in
             guard let self else {return}
             var filled=0,review=0,skipped=0,empty=0
-            var unavailable=Set<CatalogSource>()
+            let run=CatalogRun()
             defer {if !Task.isCancelled {self.finishLookup()}}
             while let i=self.pendingSearch.last,!Task.isCancelled,!self.closed {
                 let item=self.items[i]
@@ -897,13 +897,9 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                     self.reloadRows(IndexSet(integer:i));continue
                 }
                 item.catalogRows=[]
-                if unavailable.contains(site) {
-                    item.lookupStatus=site.rawValue+" · 暂停";review+=1;self.pendingSearch.removeLast()
-                    self.reloadRows(IndexSet(integer:i));continue
-                }
-                let prefix=site.rawValue+" \(total-self.pendingSearch.count+1)/\(total) · "
+                let prefix="第 \(total-self.pendingSearch.count+1)/\(total) 本 · "
                 do {
-                    let hits=try await site.search(old,on:self.window){self.note.stringValue=prefix+$0}
+                    let hits=try await run.search(choice,fields:old,on:self.window){self.note.stringValue=prefix+$0}
                     guard !Task.isCancelled,!self.closed,self.items.indices.contains(i),self.items[i]===item else {return}
                     self.pendingSearch.removeLast()
                     item.catalogRows=hits.records
@@ -920,11 +916,13 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                         if !values.isEmpty {filled+=1}
                         if self.selectedItem===item {self.loadDetails()}
                     } else {review+=1;item.lookupStatus="核对题录"}
-                    item.lookupStatus=site.rawValue+" · "+(item.lookupStatus ?? "")
+                    if let audit=hits.records.first?.comparison {
+                        let note=audit.conflicts.isEmpty ? "":" · 有差异"
+                        item.lookupStatus="\(audit.matched) 源 · "+(item.lookupStatus ?? "")+note
+                    } else {item.lookupStatus=site.rawValue+" · "+(item.lookupStatus ?? "")}
                     self.reloadRows(IndexSet(integer:i))
                 } catch {
                     if !Task.isCancelled,!site.duxiu,!(error is CancellationError) {
-                        if error is SiteBrowser.AccessIssue || error is URLError {unavailable.insert(site)}
                         item.lookupStatus=site.rawValue+" · 待核对";review+=1;self.pendingSearch.removeLast()
                         self.reloadRows(IndexSet(integer:i));continue
                     }

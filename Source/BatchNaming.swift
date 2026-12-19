@@ -135,7 +135,10 @@ enum BatchNaming {
                 values.merge(date) { _, new in new }
             }
         }
-        if let last = parts.last,last.hasSuffix("出版社") { values["出版社"] = parts.removeLast() }
+        if let last = parts.last,last.hasSuffix("出版社") ||
+            (parts.count==3 && values["出版日期"] != nil && last.hasSuffix("書店") && parts[1].hasSuffix("著")) {
+            values["出版社"] = parts.removeLast()
+        }
         if parts.count >= 2, values["出版社"] != nil,values["出版日期"] != nil { values["作者"] = parts.removeLast() }
         if !parts.joined(separator:"_").isEmpty { values["书名"] = parts.joined(separator:"_").trimmingCharacters(in:.whitespaces) }
         return BookMetadata.canonical(values)
@@ -324,6 +327,17 @@ enum BatchNaming {
             evidence.append(NamingEvidence(field: "页数", value: String(count), source: "正文页面统计", page: nil, inferred: false))
         }
         var proposal = merge(original:original,evidence:evidence,pages:pages,notes:notes,fingerprint:before)
+        // Japanese imprints can be the most prominent text on a vertical title page.
+        // Restore structured filename evidence only when OCR put that very imprint in the title.
+        if let publisher=nameValues["出版社"],publisher.hasSuffix("書店"),
+           let title=nameValues["书名"],!title.isEmpty,let author=nameValues["作者"],
+           BatchNaming.equivalent("书名",proposal.metadata["书名",default:""].replacingOccurrences(of:"楽",with:"樂"),
+                                  publisher.replacingOccurrences(of:"楽",with:"樂")) {
+            proposal.metadata["书名"]=title
+            proposal.metadata["出版社"]=publisher
+            if proposal.metadata["作者",default:""].isEmpty {proposal.metadata["作者"]=author}
+            if proposal.automaticallyGeneratesCitation {proposal.metadata["参考文献格式"]=BookMetadata.citationDraft(proposal.metadata)}
+        }
         proposal.precision = precision
         return proposal
     }

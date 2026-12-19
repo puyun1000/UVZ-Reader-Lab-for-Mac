@@ -223,6 +223,12 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     private var clearing=false
     private var manual:(([CatalogRecord])->Void)?
     private let read=NSButton(title:"采用本页题录",target:nil,action:nil)
+    private let skip=NSButton(title:"本轮跳过读秀",target:nil,action:nil)
+    @objc private func skipProvider() {
+        failure="已跳过读秀"
+        web.stopLoading()
+        hide()
+    }
     private let stop=NSButton(title:"停止检索",target:nil,action:nil)
     private var trialDX:String?
     private var trialWeb:WKWebView?
@@ -240,9 +246,10 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         status.textColor = .secondaryLabelColor
         homeButton.target=self;homeButton.action = #selector(home)
         read.target=self;read.action = #selector(readPage)
+        skip.target=self;skip.action = #selector(skipProvider);skip.isHidden=true
         stop.target=self;stop.action = #selector(close)
         let controls=NamingFormLayout.row([NSButton(title:"后退",target:self,action:#selector(back)),
-            homeButton,NSView(),read,stop])
+            homeButton,NSView(),read,skip,stop])
         let footer=NamingFormLayout.row([status,NSView(),NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
         CatalogWindow.embed(NamingFormLayout.column([controls,web,footer],spacing:10),in:window)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -287,7 +294,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     }
     func browse(on parent:NSWindow,source:CatalogSource = .zhejiang,receive:@escaping ([CatalogRecord])->Void) throws {
         _=try reserve(parent,source:source)
-        manual=receive;read.isHidden=false;stop.title="关闭"
+        manual=receive;skip.isHidden=true;read.isHidden=false;stop.title="关闭"
         present(route == .carsi ? "在读秀官网点 CARSI 登录并选择所属机构。进入详情后采用题录。":"在图书列表或单本详情页点击“采用本页题录”。")
     }
     private var isBook:Bool {
@@ -389,13 +396,14 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         return nil
     }
 
-    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,source:CatalogSource = .zhejiang,
+    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,source:CatalogSource = .zhejiang,allowSkip:Bool=false,
                            progress:@escaping(String)->Void) async throws ->CatalogHits {
         try Task.checkCancellation()
         let terms=query.map{[$0]} ?? CatalogHits.terms(fields)
         guard !terms.isEmpty,!terms[0].isEmpty else {throw ReaderFailure("请先填写有效 ISBN 或书名。")}
         let id=try reserve(parent,source:source)
         defer {if id==generation {hide();owner=nil;web.configuration.preferences.inactiveSchedulingPolicy = .throttle}}
+        skip.isHidden = !allowSkip
         read.isHidden=true;stop.title="停止检索"
         for term in terms {
             progress("正在检索「"+term+"」")

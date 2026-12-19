@@ -409,13 +409,14 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         window.makeFirstResponder(nil)
         let before=metadataSnapshot
         guard !CatalogHits.terms(before).isEmpty else {openCatalog();return}
-        guard let source=sourcePicker.source.resolve(before) else {candidates=[];openCatalog();return}
+        let source=sourcePicker.source
+        guard source.resolve(before) != nil else {candidates=[];openCatalog();return}
         onlineButton.title="停止检索";candidates=[];sourcePicker.isEnabled=false
         onlineTask=Task { @MainActor [weak self] in
             guard let self else {return}
             defer {if !Task.isCancelled {self.endLookup()}}
             do {
-                let hits=try await source.search(before,on:self.window){self.message.stringValue=$0}
+                let hits=try await CatalogRun().search(source,fields:before,on:self.window){self.message.stringValue=$0}
                 guard !Task.isCancelled,!self.closed else {return}
                 self.candidates=hits.records
                 if hits.records.isEmpty {self.message.stringValue="未找到题录，可在“核对与导入”中修改检索词。";return}
@@ -435,7 +436,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
                     if values["参考文献格式"] != nil {self.automaticallyGeneratesCitation=false}
                     self.refreshName()
                 }
-                self.message.stringValue=source.rawValue+"已匹配 · 补入 \(values.count) 项，尚未保存。可在“核对与导入”中查看来源。"
+                self.message.stringValue=(hits.records.first?.comparison?.headline ?? source.rawValue+"已匹配")+" · 补入 \(values.count) 项，尚未保存。可在“核对与导入”中查看来源。"
             } catch {
                 if !Task.isCancelled {
                     self.message.stringValue=error is CancellationError ? "已停止检索。":error.localizedDescription+" 可到“核对与导入”打开检索网页。"

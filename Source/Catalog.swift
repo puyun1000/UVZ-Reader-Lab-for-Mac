@@ -121,6 +121,7 @@ struct CatalogRecord {
     var inferredSS = false
     var warning = ""
     var source = "题录"
+    var comparison:CatalogAudit?
     static let coverIndex = Bundle.main.resourceURL.flatMap { try? CoverIndex(folder:$0.appendingPathComponent("ReaderCatalog")) }
     static let names = ["ss号":"SS号","ss號":"SS号","ssid":"SS号","dx号":"DX号","dx號":"DX号","dxnumber":"DX号","dxid":"DX号",
         "isbn":"ISBN","isbn号":"ISBN","题名":"书名","书名":"书名","责任者":"作者","出版年":"出版日期","丛书名称":"丛书名",
@@ -308,8 +309,14 @@ struct CatalogHits {
         return eligible.count == 1 ? eligible.first : nil
     }
     func additions(_ fields:Fields, locked:Set<String>) -> Fields? {
-        guard let i=uniqueIndex(for:fields) else {return nil}
-        let record=records[i]
+        let record:CatalogRecord
+        if let audit=records.first?.comparison {
+            guard audit.matched>0 else {return nil}
+            record=records[0]
+        } else {
+            guard let i=uniqueIndex(for:fields) else {return nil}
+            record=records[i]
+        }
         var keys=record.missing(fields).subtracting(locked)
         // Do not mix an existing price with an unrelated currency.
         if !keys.contains("原书定价") {keys.remove("币种")}

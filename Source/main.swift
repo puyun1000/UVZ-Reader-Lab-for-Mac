@@ -328,6 +328,105 @@ if args.count >= 8, args[1] == "--ocr-region" {
         try emit(["text":text,"contentsText":ContentsOCRText.prepare(text),"width":cropped.width,"height":cropped.height]); exit(0)
     } catch { fputs("\(error.localizedDescription)\n",stderr); exit(1) }
 }
+if args.count==2,args[1]=="--catalog-routing-tests" {
+    _=Task { @MainActor in
+        do {
+            var checks=[String]()
+            func check(_ condition:Bool,_ description:String) throws {
+                guard condition else {throw ReaderFailure(description)}
+                checks.append(description)
+            }
+            let auto=CatalogSource.automatic
+            var local=["ISBN":"9787539135601","书名":"测试书","出版地":"上海"]
+            try check(auto.priority(local)==[.nlc,.douban,.kong,.zhejiang],"大陆优先国家图书馆")
+            local["SS号"]="12345678"
+            try check(auto.priority(local)==[.zhejiang,.nlc,.douban,.kong],"SS 线索优先读秀且不重复入口")
+            try check(auto.priority(["出版地":"臺北"]).prefix(2)==[.taiwan,.primo],"台湾优先国图两种目录")
+            try check(auto.priority(["出版地":"九龙"]).first == .hk,"香港优先公图")
+            try check(auto.priority(["出版地":"東京"]).first == .ndl,"日本优先国会图书馆")
+            try check(auto.priority(["出版地":"Boston"]).first == .loc,"美国按书名优先国会图书馆")
+            try check(auto.priority(["出版地":"Boston","ISBN":"9780140328721"]).first == .open,"美国按 ISBN 优先 Open Library")
+            try check(auto.priority(["出版地":"上海","ISBN":"9780140328721"]).first == .nlc && auto.priority(["出版地":"香港","ISBN":"9787539135601"]).isEmpty,"地区冲突停止，英语组不覆盖出版地")
+            let base=["ISBN":"9787539135601","书名":"测试书"]
+            func rows(_ fields:[String:String]) -> CatalogHits {
+                CatalogHits(records:[CatalogRecord(values:base.merging(fields){_,b in b})])
+            }
+            var calls=[CatalogSource]()
+            let run=CatalogRun()
+            let result=try await run.collect(auto,fields:local,progress:{_ in}) { s,_,_,_ in
+                calls.append(s)
+                switch s {
+                case .zhejiang:return CatalogHits(records:[])
+                case .nlc:return rows(["出版社":"甲社","出版日期":"2021","原书定价":"39"])
+                case .douban:return rows(["作者":"张三","出版日期":"2021.05","原书定价":"40"])
+                default:return rows(["作者":"张三著","页数":"321"])
+                }
+            }
+            try check(calls==auto.priority(local),"无结果及字段不全顺序换源")
+            let changes=result.additions(local,locked:[]) ?? [:]
+            try check(changes["作者"]=="张三著" && changes["出版社"]=="甲社" && changes["页数"]==nil,"合并互补信息并保留责任方式")
+            try check(changes["出版日期"]=="2021.05","同年保留月份")
+            try check(changes["原书定价"]==nil && result.records.first?.comparison?.conflicts.contains("原书定价")==true,"定价冲突不写入并提示")
+            try check(result.records.count==4 && result.records.first?.comparison?.evidence["作者"]?.count==2,"保留分来源原值")
+            try check(result.additions(local,locked:["页数"])?["页数"]==nil,"人工清空不回填")
+            calls=[]
+            let complete=["出版地":"上海","作者":"张三著","出版社":"甲社","出版日期":"2021.05","页数":"123","原书定价":"50","中图法分类号":"A","主题词":"甲","摘要":"摘要"]
+            _=try await run.collect(auto,fields:local,progress:{_ in}){s,_,_,_ in calls.append(s);return rows(complete)}
+            try check(calls==[.zhejiang,.nlc],"完整题录再查一家后停止")
+            var mismatch=CatalogComparison()
+            mismatch.include(rows(["书名":"测试书 第二卷","作者":"乙"]),site:.nlc,local:local)
+            mismatch.include(rows(["ISBN":"9780140328721","出版社":"乙社"]),site:.douban,local:local)
+            try check(mismatch.result.additions(local,locked:[])==nil,"同号异卷和异号同名均不能补入")
+            calls=[]
+            _=try await run.collect(.kong,fields:local,progress:{_ in}){s,_,_,_ in calls.append(s);return rows([:])}
+            try check(calls==[.kong],"手动指定只查一家")
+            var editions=CatalogComparison()
+            let editionLocal=local.merging(["数字版次":"第1版"]){_,b in b}
+            let store=try CatalogSource.kong.hits(base.merging(["数字版次":"1","页数":"244"]){_,b in b},term:"9787539135601")
+            editions.include(store,site:.kong,local:editionLocal)
+            editions.include(rows(["页数":"232","中图法分类号":"A"]),site:.zhejiang,local:editionLocal)
+            try check(editions.sources.count==2 && editions.conflicts.contains("页数") && editions.values["页数"]==nil && editions.values["中图法分类号"]=="A","数字版次视同第几版，冲突页数留空，其余可用项照常补入")
+            let part=try CatalogSource.nlc.hits(base.merging(["数字版次":"二集"]){_,b in b},term:"9787539135601")
+            try check(part.records.first?.values["书名"]=="测试书 二集" && part.records.first?.values["数字版次"]==nil,"卷集归入题名并保留同号分册差异")
+            try check(mismatch.result.records.first?.comparison?.evidence["书名"]?.count==1,"同号异卷可查看原值，异号候选单独查看")
+            var currency=CatalogComparison()
+            currency.include(rows(["原书定价":"100","币种":"TWD"]),site:.taiwan,local:local)
+            currency.include(rows(["原书定价":"100","币种":"CNY"]),site:.douban,local:local)
+            try check(currency.values["原书定价"]==nil && currency.values["币种"]==nil,"同价不同币种整组保留待核对")
+            var pagination=CatalogComparison()
+            pagination.include(rows(["页数":"321"]),site:.nlc,local:local)
+            try check(pagination.values["页数"]==nil && pagination.evidence["页数"]?.count==1,"单方页数留待核对")
+            pagination.include(rows(["页数":"321"]),site:.douban,local:local)
+            try check(pagination.values["页数"]=="321","两家页数相同可补空项")
+            var queries=[String]()
+            let retry=try await run.collect(auto,fields:base,progress:{_ in}){s,f,q,_ in
+                queries.append(q ?? CatalogHits.terms(f)[0])
+                if s == .nlc && q==nil {return CatalogHits(records:[])}
+                var h=rows(complete);h.partial=q != nil;return h
+            }
+            try check(queries==["9787539135601","测试书","9787539135601"] && retry.records.first?.comparison?.matched==2,"ISBN 查空后改查题名，仍须核对原 ISBN")
+            let interrupted=CatalogRun()
+            calls=[]
+            for _ in 1...2 {
+                _=try await interrupted.collect(auto,fields:local,progress:{_ in}){s,_,_,_ in
+                    calls.append(s)
+                    if s == .zhejiang {throw SiteBrowser.AccessIssue.verification}
+                    return rows(complete)
+                }
+            }
+            try check(calls==[.zhejiang,.nlc,.douban,.nlc,.douban],"本轮跳过要求验证的站点并继续其他来源")
+            calls=[]
+            do {
+                _=try await run.collect(auto,fields:local,progress:{_ in}){s,_,_,_ in calls.append(s);throw CancellationError()}
+                throw ReaderFailure("取消未生效")
+            } catch is CancellationError {try check(calls.count==1,"停止时不再换源")}
+            try emit(["passed":checks.count,"checks":checks])
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    RunLoop.main.run()
+}
+
 if args.count == 2,args[1] == "--naming-model-tests" {
  var checks: [String] = []
  func check(_ yes: Bool,_ title: String) throws { guard yes else {throw ReaderFailure(title)}; checks.append(title) }

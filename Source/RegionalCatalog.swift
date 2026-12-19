@@ -17,7 +17,7 @@ enum PublicationRegion:String,CaseIterable {
         case .mainland:return "人民出版社|中国社会科学出版社|中西书局|中華書局北京|中国.*出版社|二十一世纪出版社"
         case .taiwan:return "聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|中央研究院|商周出版|臺灣商務"
         case .hongKong:return "香港|中文大學出版社|牛津大學出版社（港|三聯書店（香港"
-        case .japan:return "岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
+        case .japan:return "平楽寺書店|平樂寺書店|岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
         case .us:return "harvard university press|princeton university press|university of california press|yale university press|mit press|stanford university press|university of chicago press|columbia university press"
         }
     }
@@ -105,7 +105,7 @@ final class SourcePicker:NSPopUpButton {
         addItems(withTitles:CatalogSource.allCases.map(\.rawValue))
         setAccessibilityLabel("题录检索来源")
         widthAnchor.constraint(equalToConstant:143).isActive=true
-        toolTip="按出版地、出版社及 ISBN 选择来源。线索不足时不发起请求。也可直接指定检索平台。"
+        toolTip="按出版地、出版社及 ISBN 排序，逐站核对与补缺。线索不足时不发起请求。也可直接指定检索平台。"
     }
     required init?(coder:NSCoder){fatalError()}
     private var snapshot:[String:String]?
@@ -116,7 +116,8 @@ final class SourcePicker:NSPopUpButton {
         let (_,note)=CatalogSource.recommendation(hints)
         let region=PublicationRegion.infer(hints).0
         item(at:0)?.title=region.map{"自动 · "+$0.rawValue} ?? "按出版地"
-        toolTip=note+"。选择其他来源可手动指定。"
+        let order=CatalogSource.automatic.priority(hints).map(\.rawValue)
+        toolTip=(order.isEmpty ? note:order.joined(separator:" → "))+"。选择其他来源时只查该站。"
     }
     var source:CatalogSource {
         get {CatalogSource.allCases[max(0,indexOfSelectedItem)]}
@@ -125,14 +126,14 @@ final class SourcePicker:NSPopUpButton {
 }
 
 extension CatalogSource {
-    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,
+    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,allowSkip:Bool=false,
                            progress:@escaping(String)->Void) async throws ->CatalogHits {
         guard let selected=resolve(fields) else {throw ReaderFailure(Self.recommendation(fields).1)}
         let terms=query.map{[$0]} ?? CatalogHits.terms(fields)
         guard let term=terms.first,!term.isEmpty else {throw ReaderFailure("请填写 ISBN 或书名。")}
-        progress(selected.rawValue+" · "+term)
+        progress(term)
         if selected.duxiu {
-            return try await CatalogBrowser.shared.search(fields,on:parent,query:query,source:selected,progress:progress)
+            return try await CatalogBrowser.shared.search(fields,on:parent,query:query,source:selected,allowSkip:allowSkip,progress:progress)
         }
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
             return try await Self.openLibrary(isbn)
@@ -150,7 +151,7 @@ extension CatalogSource {
         lastOpen=Date()
         let url=URL(string:"https://openlibrary.org/api/books?bibkeys=ISBN:"+isbn+"&format=json&jscmd=data")!
         var request=URLRequest(url:url,timeoutInterval:20)
-        request.setValue("UVZReaderLab/0.35 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
+        request.setValue("UVZReaderLab/0.36 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await URLSession.shared.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200,response.url?.host=="openlibrary.org",data.count<2_000_000,
               let root=try JSONSerialization.jsonObject(with:data) as? [String:Any] else {throw ReaderFailure("Open Library 暂未返回可用题录。")}
@@ -178,6 +179,16 @@ extension CatalogSource {
     func hits(_ input:[String:String],term:String) throws ->CatalogHits {
         var fields=input.filter{BookMetadata.fields.contains($0.key) && !["SS号","DX号","币种"].contains($0.key) && $0.value.count<5000}
         guard let title=fields["书名"],!title.isEmpty,title.count<400,fields.count>=2 else {throw ReaderFailure("请先打开单本图书详情，或选择“粘贴题录”。")}
+        if let edition=fields["数字版次"] {
+            if let value=BookMetadata.numericEdition(edition) ?? BookMetadata.numericEdition(edition+"版") {
+                fields["数字版次"]=value
+            } else if self == .nlc,edition.range(of:#"^第?[一二三四五六七八九十百0-9]+[辑輯集册冊卷部]$"#,options:.regularExpression) != nil {
+                if !title.hasSuffix(edition) {fields["书名"]=title+" "+edition}
+                fields["数字版次"]=nil
+            } else {
+                fields["数字版次"]=nil
+            }
+        }
         if self == .taiwan,let price=fields["原书定价"],price.hasPrefix("NT$") {
             fields["原书定价"]=String(price.dropFirst(3));fields["币种"]="TWD"
         }
@@ -379,14 +390,19 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
     func webView(_ w:WKWebView,didFinish navigation:WKNavigation!) {
         guard w===web,let url=w.url,source.allows(url) else {return}
         window.title=source.rawValue+" · "+(url.host ?? "")
-        guard source == .taiwan,!submitted else {return}
+        submitTaiwan(w)
+    }
+    private func submitTaiwan(_ w:WKWebView) {
+        guard w===web,source == .taiwan,!submitted,let url=w.url,source.allows(url),url.path=="/NEW_ISBNNet/" else {return}
         submitted=true
         w.callAsyncJavaScript(#"""
           const form=document.getElementById("F1"),input=document.getElementById("searchbook");
-          if(!form||!input||!form.contains(input))return false;
+          if(document.readyState==="loading"||!form||!input||!form.contains(input))return false;
           form.querySelector("select").value=field;input.value=term;
           form.querySelector("button").click();return true;
-        """#,arguments:["term":query,"field":CatalogRecord.isbn(query)==nil ? "Title":"ISBN"],in:nil,in:.defaultClient){_ in}
+        """#,arguments:["term":query,"field":CatalogRecord.isbn(query)==nil ? "Title":"ISBN"],in:nil,in:.defaultClient){ [weak self,weak w] result in
+            if self?.web===w, (try? result.get()) as? Bool == false {self?.submitted=false}
+        }
     }
     @MainActor private func inspect(_ view:WKWebView) async ->[String:Any] {
         guard let u=view.url,source.allows(u) else {return [:]}
@@ -397,9 +413,10 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         }
     }
     enum AccessIssue:LocalizedError {
-        case verification,unavailable
+        case verification,unavailable,timeout
         var errorDescription:String? {
-            self == .verification ? "请打开检索网页完成验证并核对题录。":"暂时无法读取题录，请打开检索网页或切换来源。"
+            if self == .timeout {return "等待题录超时"}
+            return self == .verification ? "请打开检索网页完成验证并核对题录。":"暂时无法读取题录，请打开检索网页或切换来源。"
         }
     }
     @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow) async throws ->CatalogHits {
@@ -411,12 +428,13 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         last=Date()
         defer {if web===view {close()}}
         var opened=false
-        let deadline=Date().addingTimeInterval(36)
+        let deadline=Date().addingTimeInterval(site == .primo ? 18:36)
         while Date()<deadline {
             try await Task.sleep(nanoseconds:450_000_000)
             guard web===view else {throw CancellationError()}
             if failed {throw AccessIssue.unavailable}
             guard committed,let current=view.url else {continue}
+            submitTaiwan(view)
             let data=await inspect(view)
             try Task.checkCancellation()
             guard web===view,view.url==current else {continue}
@@ -432,6 +450,6 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
                 opened=true;committed=false;view.load(URLRequest(url:url))
             }
         }
-        throw AccessIssue.unavailable
+        throw AccessIssue.timeout
     }
 }
