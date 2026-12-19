@@ -1,7 +1,42 @@
 {
-  "auditedOn": "2026-12-18",
+  "auditedOn": "2026-12-19",
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
+    {
+      "version": "0.34.1",
+      "status": "original-release",
+      "sourceCommit": "49be0759d75757507d1db25c30140529028ae002",
+      "releaseId": 488931374,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.34.1",
+      "publishedAt": "2026-12-19T09:04:46Z",
+      "releaseNotes": "## 0.34.1 · 2026.12.19\n\n- 页面校对中，拖动至列表或缩略图区的上下边缘，短暂停留即可连续滚动。移回中间停止，按 Esc 取消。\n- 拖动时显示插入位置。修复滚动后直接松开鼠标仍按旧位置插入，以及松手时继续滚动造成落点偏移的问题。\n- 修正缩略图中 Shift 连选遗漏中间页的问题，支持跨行、反向连选，保留 ⌘ 分散选择。\n\n适用于 Apple 芯片 Mac，macOS 14 及以上。临时签名，未经 Apple 公证。建议应用修改前先备份。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.34.1-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "05092581d937eb21636a19c9f65e81b71964a21307a920b9fa00d53dd3b337ee",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.1/UVZReaderLab-0.34.1-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.34.1-macOS-arm64.dmg",
+          "bytes": 13964258,
+          "sha256": "b603b7aef93f2e61a5aa26788479ac2b1eb6ff1628cd0fe95264af3a0b5187d0",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.1/UVZReaderLab-0.34.1-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.34.1-verification.json",
+          "bytes": 2217,
+          "sha256": "98743b44483839bcd34a0bea207c7acaca95367c6680565345a6a582d8cc4bca",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.1/UVZReaderLab-0.34.1-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.34.1.zip",
+          "bytes": 21356978,
+          "sha256": "e61950db39ac6963d051f437b9885ff0c3af434e3aeba346a6e74900512d08f7",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.34.1/UVZReaderLab-0.34.1.zip"
+        }
+      ]
+    },
     {
       "version": "0.34.0",
       "status": "original-release",
