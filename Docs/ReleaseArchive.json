@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.36.0",
+      "status": "original-release",
+      "sourceCommit": "b43ae96016d52b710b79151d1f25fd6184bf886d",
+      "releaseId": 489169502,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.36.0",
+      "publishedAt": "2026-12-19T14:51:08Z",
+      "releaseNotes": "- 单本与批量规范命名按出版地区逐站查询。首站无结果、字段不全或版本无法确定时自动换源。已有完整资料时仍尝试找第二家核对。手动指定平台可限定检索范围。\n- “核对与导入”新增综合比对，逐项列出来源值和差异。保留原始题录，页数、价格、币种、责任方式等冲突项留给读者选择。\n- 自动模式下正文页数须两家一致才补入。统一处理纯数字版次和“第几版”，保留题名的卷集信息。本轮可跳过读秀，网站要求验证或连续超时时继续使用其他平台。\n\n网页服务的验证、授权、超时和版本差异可能影响检索。跨次启动可能需要重新登录。本版在 macOS 上运行实书副本检索和本地回归，详见 Docs/Validation-0.36.0.md。\n\n适用于 Apple 芯片 Mac，macOS 14 及以上。临时签名，未经 Apple 公证。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.36.0-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "aa2f09b950d40b0cfd718e0a9f58cff56b8721e943755007b7eb48371ff8c5a4",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.36.0/UVZReaderLab-0.36.0-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.36.0-macOS-arm64.dmg",
+          "bytes": 13922788,
+          "sha256": "465973f7f75957c89e78b81b728b2ae4151c9ae722245b8bbec5c70e4044d472",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.36.0/UVZReaderLab-0.36.0-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.36.0-verification.json",
+          "bytes": 2181,
+          "sha256": "3614223d359ab6a7208cbdd161d766f6eed7d585cae1e9ed42b17a918baf76c8",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.36.0/UVZReaderLab-0.36.0-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.36.0.zip",
+          "bytes": 21488094,
+          "sha256": "855c30ed2810e436167fa19128c8a71318b04b6733974e746ffd3b56b42607e9",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.36.0/UVZReaderLab-0.36.0.zip"
+        }
+      ]
+    },
+    {
       "version": "0.35.0",
       "status": "original-release",
       "sourceCommit": "f8b3f3bdb0176533c7b2c2cda46f0f1f90876d26",
