@@ -213,14 +213,17 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     private var startingAfter = -1
     private var route=CatalogSource.zhejiang
     private let homeButton=NSButton(title:"浙图资源",target:nil,action:nil)
-    private let store=WKWebsiteDataStore(forIdentifier:UUID(uuidString:"9C4E84E8-46AE-4D62-98EC-E4545AD065A2")!)
+    private let persistentStore=WKWebsiteDataStore(forIdentifier:UUID(uuidString:"9C4E84E8-46AE-4D62-98EC-E4545AD065A2")!)
     private let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1080,height:720),styleMask:[.titled,.resizable,.closable],backing:.buffered,defer:false)
+    private let keepLogin=NSButton(checkboxWithTitle:"保留网站登录",target:nil,action:nil)
+    private let privateSessionKey="catalog.useTemporaryLogin"
+    private var store:WKWebsiteDataStore!
     private let status=NSTextField(labelWithString:"")
     private var web:WKWebView!
     private weak var owner:NSWindow?
     private var generation=0, committed=0
     private var failure:String?
-    private var clearing=false
+    private var clearing=false,waitingForLogin=false
     private var manual:(([CatalogRecord])->Void)?
     private let read=NSButton(title:"采用本页题录",target:nil,action:nil)
     private let skip=NSButton(title:"本轮跳过读秀",target:nil,action:nil)
@@ -234,9 +237,20 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     private var trialWeb:WKWebView?
     private var trialResult:(ss:String,dx:String)?
     private var lastQuery=Date.distantPast
-    private override init() {super.init();configure()}
+    private override init() {
+        super.init()
+        keepLogin.state=UserDefaults.standard.bool(forKey:privateSessionKey) ? .off:.on
+        keepLogin.target=self;keepLogin.action = #selector(changeRetention)
+        keepLogin.toolTip="使用系统网站数据保存登录。机构可能要求重新验证。切换时将清除当前会话并停止本次检索。"
+        configure()
+    }
+    @objc private func changeRetention() {
+        UserDefaults.standard.set(keepLogin.state == .off,forKey:privateSessionKey)
+        clearSession()
+    }
     private func configure() {
         let config=WKWebViewConfiguration()
+        store=keepLogin.state == .on ? persistentStore:WKWebsiteDataStore.nonPersistent()
         config.websiteDataStore=store;config.preferences.inactiveSchedulingPolicy = .none
         web=WKWebView(frame:.zero,configuration:config)
         web.navigationDelegate=self;web.uiDelegate=self
@@ -250,14 +264,14 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         stop.target=self;stop.action = #selector(close)
         let controls=NamingFormLayout.row([NSButton(title:"后退",target:self,action:#selector(back)),
             homeButton,NSView(),read,skip,stop])
-        let footer=NamingFormLayout.row([status,NSView(),NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
+        let footer=NamingFormLayout.row([status,NSView(),keepLogin,NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
         CatalogWindow.embed(NamingFormLayout.column([controls,web,footer],spacing:10),in:window)
         window.contentView?.layoutSubtreeIfNeeded()
     }
     @objc private func home(){failure=nil;web.load(URLRequest(url:route.queryURL("") ?? Self.portal))}
     @objc private func back(){if web.canGoBack {web.goBack()}}
     @objc private func clearSession(){
-        clearing=true;close()
+        clearing=true;waitingForLogin=false;close()
         web.navigationDelegate=nil;web.uiDelegate=nil
         window.contentView=nil;web=nil
         store.removeData(ofTypes:WKWebsiteDataStore.allWebsiteDataTypes(),modifiedSince:.distantPast){[self] in
@@ -289,7 +303,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         generation+=1;owner=parent
         web.configuration.preferences.inactiveSchedulingPolicy = .none
         startingAfter = -1
-        if changed || web.url==nil || failure != nil || !isBook {startingAfter=committed;home()}
+        if changed || web.url==nil || failure != nil || (!isBook && !web.isLoading && !waitingForLogin) {startingAfter=committed;home()}
         return generation
     }
     func browse(on parent:NSWindow,source:CatalogSource = .zhejiang,receive:@escaping ([CatalogRecord])->Void) throws {
@@ -441,7 +455,8 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         return CatalogHits(records:[])
     }
     @MainActor private func lookup(_ term:String,id:Int,progress:@escaping(String)->Void) async throws -> CatalogHits {
-        if Date().timeIntervalSince(lastQuery)<1.6 {try await Task.sleep(nanoseconds:1_600_000_000)}
+        let delay=1.6+lastQuery.timeIntervalSinceNow
+        if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
         try validate(id)
         let after=startingAfter;startingAfter = -1
         let data=try await waitPage(term,id:id,after:after,mode:"submit",progress:progress)
@@ -453,6 +468,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     }
     @MainActor private func waitPage(_ term:String,id:Int,after:Int,mode:String,progress:@escaping(String)->Void) async throws -> [String:Any] {
         var phase=mode, previous=after, entered=false, waiting=false, deadline=Date().addingTimeInterval(35)
+        var loginSince:Date?
         var didRecover=false
         if mode=="detail" {deadline=Date().addingTimeInterval(12)}
         while true {
@@ -474,6 +490,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                     "mode":phase,"isBook":isBook,"canEnter":!entered]
                 let state=await runScript(CatalogPage.drive,args)
                 try validate(id)
+                if state as? String != "login" {loginSince=nil}
                 switch state as? String {
                 case "expired":
                     guard !didRecover else {throw ReaderFailure("授权已失效，请从所选入口重新登录。")}
@@ -481,6 +498,11 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                 case "entered": entered=true
                 case "verify","login":
                     let login=state as? String=="login"
+                    if login {
+                        waitingForLogin=true
+                        if loginSince==nil {loginSince=Date()}
+                        if let since=loginSince,Date().timeIntervalSince(since)<1.2 {break}
+                    }
                     if !waiting {
                         let text=login ? (route == .carsi ? "点击 CARSI 登录，选择所属机构。登录后自动继续。":"请在所选入口登录，完成后自动继续。") : "请在网页完成验证后继续。"
                         present(text);progress(text);waiting=true
@@ -488,7 +510,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                     deadline=Date().addingTimeInterval(35);entered=false
                     if login {phase="submit";previous = -1}
                 case "submitted":
-                    lastQuery=Date();previous=version;phase="result";hide()
+                    waitingForLogin=false;lastQuery=Date();previous=version;phase="result";hide()
                     waiting=false;deadline=Date().addingTimeInterval(35)
                     progress("正在读取检索结果…")
                 case "empty":return ["state":"empty"]

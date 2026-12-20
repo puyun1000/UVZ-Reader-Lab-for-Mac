@@ -15,9 +15,9 @@ enum PublicationRegion:String,CaseIterable {
     var publishers:String {
         switch self {
         case .mainland:return "人民出版社|中国社会科学出版社|中西书局|中華書局北京|中国.*出版社|二十一世纪出版社"
-        case .taiwan:return "聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|中央研究院|商周出版|臺灣商務"
+        case .taiwan:return "國立臺灣|聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|中央研究院|商周出版|臺灣商務"
         case .hongKong:return "香港|中文大學出版社|牛津大學出版社（港|三聯書店（香港"
-        case .japan:return "平楽寺書店|平樂寺書店|岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
+        case .japan:return "春秋社|平楽寺書店|平樂寺書店|岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
         case .us:return "harvard university press|princeton university press|university of california press|yale university press|mit press|stanford university press|university of chicago press|columbia university press"
         }
     }
@@ -138,10 +138,10 @@ extension CatalogSource {
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
             return try await Self.openLibrary(isbn)
         }
-        return try await SiteBrowser.shared.lookup(selected,term:term,parent:parent)
+        return try await SiteBrowser.worker(selected).lookup(selected,term:term,parent:parent)
     }
     static func cancel(_ parent:NSWindow) {
-        CatalogBrowser.shared.cancel(parent);SiteBrowser.shared.cancel(parent)
+        CatalogBrowser.shared.cancel(parent);SiteBrowser.cancelAll(parent)
     }
     @MainActor private static var lastOpen=Date.distantPast
     @MainActor private static func openLibrary(_ isbn:String) async throws ->CatalogHits {
@@ -150,8 +150,8 @@ extension CatalogSource {
         try Task.checkCancellation()
         lastOpen=Date()
         let url=URL(string:"https://openlibrary.org/api/books?bibkeys=ISBN:"+isbn+"&format=json&jscmd=data")!
-        var request=URLRequest(url:url,timeoutInterval:20)
-        request.setValue("UVZReaderLab/0.36 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
+        var request=URLRequest(url:url,timeoutInterval:18)
+        request.setValue("UVZReaderLab/0.37 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await URLSession.shared.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200,response.url?.host=="openlibrary.org",data.count<2_000_000,
               let root=try JSONSerialization.jsonObject(with:data) as? [String:Any] else {throw ReaderFailure("Open Library 暂未返回可用题录。")}
@@ -189,8 +189,18 @@ extension CatalogSource {
                 fields["数字版次"]=nil
             }
         }
-        if self == .taiwan,let price=fields["原书定价"],price.hasPrefix("NT$") {
-            fields["原书定价"]=String(price.dropFirst(3));fields["币种"]="TWD"
+        if let raw=fields["原书定价"] {
+            let amount=raw.uppercased().replacingOccurrences(of:#"\s+"#,with:"",options:.regularExpression)
+            let currencies=["TWD":#"NTD|TWD|NT\$|新臺幣|新台幣"#,"HKD":#"HKD|HK\$|港幣|港币|港元"#,
+                            "USD":#"USD|US\$|美元"#,"JPY":"JPY|日元|日圓|日円"]
+            for (currency,pattern) in currencies {
+                let unit="(?:"+pattern+")"
+                if let match=BookMetadata.captures("^(?:"+unit+"([0-9]+(?:[.][0-9]{1,2})?)元?|([0-9]+(?:[.][0-9]{1,2})?)元?"+unit+")$",amount).first,
+                   let number=match.first(where:{!$0.isEmpty}) {
+                    fields["原书定价"]=number;fields["币种"]=currency
+                    break
+                }
+            }
         }
         if let i=CatalogRecord.isbn(fields["ISBN"]) {fields["ISBN"]=i}
         if let year=fields["出版日期"],let parts=BookMetadata.captures(#"^(\d{4})(?:[-./年](\d{1,2}))?"#,year).first {
@@ -299,6 +309,7 @@ enum SitePage {
         (a.hostname==='book.douban.com'&&/^\/subject\/\d+\/?$/.test(a.pathname))||
         (a.hostname==='item.kongfz.com'&&/^\/(?:item\/)?book\/\d+/.test(a.pathname))||
         (a.hostname==='webcat.hkpl.gov.hk'&&a.pathname==='/lib/item')||
+        (a.hostname==='ncltw.primo.exlibrisgroup.com'&&/^\/(?:nde|discovery)\/fulldisplay\/?$/i.test(a.pathname)&&new URL(a.href).searchParams.has('docid'))||
         (a.hostname==='ndlsearch.ndl.go.jp'&&a.pathname.startsWith('/books/'))||
         (a.hostname==='openlibrary.org'&&/^\/books\/OL\d+M/.test(a.pathname))||
         (a.hostname==='isbn.ncl.edu.tw'&&a.pathname.endsWith('/main_DisplayRecord.php'))||
@@ -309,10 +320,22 @@ enum SitePage {
     """#
 }
 
-/// An isolated, short-lived WebKit view per query. An interactive lookup
+/// An isolated, short-lived WebKit view per query. Only same-site temporary data is reused. An interactive lookup
 /// keeps the view until the user adopts a public record or closes it.
 final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDelegate {
     static let shared=SiteBrowser()
+    private static var workers=[CatalogSource:SiteBrowser]()
+    private let temporaryData=WKWebsiteDataStore.nonPersistent()
+    static func worker(_ site:CatalogSource)->SiteBrowser {
+        if let instance=workers[site] {return instance}
+        let instance=SiteBrowser()
+        workers[site]=instance
+        return instance
+    }
+    static func cancelAll(_ parent:NSWindow) {
+        shared.cancel(parent)
+        for instance in workers.values {instance.cancel(parent)}
+    }
     private weak var owner:NSWindow?
     private var web:WKWebView?
     private var source=CatalogSource.automatic
@@ -328,11 +351,11 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         guard web==nil,let url=site.queryURL(term),site.allows(url) else {throw ReaderFailure("请先完成或关闭其他检索窗口。")}
         source=site;query=term;owner=parent;committed=false;failed=false;submitted=false
         let config=WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = Self.worker(site).temporaryData
         config.preferences.inactiveSchedulingPolicy = .none
         let w=WKWebView(frame:NSRect(x:0,y:0,width:1040,height:640),configuration:config)
         web=w;w.navigationDelegate=self;w.uiDelegate=self
-        w.load(URLRequest(url:url,timeoutInterval:20))
+        w.load(URLRequest(url:url,timeoutInterval:18))
         return w
     }
     func cancel(_ parent:NSWindow){if owner===parent {close()}}
@@ -428,7 +451,16 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         last=Date()
         defer {if web===view {close()}}
         var opened=false
-        let deadline=Date().addingTimeInterval(site == .primo ? 18:36)
+        let budget:TimeInterval
+        switch site {
+        case .taiwan:
+            // The Taiwan ISBN service is a fallback for Hong Kong publications.
+            budget=PublicationRegion.infer(["ISBN":term]).0 == .hongKong ? 10:23
+        case .hk:budget=23
+        case .primo:budget=12
+        default:budget=16
+        }
+        var deadline=Date().addingTimeInterval(budget)
         while Date()<deadline {
             try await Task.sleep(nanoseconds:450_000_000)
             guard web===view else {throw CancellationError()}
@@ -447,7 +479,9 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
                 guard links.count==1,let url=URL(string:links[0]),site.allows(url),current != url else {
                     throw ReaderFailure("有多个版本，请打开检索网页选择对应图书。")
                 }
-                opened=true;committed=false;view.load(URLRequest(url:url))
+                opened=true;committed=false
+                deadline=max(deadline,Date().addingTimeInterval(8))
+                view.load(URLRequest(url:url,timeoutInterval:16))
             }
         }
         throw AccessIssue.timeout

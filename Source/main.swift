@@ -420,6 +420,79 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
                 _=try await run.collect(auto,fields:local,progress:{_ in}){s,_,_,_ in calls.append(s);throw CancellationError()}
                 throw ReaderFailure("取消未生效")
             } catch is CancellationError {try check(calls.count==1,"停止时不再换源")}
+            let printed=local.merging(["页数":"331","丛书名":"原丛书","出版日期":"2021.05","出版社":"甲社","作者":"张三著"]){_,b in b}
+            var mixed=CatalogComparison()
+            mixed.include(rows(["页数":"321","丛书名":"其他丛书","主题词":"历史"]),site:.nlc,local:printed)
+            try check(mixed.result.additions(printed,locked:[])==["主题词":"历史"] && mixed.conflicts.isSuperset(of:["页数","丛书名"]),"同一版的局部差异不妨碍独立字段补缺")
+            mixed.include(rows(["出版日期":"2022","摘要":"不应出现"]),site:.kong,local:printed)
+            try check(mixed.values["摘要"]==nil && mixed.sources.count==1,"异年出版不参与补齐")
+            let typo=printed.merging(["书名":"中国古代历吏研究上册"]){_,b in b}
+            var near=CatalogComparison()
+            near.include(rows(["书名":"中国古代历史研究上册","出版社":"甲社","出版日期":"2021.05","主题词":"历史"]),site:.nlc,local:typo)
+            try check(near.result.additions(typo,locked:[])==["主题词":"历史"] && near.conflicts.contains("书名"),"一字误识须同时有 ISBN 和出版项支持，保留原题名")
+            let upper=printed.merging(["书名":"中国古代历史研究上册"]){_,b in b}
+            var volumes=CatalogComparison()
+            volumes.include(rows(["书名":"中国古代历史研究下册","出版社":"甲社","出版日期":"2021.05","主题词":"历史"]),site:.nlc,local:upper)
+            try check(volumes.sources.isEmpty,"上下册不能按错字处理")
+            var noID=printed;noID["ISBN"]=nil
+            var found=CatalogComparison()
+            var detail=rows(["作者":"张三著","出版社":"甲社"]);detail.partial=true
+            found.include(detail,site:.nlc,local:noID)
+            try check(found.values["ISBN"]==base["ISBN"],"按题名查到同作者同出版社的唯一详情可以补 ISBN")
+            found.include(rows(["作者":"张三著","出版社":"甲社","ISBN":"9780140328721"]),site:.kong,local:noID)
+            try check(found.values.isEmpty && found.conflicts.contains("ISBN"),"多个 ISBN 无法确定版本，暂停自动补齐")
+            let parsed=BatchNaming.filenameValues(URL(fileURLWithPath:"/测试题名（四）_张三著_甲书局_2021.03_9787539135601_0000000000XXXX.pdf"))
+            try check(parsed["书名"]=="测试题名（四）" && parsed["ISBN"]==base["ISBN"] && parsed["作者"]=="张三著","结构化文件名保留卷册，去除有效 ISBN 后的附码")
+            let subtitled=printed.merging(["书名":"测试书：从文字看历史"]){_,b in b}
+            var subtitle=CatalogComparison()
+            subtitle.include(rows(["作者":"张三著","出版社":"上海甲社","出版日期":"2021","中图法分类号":"K"]),site:.nlc,local:subtitled)
+            try check(subtitle.values["中图法分类号"]=="K" && subtitle.conflicts.contains("书名"),"编目只列主标题时保留本地副标题")
+            var division=CatalogComparison()
+            division.include(rows(["作者":"张三著","出版社":"甲社","出版日期":"2021","主题词":"不应出现"]),site:.nlc,local:printed.merging(["书名":"测试书：第三卷"]){_,b in b})
+            try check(division.sources.isEmpty,"冒号后的卷次不能省略")
+            var location=CatalogComparison()
+            location.include(rows(["出版地":"香港"]),site:.hk,local:base)
+            location.include(rows(["出版地":"Xianggang"]),site:.open,local:base)
+            try check(location.values["出版地"]=="香港" && location.evidence["出版地"]?.count==2,"出版地不同拼写保留原文并采用中文")
+            var draft=BatchNaming.merge(original:[:],evidence:[])
+            draft.metadata=["书名":"张三著","作者":"张三著"]
+            BatchNaming.reconcileFilename(parsed,proposal:&draft)
+            try check(draft.metadata["书名"]=="测试题名（四）" && draft.fieldStatus("书名")=="文件名校正","误将责任者识别为题名时恢复文件名并提示依据")
+            var stored=BatchNaming.merge(original:["书名":"张三著"],evidence:[])
+            BatchNaming.reconcileFilename(parsed,proposal:&stored)
+            try check(stored.metadata["书名"]=="张三著","文件名纠正不覆盖已有内嵌题名")
+            for (raw,currency) in [("NTD320","TWD"),("320元港币","HKD"),("NT$ 320","TWD")] {
+                let quote=try CatalogSource.douban.hits(base.merging(["原书定价":raw]){_,b in b},term:base["ISBN"]!)
+                try check(quote.records.first?.values["原书定价"]=="320" && quote.records.first?.values["币种"]==currency,"定价与币种分开核对 "+raw)
+            }
+            var translator=BatchNaming.merge(original:[:],evidence:[])
+            translator.metadata=["书名":"歷史概説","作者":"張三譯","出版日期":"2012"]
+            BatchNaming.reconcileFilename(["书名":"歷史概說","作者":"李四著；張三譯","出版社":"甲社","出版日期":"2012"],proposal:&translator)
+            try check(translator.metadata["书名"]=="歷史概說" && translator.metadata["作者"]=="李四著；張三譯","异体字归一核对，找回结构文件名中同译者的完整责任方式")
+            var roman=CatalogComparison()
+            roman.include(rows(["出版地":"Xianggang"]),site:.open,local:base)
+            try check(roman.values["出版地"]=="香港" && roman.evidence["出版地"]?.first?.contains("Xianggang")==true,"明确地名拼写转为中文且来源值仍可见")
+            let cooldown=CatalogRun()
+            var attempts=0
+            for city in ["香港","香港","香港","臺北"] {
+                _=try await cooldown.collect(auto,fields:["出版地":city,"书名":"测试书"],progress:{_ in}) {site,_,_,_ in
+                    if site == .taiwan {attempts+=1;throw SiteBrowser.AccessIssue.timeout}
+                    return CatalogHits(records:[])
+                }
+            }
+            try check(attempts==3,"跨区备用目录超时不影响本地区首选目录")
+            let fast=CatalogRun()
+            var active=0,peak=0,visits=0
+            for _ in 0..<2 {
+                let result=try await fast.collect(auto,fields:base,parallel:true,progress:{_ in}) { site,_,_,_ in
+                    active+=1;peak=max(active,peak);visits+=1
+                    defer {active-=1}
+                    try await Task.sleep(nanoseconds:site == .nlc ? 40_000_000:5_000_000)
+                    return rows(complete)
+                }
+                try check(result.records.dropFirst().map(\.source)==[CatalogSource.nlc.rawValue,CatalogSource.douban.rawValue],"并发和缓存结果均按来源优先级显示")
+            }
+            try check(peak==2 && active==0 && visits==2,"独立站点同时查询，同一批次复用成功结果")
             try emit(["passed":checks.count,"checks":checks])
             exit(0)
         } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}

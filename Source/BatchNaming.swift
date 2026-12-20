@@ -23,7 +23,7 @@ struct NamingProposal: Encodable {
     let notes: [String]
     let originalMetadata: [String:String]
     var fingerprint: String
-    let selection: MetadataSelection
+    var selection: MetadataSelection
     var precision: PDFPrecision.Result? = nil
     var automaticallyGeneratesCitation = false
     private enum CodingKeys: String, CodingKey {
@@ -45,6 +45,7 @@ struct NamingProposal: Encodable {
     var suggestedName: String { (try? FilenameTemplate.render(NamingPreferences.pattern(NamingPreferences.automatic,metadata:metadata),metadata:metadata)) ?? "" }
     func fieldStatus(_ key: String) -> String {
         guard !metadata[key,default:""].isEmpty else { return "未确定" }
+        if let note=selection.explanations[key],note=="文件名校正",metadata[key]==selection.values[key] {return key=="出版地" ? "已自动校正":note}
         if selection.uncertain.contains(key) { return "待核对" }
         if !BatchNaming.equivalent(key,metadata[key,default:""],selection.values[key,default:""]) { return "手工采用" }
         if !originalMetadata[key,default:""].isEmpty && !BatchNaming.equivalent(key,metadata[key]!,originalMetadata[key]!) { return "已自动替换" }
@@ -128,6 +129,12 @@ enum BatchNaming {
             values["SS号"]=ss
             if let i=parts.firstIndex(of:ss) { parts.remove(at:i) }
         }
+        // Remove an opaque suffix only when paired with a checksum-verified ISBN.
+        if parts.count>=3,let tail=parts.last,tail.range(of:"^[a-fA-F0-9]{10,}[Xx]{2,}$",options:.regularExpression) != nil,
+           CatalogRecord.isbn(parts[parts.count-2]) != nil {parts.removeLast()}
+        if parts.count>1,let isbn=CatalogRecord.isbn(parts.last) {
+            values["ISBN"]=isbn;parts.removeLast()
+        }
         if let last = parts.last {
             let date = BookMetadata.canonical(["出版日期": last])
             if date["出版日期", default: ""].range(of:"^[12][0-9]{3}(?:[.年/-](?:0?[1-9]|1[0-2])月?)?$",options:.regularExpression) != nil {
@@ -135,8 +142,10 @@ enum BatchNaming {
                 values.merge(date) { _, new in new }
             }
         }
-        if let last = parts.last,last.hasSuffix("出版社") ||
-            (parts.count==3 && values["出版日期"] != nil && last.hasSuffix("書店") && parts[1].hasSuffix("著")) {
+        if parts.count>1,let last=parts.last,
+           last.hasSuffix("出版社") || (parts.count==3 && values["出版日期"] != nil &&
+           last.range(of:"(書店|书店|出版公司|書局|书局|有限公司|学系|學系|出版会|出版會|社)$",options:.regularExpression) != nil &&
+           parts[1].range(of:"(著|撰|编|編|译|譯|校|注|作|整理)$",options:.regularExpression) != nil) {
             values["出版社"] = parts.removeLast()
         }
         if parts.count >= 2, values["出版社"] != nil,values["出版日期"] != nil { values["作者"] = parts.removeLast() }
@@ -327,19 +336,52 @@ enum BatchNaming {
             evidence.append(NamingEvidence(field: "页数", value: String(count), source: "正文页面统计", page: nil, inferred: false))
         }
         var proposal = merge(original:original,evidence:evidence,pages:pages,notes:notes,fingerprint:before)
-        // Japanese imprints can be the most prominent text on a vertical title page.
-        // Restore structured filename evidence only when OCR put that very imprint in the title.
-        if let publisher=nameValues["出版社"],publisher.hasSuffix("書店"),
-           let title=nameValues["书名"],!title.isEmpty,let author=nameValues["作者"],
-           BatchNaming.equivalent("书名",proposal.metadata["书名",default:""].replacingOccurrences(of:"楽",with:"樂"),
-                                  publisher.replacingOccurrences(of:"楽",with:"樂")) {
-            proposal.metadata["书名"]=title
-            proposal.metadata["出版社"]=publisher
-            if proposal.metadata["作者",default:""].isEmpty {proposal.metadata["作者"]=author}
-            if proposal.automaticallyGeneratesCitation {proposal.metadata["参考文献格式"]=BookMetadata.citationDraft(proposal.metadata)}
-        }
+        reconcileFilename(nameValues,proposal:&proposal)
         proposal.precision = precision
         return proposal
+    }
+    static func reconcileFilename(_ nameValues:[String:String],proposal:inout NamingProposal) {
+        let original=proposal.originalMetadata
+        // Use structured filenames to recover responsibility lines mistaken for titles
+        // and lost volume suffixes. Never rewrite an embedded title.
+        var draft=proposal.metadata
+        let guess=draft["书名",default:""]
+        if original["书名",default:""].isEmpty,let title=nameValues["书名"],!title.isEmpty,!title.contains("_") {
+            let author=nameValues["作者",default:""],press=nameValues["出版社",default:""]
+            let structured = !author.isEmpty && !press.isEmpty && nameValues["出版日期"] != nil
+            // A translator alone can be the only readable line on a title page.
+            // Restore the full credit only with a matching structured title, date and translator.
+            if structured,CatalogHits.titleKey(guess)==CatalogHits.titleKey(title),
+               equivalent("出版日期",nameValues["出版日期",default:""],draft["出版日期",default:""]),
+               original["作者",default:""].isEmpty,let credit=draft["作者"],credit.hasSuffix("译") || credit.hasSuffix("譯"),
+               author.components(separatedBy:"；").dropFirst().contains(where:{equivalent("作者",$0,credit)}) {
+                draft["作者"]=author
+                if guess.contains("説"),title.contains("說") {draft["书名"]=title}
+            }
+            let responsibility=author.components(separatedBy:"；").contains{!guess.isEmpty && equivalent("作者",guess,$0)}
+            let imprint=equivalent("书名",guess.replacingOccurrences(of:"楽",with:"樂"),press.replacingOccurrences(of:"楽",with:"樂"))
+            let noisy=guess.count>max(24,title.count*3) && equivalent("作者",draft["作者",default:""],author)
+            let base=title.replacingOccurrences(of:#"(?:[（(][一二三四五六七八九十百0-9上下中]+[）)]|\s+[上中下](?:[卷冊册])?|第[一二三四五六七八九十百0-9]+[卷辑輯集冊册])$"#,with:"",options:.regularExpression)
+            let volume=base != title && equivalent("书名",base,guess) &&
+                (structured || (nameValues["ISBN"] != nil && nameValues["ISBN"]==CatalogRecord.isbn(draft["ISBN"])))
+            if volume || (structured && (guess.isEmpty || imprint || responsibility || noisy)) {
+                draft["书名"]=title
+                if structured && (draft["出版社",default:""].isEmpty || imprint) {draft["出版社"]=press}
+                if structured && (draft["作者",default:""].isEmpty || (responsibility && original["作者",default:""].isEmpty)) {draft["作者"]=author}
+            }
+        }
+        if original["出版地",default:""].isEmpty,let city=draft["出版地"],city.hasPrefix("一"),
+           String(city.dropFirst()).range(of:"^(?:"+PublicationRegion.mainland.places+")$",options:.regularExpression) != nil {
+            draft["出版地"]=String(city.dropFirst())
+        }
+        if draft != proposal.metadata {
+            if proposal.automaticallyGeneratesCitation {draft["参考文献格式"]=BookMetadata.citationDraft(draft)}
+            for key in draft.keys where draft[key] != proposal.metadata[key] {
+                proposal.selection.values[key]=draft[key]
+                if key != "参考文献格式" {proposal.selection.explanations[key]="文件名校正"}
+            }
+            proposal.metadata=draft
+        }
     }
     static func destination(_ request: BatchNameRequest) throws -> URL {
         let url = URL(fileURLWithPath:request.path), name = request.stem.trimmingCharacters(in:.whitespacesAndNewlines)

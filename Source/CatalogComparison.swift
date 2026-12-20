@@ -41,10 +41,22 @@ struct CatalogComparison {
         let required=["书名","ISBN","作者","出版地","出版社","页数","原书定价","出版日期","中图法分类号","主题词","摘要"]
         return required.allSatisfy{!available[$0,default:""].isEmpty} && available["出版日期",default:""].count>=7
     }
+    private static func place(_ raw:String)->String {
+        let key=PageInspection.normalized(raw)
+        let aliases=["xianggang":"香港","hongkong":"香港","taipei":"台北","taibei":"台北",
+                     "beijing":"北京","shanghai":"上海","tokyo":"东京","kyoto":"京都","osaka":"大阪"]
+        return aliases[key] ?? key
+    }
+    private static func firstCredit(_ value:String?)->String {
+        guard let raw=value?.components(separatedBy:"；").first else {return ""}
+        let primary=raw.replacingOccurrences(of:#"[（(][a-zA-Z][^()（）]{1,80}[）)]"#,with:"",options:.regularExpression)
+        return PageInspection.normalized(primary).replacingOccurrences(of:"(主编|编著|撰|著|编|译)$",with:"",options:.regularExpression)
+    }
     private static func same(_ key:String,_ a:String,_ b:String)->Bool {
         if a==b {return true}
         switch key {
         case "ISBN":return CatalogRecord.isbn(a) != nil && CatalogRecord.isbn(a)==CatalogRecord.isbn(b)
+        case "出版地":return place(a)==place(b)
         case "书名":return CatalogHits.titleKey(a)==CatalogHits.titleKey(b)
         case "币种","SS号","DX号","中图法分类号":return false
         case "原书定价":
@@ -61,6 +73,77 @@ struct CatalogComparison {
         }
         return BatchNaming.equivalent(key,a,b)
     }
+    // Only compare a missing/extra Han character or a single Han substitution.
+    // Numerals and volume markers aren't typographical noise.
+    private static func closeTitle(_ a:String,_ b:String)->Bool {
+        let x=Array(a),y=Array(b)
+        guard min(x.count,y.count)>=7,abs(x.count-y.count)<=1 else {return false}
+        let start=zip(x,y).prefix(while:{$0==$1}).count
+        let left=x.dropFirst(start),right=y.dropFirst(start)
+        let edits=[left.count>=right.count ? left.first:nil,right.count>=left.count ? right.first:nil].compactMap{$0}
+        guard !edits.isEmpty,edits.allSatisfy({ c in
+            String(c).range(of:"[一-鿿]",options:.regularExpression) != nil && !c.isNumber && !"上下中前后正续增修校订版第卷册辑部篇集编补新初终全".contains(c)
+        }) else {return false}
+        return left.dropFirst(left.count>=right.count ? 1:0).elementsEqual(right.dropFirst(right.count>=left.count ? 1:0))
+    }
+    // A short catalog title is useful only when it ends at a real subtitle boundary.
+    // The removed part must never be a volume, edition or a time range.
+    private static func subtitle(_ long:String,_ shortKey:String)->Bool {
+        guard shortKey.count>=2,let colon=long.firstIndex(where:{"：:".contains($0)}),
+              CatalogHits.titleKey(String(long[..<colon]))==shortKey else {return false}
+        let suffix=String(long[long.index(after:colon)...]).trimmingCharacters(in:.whitespaces)
+        let markers=#"[0-9０-９]|[卷冊册辑輯集篇編编版部]|^[（(]?[上中下前后後一二三四五六七八九十甲乙丙丁][）)]?$|第[一二三四五六七八九十百]"#
+        return suffix.count>=3 && suffix.range(of:markers,options:.regularExpression)==nil
+    }
+    private static func imprint(_ x:String?,_ y:String?,city:String?)->Bool {
+        func clean(_ raw:String?)->String {
+            var name=PageInspection.normalized(raw ?? "")
+            name=name.replacingOccurrences(of:"(?:股份)?有限公司$",with:"",options:.regularExpression)
+            if let city,!city.isEmpty {
+                let place=PageInspection.normalized(city)
+                if name.hasPrefix(place),name.count>=place.count+4 {name=String(name.dropFirst(place.count))}
+            }
+            return name
+        }
+        let a=clean(x),b=clean(y)
+        return a.count>=3 && a==b
+    }
+    private static func qualify(_ row:CatalogRecord,local:Fields,partial:Bool,site:CatalogSource)->String? {
+        guard row.warning.isEmpty || row.warning=="封面编号未确定" else {return nil}
+        let m=row.values
+        let a=CatalogHits.titleKey(local["书名",default:""]),b=CatalogHits.titleKey(m["书名",default:""])
+        let id=CatalogRecord.isbn(local["ISBN"]),other=CatalogRecord.isbn(m["ISBN"])
+        let differences=row.conflicts(local)
+        guard !b.isEmpty,!differences.contains(where:{["ISBN","SS号","DX号","数字版次","版本说明"].contains($0)}) else {return nil}
+        func agrees(_ k:String)->Bool {
+            guard let x=local[k],!x.isEmpty,let y=m[k],!y.isEmpty else {return false}
+            return same(k,x,y)
+        }
+        let author=agrees("作者"),press=agrees("出版社"),date=agrees("出版日期")
+        let linked=site.duxiu && (agrees("DX号") || (!row.inferredSS && agrees("SS号")))
+        let isbn=id != nil && id==other
+        if differences.contains("出版日期"),local["出版日期"]?.prefix(4) != m["出版日期"]?.prefix(4) {return nil}
+        let samePress=press || imprint(local["出版社"],m["出版社"],city:local["出版地"])
+        let credit=firstCredit(local["作者"])
+        let mainCredit=credit.count>=2 && credit==firstCredit(m["作者"])
+        if differences.contains("作者") && differences.contains("出版社") && !samePress && !mainCredit {return nil}
+        // A truncated result list cannot establish uniqueness. A public title
+        // search returns one opened detail (partial because the query was a title).
+        if partial && (site.duxiu || other==nil) {return nil}
+        if a==b || a.isEmpty {
+            if linked {return "读秀编号核准"}
+            if isbn {return "ISBN 核准"}
+            if id==nil,other != nil,(author && (press || date) || press && date && agrees("页数")),
+               !differences.contains("作者"),!differences.contains("出版社") {return "题名与出版信息互证"}
+        } else if isbn && date && (author || (samePress && (mainCredit || min(a.count,b.count)>=4))) &&
+                  (subtitle(local["书名",default:""],b) || subtitle(m["书名",default:""],a)) {
+            return "ISBN、主标题与出版信息核准"
+        } else if isbn && (author || press) && date && !differences.contains("作者") && !differences.contains("出版社"),
+                  closeTitle(a,b) {
+            return "ISBN 与出版信息吻合，题名差一字"
+        }
+        return nil
+    }
     mutating func include(_ hits:CatalogHits,site:CatalogSource,local:Fields) {
         let name=site.rawValue
         let rows=hits.records.map { record -> CatalogRecord in
@@ -70,19 +153,11 @@ struct CatalogComparison {
         guard !rows.isEmpty else {steps.append(name+" 未找到");return}
         // Only a unique, complete edition may contribute. A mismatched volume cannot cast a vote.
         let key=CatalogRecord.isbn(local["ISBN"])
-        let title=CatalogHits.titleKey(local["书名",default:""])
-        var candidates=[CatalogRecord]()
-        if !hits.partial,let key {
-            candidates=rows.filter { row in
-                let other=CatalogHits.titleKey(row.values["书名",default:""])
-                guard row.warning.isEmpty, !other.isEmpty,title.isEmpty || title==other,
-                      CatalogRecord.isbn(row.values["ISBN"])==key else {return false}
-                return row.conflicts(local).allSatisfy{!["SS号","DX号","数字版次","版本说明"].contains($0)}
-            }
-        } else if let index=hits.uniqueIndex(for:local) {
-            candidates=[rows[index]]
+        let candidates=rows.compactMap { row -> (CatalogRecord,String)? in
+            guard let reason=Self.qualify(row,local:local,partial:hits.partial,site:site) else {return nil}
+            return (row,reason)
         }
-        guard candidates.count==1,var record=candidates.first else {
+        guard candidates.count==1,var record=candidates.first?.0,let reason=candidates.first?.1 else {
             steps.append(name+" 仅供核对")
             // Keep different titles/volumes separate, even when ISBN matches a whole set.
             if let key,rows.count==1,let row=rows.first,CatalogRecord.isbn(row.values["ISBN"])==key {
@@ -94,22 +169,20 @@ struct CatalogComparison {
         }
         if record.inferredSS {record.values["SS号"]=nil}
         let matched=record.values
-        let reasons=record.conflicts(local).filter{$0 != "书名"}
-        let mismatch=reasons.contains(where:{["出版社","出版日期","作者"].contains($0)}) ||
-            ["页数","丛书名"].contains{ k in
-                guard let a=local[k],!a.isEmpty,let b=matched[k],!b.isEmpty else {return false}
-                return !Self.same(k,a,b)
-            }
+        var different=[String]()
         for (field,value) in matched where !value.isEmpty {
             evidence[field,default:[]].append(name+"  "+value)
-            if field != "参考文献格式",let old=local[field],!old.isEmpty,!Self.same(field,old,value) {conflicts.insert(field)}
+            if field != "参考文献格式",let old=local[field],!old.isEmpty,!Self.same(field,old,value) {conflicts.insert(field);different.append(field)}
         }
-        if mismatch {
-            steps.append(name+" 版本待核对")
-        } else {
-            steps.append(name+" 匹配")
-            sources.append(name)
-            accepted.append(record)
+        steps.append(name+" · "+reason+(different.isEmpty ? "":" · 待核对 "+different.sorted().joined(separator:"、")))
+        sources.append(name)
+        accepted.append(record)
+        // Never combine unrelated editions when the local record lacks an identifier.
+        for field in ["ISBN","SS号","DX号","版本说明","数字版次"] {
+            let ids=accepted.compactMap{$0.values[field]}.filter{!$0.isEmpty}
+            if let first=ids.first,ids.dropFirst().contains(where:{!Self.same(field,first,$0)}) {
+                conflicts.insert(field);steps.append("来源版本冲突，暂停补齐");values=[:];return
+            }
         }
         // Compare every pair. A year alone must not mask two different months.
         values=[:]
@@ -118,10 +191,15 @@ struct CatalogComparison {
             guard var best=supplied.first else {continue}
             for value in supplied.dropFirst() {
                 if !Self.same(field,best,value) {conflicts.insert(field);break}
+                if field=="出版地",value.range(of:"[一-鿿]",options:.regularExpression) != nil {best=value}
                 if ["出版日期","作者"].contains(field),value.count>best.count {best=value}
             }
             // A catalog may count the whole physical volume instead of the numbered body.
             if field=="页数",supplied.count<2 {continue}
+            if field=="出版地",best.range(of:"^[a-zA-Z ]+$",options:.regularExpression) != nil {
+                let chinese=Self.place(best)
+                if chinese.range(of:"[一-鿿]",options:.regularExpression) != nil {best=chinese}
+            }
             if !conflicts.contains(field) {values[field]=best}
         }
         if conflicts.contains("原书定价") || conflicts.contains("币种") {
@@ -139,22 +217,53 @@ struct CatalogAudit {
 
 @MainActor final class CatalogRun {
     private var unavailable=Set<CatalogSource>()
-    private var timeouts=[CatalogSource:Int]()
-    typealias Request=(CatalogSource,CatalogRecord.Fields,String?,@escaping(String)->Void) async throws -> CatalogHits
+    // A slow fallback on foreign imprints must not disable a region's primary catalog.
+    private struct TimeoutKey:Hashable {let site:CatalogSource;let region:PublicationRegion?}
+    private var timeouts=[TimeoutKey:Int]()
+    private struct Key:Hashable {let site:CatalogSource;let term:String}
+    private var cache=[Key:CatalogHits]()
+    typealias Request=@MainActor (CatalogSource,CatalogRecord.Fields,String?,@escaping(String)->Void) async throws -> CatalogHits
     func search(_ choice:CatalogSource,fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,
                 progress:@escaping(String)->Void) async throws ->CatalogHits {
-        try await collect(choice,fields:fields,query:query,progress:progress) { site,input,term,report in
+        try await collect(choice,fields:fields,query:query,parallel:true,progress:progress) { site,input,term,report in
             try await site.search(input,on:parent,query:term,allowSkip:choice == .automatic,progress:report)
         }
     }
-    func collect(_ choice:CatalogSource,fields:CatalogRecord.Fields,query:String?=nil,progress:@escaping(String)->Void,
-                 request:Request) async throws ->CatalogHits {
+    func collect(_ choice:CatalogSource,fields:CatalogRecord.Fields,query:String?=nil,parallel:Bool=false,progress:@escaping(String)->Void,
+                 request:@escaping Request) async throws ->CatalogHits {
         let order=choice.priority(fields)
         guard !order.isEmpty else {throw ReaderFailure(CatalogSource.recommendation(fields).1)}
+        let region=PublicationRegion.infer(fields).0
+        func paused(_ site:CatalogSource)->Bool {
+            unavailable.contains(site) || timeouts[TimeoutKey(site:site,region:region),default:0]>=2
+        }
         var check=CatalogComparison()
+        // At most two different providers in flight. Only prefetch the same verified ISBN.
+        // Apply responses in priority order, never completion order.
+        var ahead:(Key,Task<CatalogHits,Error>)?
+        defer {ahead?.1.cancel()}
+        func fetch(_ site:CatalogSource,_ input:CatalogRecord.Fields,_ term:String?,
+                   _ report:@escaping(String)->Void) async throws ->CatalogHits {
+            let key=Key(site:site,term:term ?? CatalogHits.terms(input).first ?? "")
+            let reusable=parallel && choice == .automatic && !site.duxiu
+            if reusable,let hit=cache[key] {
+                check.steps.append(site.rawValue+" 复用本批结果")
+                return hit
+            }
+            let hit:CatalogHits
+            if let (expected,task)=ahead,expected==key {
+                ahead=nil
+                hit=try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
+            } else {
+                hit=try await request(site,input,term,report)
+            }
+            try Task.checkCancellation()
+            if reusable,!hit.records.isEmpty,!hit.partial,cache.count<128 {cache[key]=hit}
+            return hit
+        }
         for (i,site) in order.enumerated() {
             try Task.checkCancellation()
-            if choice == .automatic,unavailable.contains(site) {
+            if choice == .automatic,paused(site) {
                 check.steps.append(site.rawValue+" 本轮暂停")
                 continue
             }
@@ -165,30 +274,41 @@ struct CatalogAudit {
                 if query==nil,fields["ISBN",default:""].isEmpty,let isbn=CatalogRecord.isbn(check.values["ISBN"]) {
                     input["ISBN"]=isbn
                 }
-                var hits=try await request(site,input,query){progress(prefix+" · "+$0)}
+                if parallel,choice == .automatic,ahead==nil,i+1<order.count,
+                   let isbn=CatalogRecord.isbn(input["ISBN"]),query==nil || query==isbn,
+                   let other=order.dropFirst(i+1).first(where:{!paused($0)}),!other.duxiu {
+                    let key=Key(site:other,term:isbn)
+                    if cache[key]==nil {
+                        let snapshot=input
+                        ahead=(key,Task { @MainActor in
+                            try Task.checkCancellation()
+                            return try await request(other,snapshot,query){_ in}
+                        })
+                    }
+                }
+                var hits=try await fetch(site,input,query){progress(prefix+" · "+$0)}
                 try Task.checkCancellation()
                 if choice == .automatic,!site.duxiu,site != .open,hits.records.isEmpty,
                    let isbn=CatalogRecord.isbn(input["ISBN"]),query==nil || CatalogRecord.isbn(query)==isbn,
                    let title=CatalogHits.terms(input).dropFirst().first,
                    title.range(of:"(出版社|出版公司|出版会|書店|书店|書局|书局)$",options:.regularExpression)==nil {
                     check.steps.append(site.rawValue+" ISBN 未找到，改查书名")
-                    hits=try await request(site,input,title){progress(prefix+" · 改查书名 · "+$0)}
+                    hits=try await fetch(site,input,title){progress(prefix+" · 改查书名 · "+$0)}
                     try Task.checkCancellation()
                     // A title hit from a public detail page must still carry the exact ISBN.
                     if hits.records.count==1,CatalogRecord.isbn(hits.records[0].values["ISBN"])==isbn {
                         hits.partial=false
                     }
                 }
-                timeouts[site]=nil
+                timeouts[TimeoutKey(site:site,region:region)]=nil
                 try Task.checkCancellation()
                 if choice != .automatic {return hits}
-                check.include(hits,site:site,local:input)
+                check.include(hits,site:site,local:fields)
                 if check.complete(fields) {break}
             } catch {
                 if Task.isCancelled || error is CancellationError {throw CancellationError()}
                 if error as? SiteBrowser.AccessIssue == .timeout || (error as? URLError)?.code == .timedOut {
-                    timeouts[site,default:0]+=1
-                    if timeouts[site,default:0]>=2 {unavailable.insert(site)}
+                    timeouts[TimeoutKey(site:site,region:region),default:0]+=1
                 } else if error is SiteBrowser.AccessIssue || error is URLError || (site.duxiu && choice == .automatic) {
                     unavailable.insert(site)
                 }

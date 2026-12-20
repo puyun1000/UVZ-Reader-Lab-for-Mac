@@ -262,7 +262,7 @@ struct CatalogHits {
 
     static func terms(_ fields: Fields) -> [String] {
         var terms = CatalogRecord.isbn(fields["ISBN"]).map { [$0] } ?? []
-        let title = fields["书名",default:""].trimmingCharacters(in:.whitespacesAndNewlines)
+        let title = fields["书名",default:""].trimmingCharacters(in:.whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         if !title.isEmpty, title.count <= 180, !title.contains("/"), !title.contains("\\"),
            !title.contains("://"), !title.contains(where: { $0.isNewline }),
            !RecordIDs.digits(title,6...20), !terms.contains(title) { terms.append(title) }
@@ -271,7 +271,7 @@ struct CatalogHits {
 
     // Match volume numbers without dropping them. Distinct volumes can share an ISBN.
     static func titleKey(_ title:String) -> String {
-        var value = PageInspection.normalized(title)
+        var value = PageInspection.normalized(title.replacingOccurrences(of:"説",with:"說"))
         guard value.contains("第") else {return value}
         for n in (1...99).reversed() {
             let digits = Array("零一二三四五六七八九")

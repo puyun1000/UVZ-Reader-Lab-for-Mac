@@ -50,7 +50,8 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         recommendation.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         recommendation.textColor = .secondaryLabelColor
         recommendation.lineBreakMode = .byTruncatingTail
-        let routing=NamingFormLayout.row([NSTextField(labelWithString:"检索来源"),picker,recommendation,NSView()])
+        let routing=NamingFormLayout.row([NSTextField(labelWithString:"检索来源"),picker,recommendation,NSView(),
+            NSButton(title:"登录读秀…",target:self,action:#selector(loginDuxiu))])
         let top=NamingFormLayout.row([query,search,NSButton(title:"检索网页…",target:self,action:#selector(browse)),
             NSButton(title:"粘贴题录",target:self,action:#selector(pasteRecord)),
             NSButton(title:"导入文件…",target:self,action:#selector(openFile))])
@@ -105,11 +106,16 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         lookup?.cancel();lookup=nil;search.title="检索"
         if usedBrowser {CatalogSource.cancel(window)}
     }
-    @objc private func browse(){
+    @objc private func loginDuxiu(){
+        let source=picker.source
+        openWebsite(source.duxiu ? source:.zhejiang)
+    }
+    @objc private func browse(){openWebsite(picker.source.resolve(original))}
+    private func openWebsite(_ selection:CatalogSource?){
         cancelSearch()
         usedBrowser=true
         let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard let source=picker.source.resolve(original) else {message.stringValue="请先指定检索来源。";return}
+        guard let source=selection else {message.stringValue="请先指定检索来源。";return}
         guard source.duxiu || !term.isEmpty else {message.stringValue="请填写 ISBN 或书名。";return}
         let token=UUID();importID=token
         let consume:([CatalogRecord])->Void={ [weak self] rows in
