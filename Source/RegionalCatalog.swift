@@ -49,7 +49,7 @@ enum PublicationRegion:String,CaseIterable {
 
 enum CatalogSource:String,CaseIterable {
     case automatic="按出版地",zhejiang="读秀 · 浙图",direct="读秀 · 官网",carsi="读秀 · CARSI",nlc="国家图书馆",douban="豆瓣读书",kong="孔夫子旧书网"
-    case taiwan="台湾国图 ISBN",primo="台湾国图馆藏",hk="香港公共图书馆",ndl="日本国会图书馆",loc="美国国会图书馆",open="Open Library"
+    case taiwan="台湾国图 ISBN",primo="台湾国图馆藏",hk="香港公共图书馆",hkall="香港高校联合目录",ndl="日本国会图书馆",loc="美国国会图书馆",open="Open Library"
     var duxiu:Bool {self == .zhejiang || self == .direct || self == .carsi}
     static func recommendation(_ fields:CatalogRecord.Fields)->(CatalogSource?,String) {
         let (region,note)=PublicationRegion.infer(fields)
@@ -77,6 +77,7 @@ enum CatalogSource:String,CaseIterable {
         case .kong:base="https://search.kongfz.com/product/";items=[("keyword",term),("actionPath","keyword")]
         case .taiwan:base="https://isbn.ncl.edu.tw/NEW_ISBNNet/";items=[]
         case .primo:base="https://ncltw.primo.exlibrisgroup.com/nde/search";items=[("vid","886NCL_INST:LIB"),("lang","zh-tw"),("query","any,contains,"+term)]
+        case .hkall:base="https://julac-cuhk.primo.exlibrisgroup.com/discovery/search";items=[("vid","852JULAC_CUHK:CUHK"),("tab","HKALL"),("search_scope","DiscoveryNetwork"),("lang","zh-tw"),("query","any,contains,"+term)]
         case .hk:base="https://webcat.hkpl.gov.hk/search/query";items=[("term_1",term),("theme","WEB"),("locale","zh_TW")]
         case .ndl:base="https://ndlsearch.ndl.go.jp/search";items=[("cs","bib"),("keyword",term)]
         case .loc:base="https://search.catalog.loc.gov/search";items=[("option","keyword"),("query",term)]
@@ -88,6 +89,11 @@ enum CatalogSource:String,CaseIterable {
         var u=URLComponents(string:base)!
         if !items.isEmpty {u.queryItems=items.map{URLQueryItem(name:$0.0,value:$0.1)};u.percentEncodedQuery=u.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")}
         return u.url
+    }
+    func isISBNForm(_ url:URL)->Bool {
+        guard self == .taiwan,allows(url) else {return false}
+        // Foundation's URL.path drops the trailing slash of directory URLs.
+        return ["/NEW_ISBNNet","/NEW_ISBNNet/"].contains(url.path(percentEncoded:false))
     }
     func allows(_ u:URL)->Bool {
         guard u.scheme=="https",u.user==nil,u.password==nil,u.port==nil,let host=u.host?.lowercased() else {return false}
@@ -138,7 +144,7 @@ extension CatalogSource {
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
             return try await Self.openLibrary(isbn)
         }
-        return try await SiteBrowser.worker(selected).lookup(selected,term:term,parent:parent)
+        return try await SiteBrowser.worker(selected).lookup(selected,term:term,parent:parent,date:fields["出版日期"])
     }
     static func cancel(_ parent:NSWindow) {
         CatalogBrowser.shared.cancel(parent);SiteBrowser.cancelAll(parent)
@@ -179,7 +185,11 @@ extension CatalogSource {
     func hits(_ input:[String:String],term:String) throws ->CatalogHits {
         var fields=input.filter{BookMetadata.fields.contains($0.key) && !["SS号","DX号","币种"].contains($0.key) && $0.value.count<5000}
         guard let title=fields["书名"],!title.isEmpty,title.count<400,fields.count>=2 else {throw ReaderFailure("请先打开单本图书详情，或选择“粘贴题录”。")}
-        if let edition=fields["数字版次"] {
+        if var edition=fields["数字版次"] {
+            if (self == .taiwan || self == .primo || self == .hkall),let digit=BookMetadata.captures("^第?([一二三四五六七八九十])版$",edition).first?.first,
+               let n=Array("一二三四五六七八九十").firstIndex(where:{String($0)==digit}) {
+                edition="第\(n+1)版"
+            }
             if let value=BookMetadata.numericEdition(edition) ?? BookMetadata.numericEdition(edition+"版") {
                 fields["数字版次"]=value
             } else if self == .nlc,edition.range(of:#"^第?[一二三四五六七八九十百0-9]+[辑輯集册冊卷部]$"#,options:.regularExpression) != nil {
@@ -277,7 +287,8 @@ enum SitePage {
         const cols=detail.split('\n').map(l=>l.split('\t').map(clean).filter(Boolean));
         const field=k=>cols.find(c=>c[0]===k)?.[1];
         put('书名',field('書名'));put('作者',field('作者'));put('出版社',field('出版機構'));
-        put('主题词',field('主題標題'));put('丛书名',field('叢書名'));
+        put('主题词',field('主題標題')?.replace(/[;；\s]+$/,''));put('丛书名',field('叢書名'));
+        put('数字版次',field('出版版次'));
         const editions=cols.filter(c=>c.length>=3&&isbn(c[0]));
         if(editions.length===1){
           const row=editions[0],d=row.find(v=>/^\d{2,3}\/\d\d$/.test(v));
@@ -294,7 +305,37 @@ enum SitePage {
         put('出版日期',text.match(/(?:已出版|Published)[:：][^\n]*?(\d{4})/)?.[1]);
         put('摘要',next('摘要')||next('Summary'));
         if(lines.filter(l=>isbn(l)===l).length>1)delete f.ISBN;
-      }else if(host==='ncltw.primo.exlibrisgroup.com'||host==='openlibrary.org'){
+      }else if(host==='julac-cuhk.primo.exlibrisgroup.com' && path==='/discovery/fulldisplay'){
+        const detail=clean(text).split('詳細書目').pop().split('連結')[0].trim();
+        const ids=[...new Set(Array.from(detail.split('識別號')[1]?.split(/Note|附註|備註|目次/)[0]?.matchAll(/ISBN\s*[:：]\s*(97[89](?:-?\d){10})(?!\d)/gi)||[],m=>m[1].replace(/-/g,'')))];
+        if(ids.length!==1)return {};
+        put('ISBN',ids[0]);
+        put('书名',detail.match(/^(?:題名|書名)\s+(.+?)\s+(?:創建者|貢獻者|摘要|主題|出版商|版本|建立日期|格式)/)?.[1]);
+        const imprint=detail.match(/出版商\s+([^:：;；]{1,22})\s*[:：]\s*([^;；]+?)\s+(?:版本|連續出版物|建立日期|格式|語言|識別號)/);
+        if(imprint){put('出版地',imprint[1]);put('出版社',imprint[2])}
+        put('数字版次',detail.match(/版本\s+(第?[一二三四五六七八九十0-9]+版)/)?.[1]);
+        put('出版日期',detail.match(/建立日期\s+\[?((?:19|20)\d{2})\b/)?.[1]);
+        put('页数',detail.match(/格式\s+(?:[ivxlcdm]+,\s*)?(\d+)\s*(?:面|頁|pages)/i)?.[1]);
+        put('丛书名',detail.match(/連續出版物\s+(.+?)(?:\s*[;；]|\s+建立日期)/)?.[1]);
+        return f['书名']?{fields:f}:{};
+      }else if(host==='ncltw.primo.exlibrisgroup.com'&&/\/fulldisplay\/?$/.test(path)){
+        // Only the detailed record. The summary and related books repeat the title and IDs.
+        const detail=clean(text).split('詳細書目').pop().split(/瀏覽相關書籍|MMS ID/)[0];
+        const labels='題名|書名|著者|作者|其他著者|版次|出版項|格式|識別號|叢書名|集叢名|一般註|標題|語文|內容註|附註|出版地|出版者|索書號|摘要|統一題名|其他題名|並列題名|書刊名|資源類型';
+        const field=k=>detail.match(new RegExp('(?:^|\\s)(?:'+k+')\\s+(.+?)(?=\\s+(?:'+labels+')\\s+|$)'))?.[1];
+        const ids=[...new Set(Array.from((field('識別號')||'').matchAll(/ISBN(?:-1[03])?\s*[:：]?\s*((?:97[89]-?)?\d(?:-?\d){8}-?[\dX])(?!\d)/gi),x=>x[1]))];
+        if(ids.length===1){
+          put('ISBN',ids[0]);put('书名',field('題名|書名'));put('数字版次',field('版次'));
+          put('页数',field('格式')?.match(/(\d+)\s*(?:面|頁|页)/)?.[1]);
+          put('丛书名',field('叢書名|集叢名'));
+          const pub=field('出版項')||'';
+          const pair=pub.match(/^([^:：;；]{1,22})\s*[:：]\s*([^,，;；]{1,120})/);
+          if(pair){put('出版地',pair[1]);put('出版社',pair[2])}
+          put('出版日期',pub.match(/\b(?:19|20)\d\d(?:[.\/-]\d{1,2})?\b/)?.[0]);
+          const authors=field('著者|作者');
+          if(authors)put('作者',authors.replace(/(編著|主編|譯|著|編)\s+(?=\S)/g,'$1；'));
+        }
+      }else if(host==='openlibrary.org'){
         const terms={'書名':'书名','題名':'书名','Title':'书名','作者':'作者','Author':'作者','責任者':'作者','出版者':'出版社','出版社':'出版社','Publisher':'出版社','出版地':'出版地','頁數':'页数','Pages':'页数','出版年月':'出版日期','出版日期':'出版日期','Publication Date':'出版日期','ISBN':'ISBN','叢書名':'丛书名','版本':'版本说明','出版年':'出版日期','標準號碼':'ISBN'};
         if(!/\/search\/?$/.test(path)&&!document.querySelector('#searchbook')){
           for(const [key,name] of Object.entries(terms)){
@@ -304,17 +345,55 @@ enum SitePage {
         }
       }
       if(f['书名']&&Object.keys(f).length>=2)return {fields:f};
+      if(host==='ncltw.primo.exlibrisgroup.com' && path.includes('/fulldisplay'))return {};
       const match=a=>
         (a.hostname==='meta.nlc.cn'&&a.pathname.startsWith('/v2/detail/'))||
         (a.hostname==='book.douban.com'&&/^\/subject\/\d+\/?$/.test(a.pathname))||
         (a.hostname==='item.kongfz.com'&&/^\/(?:item\/)?book\/\d+/.test(a.pathname))||
+        (a.hostname==='julac-cuhk.primo.exlibrisgroup.com'&&a.pathname==='/discovery/fulldisplay'&&new URL(a.href).searchParams.has('docid'))||
         (a.hostname==='webcat.hkpl.gov.hk'&&a.pathname==='/lib/item')||
         (a.hostname==='ncltw.primo.exlibrisgroup.com'&&/^\/(?:nde|discovery)\/fulldisplay\/?$/i.test(a.pathname)&&new URL(a.href).searchParams.has('docid'))||
         (a.hostname==='ndlsearch.ndl.go.jp'&&a.pathname.startsWith('/books/'))||
         (a.hostname==='openlibrary.org'&&/^\/books\/OL\d+M/.test(a.pathname))||
         (a.hostname==='isbn.ncl.edu.tw'&&a.pathname.endsWith('/main_DisplayRecord.php'))||
         (a.hostname==='search.catalog.loc.gov'&&a.pathname.startsWith('/instances/'));
+      if(host==='julac-cuhk.primo.exlibrisgroup.com' && path==='/discovery/search'){
+        const rows=links.filter(a=>a.hostname===host&&match(a));
+        const all=[...new Set(rows.map(a=>a.href))];
+        // HKALL may list a brief holding alongside a fuller record. Only
+        // follow one unique imprint for an ISBN query. Still verify the detail.
+        if(all.length===2){
+          const full=rows.filter(a=>{
+            for(let p=a.parentElement,i=0;p&&i<12;i++,p=p.parentElement){
+              if(p.querySelectorAll('a[href*="fulldisplay"]').length>1)break;
+              if(/香港\s*[:：]/.test(p.innerText))return true;
+            }
+            return false;
+          });
+          if(full.length===1)return {links:all,imprint:full[0].href};
+        }
+        return {links:all};
+      }
       const list=[...new Set(links.filter(match).map(a=>a.href))];
+      if(host==='ncltw.primo.exlibrisgroup.com' && !list.length && path.endsWith('/search')){
+        const groups=[...new Set(links.filter(a=>a.hostname===host && a.pathname==='/nde/frbrversionslist').map(a=>a.href))];
+        if(groups.length)return {links:groups.slice(0,20),group:true};
+      }
+      if(host==='ncltw.primo.exlibrisgroup.com'&&list.length>1&&list.length<=20){
+        const years={};
+        for(const a of links.filter(match)){
+          let p=a;
+          for(let i=0;i<12&&p;i++,p=p.parentElement){
+            const row=clean(p.innerText);
+            if(row.length>1100)break;
+            const dates=[...row.matchAll(/出版於\s*((?:19|20)\d\d(?:[.\/-]\d{1,2})?)/g)];
+            if(dates.length!==1)continue;
+            if(Array.from(p.querySelectorAll("a[href]")).some(x=>match(x)&&x.href!==a.href))break;
+            years[a.href]=dates[0][1];break;
+          }
+        }
+        return {links:list,years};
+      }
       return {links:list.slice(0,20)};
     })()
     """#
@@ -346,10 +425,11 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
     private var last=Date.distantPast
     private var committed=false
     private var failed=false
+    private var lostConnection=false
     private var submitted=false
     private func start(_ site:CatalogSource,_ term:String,_ parent:NSWindow) throws -> WKWebView {
         guard web==nil,let url=site.queryURL(term),site.allows(url) else {throw ReaderFailure("请先完成或关闭其他检索窗口。")}
-        source=site;query=term;owner=parent;committed=false;failed=false;submitted=false
+        source=site;query=term;owner=parent;committed=false;failed=false;lostConnection=false;submitted=false
         let config=WKWebViewConfiguration()
         config.websiteDataStore = Self.worker(site).temporaryData
         config.preferences.inactiveSchedulingPolicy = .none
@@ -402,7 +482,9 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         return nil
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation n:WKNavigation!,withError e:Error) {
-        if w===web,(e as NSError).code != NSURLErrorCancelled {failed=true;status.stringValue="网页连接失败，请稍后重试或更换来源。"}
+        guard w===web,(e as NSError).code != NSURLErrorCancelled else {return}
+        lostConnection=(e as? URLError)?.code == .networkConnectionLost
+        failed=true;status.stringValue="网页连接失败，请稍后重试或更换来源。"
     }
     func webView(_ w:WKWebView,didStartProvisionalNavigation n:WKNavigation!) {
         if w===web {committed=false}
@@ -416,15 +498,18 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         submitTaiwan(w)
     }
     private func submitTaiwan(_ w:WKWebView) {
-        guard w===web,source == .taiwan,!submitted,let url=w.url,source.allows(url),url.path=="/NEW_ISBNNet/" else {return}
+        guard w===web,source == .taiwan,!submitted,let url=w.url,source.isISBNForm(url) else {return}
         submitted=true
         w.callAsyncJavaScript(#"""
           const form=document.getElementById("F1"),input=document.getElementById("searchbook");
           if(document.readyState==="loading"||!form||!input||!form.contains(input))return false;
-          form.querySelector("select").value=field;input.value=term;
-          form.querySelector("button").click();return true;
+          const select=form.querySelector('select[name="FO_SearchField0"]'),button=form.querySelector('button');
+          if(!select||!button||button.disabled)return false;
+          select.value=field;input.value=term;
+          if(select.value!==field||input.value!==term)return false;
+          button.click();return true;
         """#,arguments:["term":query,"field":CatalogRecord.isbn(query)==nil ? "Title":"ISBN"],in:nil,in:.defaultClient){ [weak self,weak w] result in
-            if self?.web===w, (try? result.get()) as? Bool == false {self?.submitted=false}
+            if self?.web===w, (try? result.get()) as? Bool != true {self?.submitted=false}
         }
     }
     @MainActor private func inspect(_ view:WKWebView) async ->[String:Any] {
@@ -442,7 +527,18 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             return self == .verification ? "请打开检索网页完成验证并核对题录。":"暂时无法读取题录，请打开检索网页或切换来源。"
         }
     }
-    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow) async throws ->CatalogHits {
+    nonisolated static func detailLink(_ links:[String],years:[String:String],date:String?,term:String,site:CatalogSource)->URL? {
+        let candidates:[String]
+        if links.count>1,site == .primo,CatalogRecord.isbn(term) != nil,let date,date.count>=4 {
+            candidates=links.filter { link in
+                guard let year=years[link],year.count>=4 else {return false}
+                return BatchNaming.equivalent("出版日期",date,year)
+            }
+        } else {candidates=links}
+        guard candidates.count==1,let url=URL(string:candidates[0]),site.allows(url) else {return nil}
+        return url
+    }
+    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow,date:String?=nil) async throws ->CatalogHits {
         let delay=1.4+last.timeIntervalSinceNow
         if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
         try Task.checkCancellation()
@@ -450,22 +546,38 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         window.contentView=view
         last=Date()
         defer {if web===view {close()}}
-        var opened=false
+        // Only replay a known public HKPL GET. Never resubmit a form, a
+        // sign-in page or a challenge. Each list/detail step gets one retry.
+        var retryURL=site == .hk ? site.queryURL(term):nil
+        var transition:URL?
+        var opened=false,expanded=false
         let budget:TimeInterval
         switch site {
         case .taiwan:
             // The Taiwan ISBN service is a fallback for Hong Kong publications.
             budget=PublicationRegion.infer(["ISBN":term]).0 == .hongKong ? 10:23
         case .hk:budget=23
-        case .primo:budget=12
+        case .hkall:budget=32
+        case .primo:budget=26
         default:budget=16
         }
         var deadline=Date().addingTimeInterval(budget)
         while Date()<deadline {
             try await Task.sleep(nanoseconds:450_000_000)
             guard web===view else {throw CancellationError()}
-            if failed {throw AccessIssue.unavailable}
+            if failed {
+                guard lostConnection,let retry=retryURL,site.allows(retry) else {throw AccessIssue.unavailable}
+                retryURL=nil;lostConnection=false;failed=false;committed=false
+                try await Task.sleep(nanoseconds:1_500_000_000)
+                guard web===view else {throw CancellationError()}
+                last=Date()
+                view.load(URLRequest(url:retry,timeoutInterval:14))
+                deadline=max(deadline,Date().addingTimeInterval(12))
+                continue
+            }
             guard committed,let current=view.url else {continue}
+            if current==transition {continue}
+            transition=nil
             submitTaiwan(view)
             let data=await inspect(view)
             try Task.checkCancellation()
@@ -476,12 +588,36 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
                 return try site.hits(fields,term:term)
             }
             if !opened,let links=data["links"] as? [String],!links.isEmpty {
-                guard links.count==1,let url=URL(string:links[0]),site.allows(url),current != url else {
+                var candidates=links
+                if site == .hkall,CatalogRecord.isbn(term) != nil,let imprint=data["imprint"] as? String,links.contains(imprint) {
+                    candidates=[imprint]
+                }
+                guard let url=Self.detailLink(candidates,years:data["years"] as? [String:String] ?? [:],date:date,term:term,site:site),current != url else {
                     throw ReaderFailure("有多个版本，请打开检索网页选择对应图书。")
                 }
-                opened=true;committed=false
-                deadline=max(deadline,Date().addingTimeInterval(8))
-                view.load(URLRequest(url:url,timeoutInterval:16))
+                if data["group"] as? Bool==true {
+                    guard !expanded else {throw ReaderFailure("馆藏版本尚未确定，请手动选择。")}
+                    expanded=true
+                } else {opened=true}
+                deadline=max(deadline,Date().addingTimeInterval(9))
+                if site == .primo {
+                    // The versions route depends on the live search page's client state.
+                    transition=current
+                    let clicked:Bool=await withCheckedContinuation { reply in
+                        view.callAsyncJavaScript("""
+                        const a=Array.from(document.links).find(a=>a.href===target && a.getClientRects().length);
+                        if(!a)return false;
+                        a.click();return true;
+                        """,arguments:["target":url.absoluteString],in:nil,in:.defaultClient){ result in
+                            reply.resume(returning:(try? result.get()) as? Bool == true)
+                        }
+                    }
+                    guard clicked else {throw AccessIssue.unavailable}
+                } else {
+                    committed=false
+                    if site == .hk {retryURL=url}
+                    view.load(URLRequest(url:url,timeoutInterval:16))
+                }
             }
         }
         throw AccessIssue.timeout

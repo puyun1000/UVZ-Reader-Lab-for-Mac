@@ -279,9 +279,12 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let listHint = CenteredTextField(labelWithString: "拖出选框可勾选多本")
         listHint.textColor = .secondaryLabelColor
         listHint.font = .systemFont(ofSize: 11)
+        loginButton.target=self;loginButton.action = #selector(prepareLogin)
+        loginButton.toolTip="可在本地识别期间登录。登录只检查读秀检索页，不提交书单。"
+        listHint.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         onlineButton.target=self;onlineButton.action = #selector(searchList)
         onlineButton.toolTip="逐本按出版地推荐，或统一使用指定来源。仅提交 ISBN 或书名。"
-        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(),sourcePicker,onlineButton, button("核对与导入…", #selector(openCatalog)), button("展开书单", #selector(toggleBookList))])
+        let formatRow = NamingFormLayout.row([listTitle, listHint, NSView(),sourcePicker,loginButton,onlineButton, button("核对与导入…", #selector(openCatalog)), button("展开书单", #selector(toggleBookList))])
         formatRow.spacing = 6
         let books = verticalStack([formatRow, list], spacing: 6)
         list.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -857,9 +860,37 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     }
     private let sourcePicker=SourcePicker()
     private let onlineButton=NSButton(title:"检索书单",target:nil,action:nil)
+    private let loginButton=NSButton(title:"登录读秀…",target:nil,action:nil)
+    private var loginTask:Task<Void,Never>?
     private var onlineTask:Task<Void,Never>?
+    @objc func prepareLogin(){
+        if loginTask != nil {cancelLookup();return}
+        guard onlineTask==nil,!closed,!isApplying,!bookmarkFlowActive else {return}
+        if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
+        let source:CatalogSource=sourcePicker.source.duxiu ? sourcePicker.source:.zhejiang
+        loginButton.title="取消登录"
+        loginTask=Task { @MainActor [weak self] in
+            guard let self else {return}
+            defer {if !Task.isCancelled {self.finishLogin()}}
+            do {
+                try await CatalogBrowser.shared.connect(on:self.window,source:source){ [weak self] hint in
+                    if !Task.isCancelled {self?.note.stringValue=hint}
+                }
+                if !Task.isCancelled {self.note.stringValue="读秀检索页已就绪。分析完成后点“检索书单”。"}
+            } catch {
+                if !Task.isCancelled {self.note.stringValue=error is CancellationError ? "已取消登录":error.localizedDescription}
+            }
+        }
+        updateControls()
+    }
+    private func finishLogin(){
+        loginTask=nil;loginButton.title="登录读秀…";updateControls()
+    }
     private var pendingSearch=[Int]()
     private func cancelLookup(){
+        if let loginTask {
+            loginTask.cancel();CatalogBrowser.shared.cancel(window);finishLogin()
+        }
         guard let onlineTask else {return}
         onlineTask.cancel();CatalogSource.cancel(window)
         finishLookup()
@@ -870,6 +901,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         updateControls()
     }
     @objc func searchList(){
+        guard loginTask==nil else {window.bringDocumentDialogForward();return}
         if onlineTask != nil {cancelLookup();note.stringValue="已暂停，已补齐的草稿保留。";return}
         guard !isApplying,!isAnalysing,!bookmarkFlowActive,!closed else {return}
         if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
@@ -1121,9 +1153,10 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let count = items.filter { $0.included && $0.proposal != nil && $0.outcome == nil }.count
         inclusionSummary.stringValue = "共 \(items.count) 本 · 已勾选 \(count) 本"
         applyButton.title = count == 0 ? "保存并改名" : "保存并改名 \(count) 本"
-        sourcePicker.isEnabled=onlineTask==nil && !isApplying
-        onlineButton.isEnabled = !isAnalysing && !isApplying && !bookmarkFlowActive && !items.isEmpty
-        applyButton.isEnabled = onlineTask==nil && !isAnalysing && !isApplying && !bookmarkFlowActive && count > 0
+        sourcePicker.isEnabled=onlineTask==nil && loginTask==nil && !isApplying
+        loginButton.isEnabled=onlineTask==nil && !isApplying && !bookmarkFlowActive
+        onlineButton.isEnabled = loginTask==nil && !isAnalysing && !isApplying && !bookmarkFlowActive && !items.isEmpty
+        applyButton.isEnabled = loginTask==nil && onlineTask==nil && !isAnalysing && !isApplying && !bookmarkFlowActive && count > 0
         supplementButton.isEnabled = onlineTask==nil && selectedIndex != nil && !isAnalysing && !isApplying && !bookmarkFlowActive
         scanButton.isEnabled = onlineTask==nil && !isAnalysing && !isApplying && !items.isEmpty; stopButton.isEnabled = isAnalysing || isApplying
         recognitionControls.language.isEnabled = !isAnalysing && !isApplying; recognitionControls.layout.isEnabled = !isAnalysing && !isApplying

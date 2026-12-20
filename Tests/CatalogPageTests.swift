@@ -25,8 +25,24 @@ import AppKit
             do {
                 let value=try r.get() as? [String:Any]
                 guard let row=(value?["rows"] as? [[String:Any]])?.first,let fields=row["fields"] as? [String:String],fields["作者"]=="张三主编",fields["出版社"]=="北京：甲社",fields["出版日期"]=="2019.01",fields["ISBN"]=="978-0-306-40615-7",fields["中图法分类号"]=="K294.11-53",fields["参考文献格式"]=="例子[M]",row["ss"] as? [String]==["12345678"],value?["trial"] as? Bool==true else {exit(1)}
-                self.nextPage()
+                self.checkSession()
             } catch {print(error);exit(1)}
+        }
+    }
+    func checkSession() {
+        let js="""
+        const drive=(mode)=>{\(CatalogPage.drive)};
+        document.body.innerHTML='<input type="password">';
+        if(drive('submit')!=='login')return false;
+        document.body.innerHTML='<input type="text" id="topsw"><input type="radio" id="slt0"><button id="ch_search">检索</button>';
+        let sent=0;
+        document.getElementById("ch_search").addEventListener("click",()=>sent++);
+        if(drive('connect')!=='ready'||sent!==0||document.getElementById('topsw').value!=='')return false;
+        return drive('submit')==='submitted'&&sent===1&&document.getElementById('topsw').value===term;
+        """
+        web.callAsyncJavaScript(js,arguments:["term":"9787539135601","field":"slt0","isBook":true,"canEnter":true],in:nil,in:.defaultClient){ result in
+            guard (try? result.get()) as? Bool==true else {print("session fixture",result);exit(1)}
+            self.nextPage()
         }
     }
     let fixtures:[(String,String,[String:String])]=[
@@ -34,6 +50,9 @@ import AppKit
         ("book.douban.com/subject/1/","<h1>甲</h1><div id='info'>副标题: 乙<br>作者: 丙<br>出版年: 2020-12</div>",["书名":"甲：乙","作者":"丙","出版日期":"2020-12"]),
         ("item.kongfz.com/item/book/1","<h1>甲</h1>作者: 乙 著<br>定价: 38.00<br>101人买过<br>定价: 8.00",["书名":"甲","原书定价":"38.00"]),
         ("isbn.ncl.edu.tw/NEW_ISBNNet/main_DisplayRecord.php","<table><tr><td>書名</td><td>甲</td></tr><tr><td>9789573342229</td><td>352頁</td><td>平裝</td><td>114/01</td><td>NT$540</td><td>初版</td></tr></table>",["书名":"甲","出版日期":"2025.01","原书定价":"NT$540","页数":"352"]),
+        ("ncltw.primo.exlibrisgroup.com/nde/fulldisplay","相關書 ISBN: 9780141387451<br>詳細書目<br>題名<br>測試書<br>著者<br>甲著 乙譯<br>版次<br>三版<br>出版項<br>臺北市 : 甲出版社 ; 新北市 : 乙發行, 2012.11<br>格式<br>248面 : 圖 ; 21公分<br>識別號<br>ISBN: 9789573342229<br>MMS ID 123",["书名":"測試書","ISBN":"9789573342229","出版地":"臺北市","出版社":"甲出版社","出版日期":"2012.11","作者":"甲著；乙譯","页数":"248"]),
+        ("ncltw.primo.exlibrisgroup.com/nde/search","<a href='/nde/frbrversionslist?vid=1'>其他可用版本</a>",["state":"group"]),
+        ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細書目 題名 測試書 創建者 甲 出版商 香港 : 甲社 版本 第2版 連續出版物 測試叢書 ; 2 建立日期 2020 格式 iii, 356 pages 語言 中文 識別號 ISBN : 9780140328721 ISBN : 0140328726 連結 ISBN : 9780141387451",["书名":"測試書","ISBN":"9780140328721","出版地":"香港","出版社":"甲社","丛书名":"測試叢書","页数":"356"]),
         ("webcat.hkpl.gov.hk/lib/item","甲 / 乙<br>出版地<br>[香港] :<br>標準號碼<br>9780141387451",["书名":"甲","作者":"乙","出版地":"香港","ISBN":"9780141387451"]),
         ("ndlsearch.ndl.go.jp/books/1","タイトル<br>甲<br>著者・編者<br>乙 著<br>ISBN<br>4-10-101001-3<br>ページ数・大きさ等<br>610p",["书名":"甲","ISBN":"4-10-101001-3","页数":"610"]),
         ("search.catalog.loc.gov/instances/1","Book<br>Title.<br>Publisher<br>Press, Boston<br>Published: 2020<br>Physical description<br>126 pages",["书名":"Title","出版地":"Boston","出版日期":"2020","页数":"126"]),

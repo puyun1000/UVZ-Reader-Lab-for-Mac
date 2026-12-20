@@ -10,8 +10,8 @@ with tempfile.TemporaryDirectory(prefix="catalog-dom-") as td:
     program = Path(td) / "fixture"
     code = (root / "Source/CatalogBrowser.swift").read_text()
     site = (root / "Source/RegionalCatalog.swift").read_text()
-    source.write_text(code.split("extension CatalogPage {", 1)[0] + site[site.index("enum SitePage {"):site.index("/// An isolated")])
+    source.write_text(code.split("extension CatalogPage {", 1)[0] + code[code.index("extension CatalogPage {\n    // Only ordinary"):code.index("/// Keep one WebKit context")] + site[site.index("enum SitePage {"):site.index("/// An isolated")])
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", source,
                     root / "Tests/CatalogPageTests.swift", "-o", program], check=True)
     subprocess.run([program], check=True, timeout=20)
-print(json.dumps({"passed": 10, "checks": ["读秀详情字段和同册链接","国图","豆瓣","孔网","台湾国图","香港公图","日本国会图书馆","美国国会图书馆","建议改词","验证中止"]}, ensure_ascii=False))
+print(json.dumps({"passed": 16, "checks": ["读秀详情字段和同册链接","读秀识别登录页","预登录不查询","登录后提交一次","国图","豆瓣","孔网","台湾国图","台湾馆藏详情","台湾馆藏版本入口","香港公图","香港高校联合目录","日本国会图书馆","美国国会图书馆","建议改词","验证中止"]}, ensure_ascii=False))

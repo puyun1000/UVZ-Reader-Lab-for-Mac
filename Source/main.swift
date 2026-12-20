@@ -342,7 +342,7 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             local["SS号"]="12345678"
             try check(auto.priority(local)==[.zhejiang,.nlc,.douban,.kong],"SS 线索优先读秀且不重复入口")
             try check(auto.priority(["出版地":"臺北"]).prefix(2)==[.taiwan,.primo],"台湾优先国图两种目录")
-            try check(auto.priority(["出版地":"九龙"]).first == .hk,"香港优先公图")
+            try check(auto.priority(["出版地":"九龙"]).prefix(2)==[.hk,.hkall],"香港优先公图与高校联合目录")
             try check(auto.priority(["出版地":"東京"]).first == .ndl,"日本优先国会图书馆")
             try check(auto.priority(["出版地":"Boston"]).first == .loc,"美国按书名优先国会图书馆")
             try check(auto.priority(["出版地":"Boston","ISBN":"9780140328721"]).first == .open,"美国按 ISBN 优先 Open Library")
@@ -493,6 +493,40 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
                 try check(result.records.dropFirst().map(\.source)==[CatalogSource.nlc.rawValue,CatalogSource.douban.rawValue],"并发和缓存结果均按来源优先级显示")
             }
             try check(peak==2 && active==0 && visits==2,"独立站点同时查询，同一批次复用成功结果")
+            let taiwan=CatalogSource.taiwan
+            try check(taiwan.isISBNForm(taiwan.queryURL("")!) && taiwan.isISBNForm(URL(string:"https://isbn.ncl.edu.tw/NEW_ISBNNet")!),"国图 ISBN 首页兼容系统两种末尾斜杠处理")
+            try check(!taiwan.isISBNForm(URL(string:"https://isbn.ncl.edu.tw/NEW_ISBNNet/main_DisplayRecord.php")!) && !taiwan.isISBNForm(URL(string:"https://example.org/NEW_ISBNNet/")!),"台湾查询不在详情或其他网站重复提交")
+            let links=["https://ncltw.primo.exlibrisgroup.com/nde/fulldisplay?docid=1","https://ncltw.primo.exlibrisgroup.com/nde/fulldisplay?docid=2"]
+            let yearMap=[links[0]:"2012.11",links[1]:"2023.05"]
+            func versionLink(_ date:String,_ map:[String:String])->URL? {
+                SiteBrowser.detailLink(links,years:map,date:date,term:"9787539135601",site:.primo)
+            }
+            try check(versionLink("2012",yearMap)?.absoluteString==links.first && versionLink("2023.05",yearMap)?.absoluteString==links.last,"馆藏多版本仅打开唯一日期相符的详情")
+            try check(versionLink("2012",[links[0]:"2012.11",links[1]:"2012.12"])==nil && versionLink("2011",yearMap)==nil,"多个同年版本或异年时不代选")
+            let tw=try taiwan.hits(base.merging(["数字版次":"三版"]){_,b in b},term:"9787539135601")
+            try check(tw.records.first?.values["数字版次"]=="第3版","台湾国图中文数字版次归一")
+            var withSeries=printed;withSeries["丛书名"]="测试文丛"
+            var joined=["书名":"测试文丛 测试书","丛书名":"测试文丛","作者":"张三著","出版日期":"2021.05","SS号":"12345678","主题词":"历史"]
+            var series=CatalogComparison()
+            series.include(rows(joined),site:.zhejiang,local:withSeries)
+            try check(series.sources.count==1 && series.result.additions(withSeries,locked:[])?["主题词"]=="历史","同册编号与出版项支持的丛书名前缀")
+            joined["书名"]="测试文丛 测试书（上）"
+            var wrong=CatalogComparison()
+            wrong.include(rows(joined),site:.zhejiang,local:withSeries)
+            try check(wrong.sources.isEmpty,"去丛书前缀不抹掉卷次")
+            let hkInput=["书名":"港版测试书","ISBN":"9789880000003","出版地":"香港"]
+            var hkTerms=[String]()
+            let hkRun=CatalogRun()
+            for _ in 0..<2 {
+                _=try await hkRun.collect(auto,fields:hkInput,progress:{_ in}) { site,_,term,_ in
+                    if site == .hk {
+                        hkTerms.append(term ?? "")
+                        if hkTerms.count==1 {throw SiteBrowser.AccessIssue.unavailable}
+                    }
+                    return CatalogHits(records:[])
+                }
+            }
+            try check(hkTerms==["港版测试书","港版测试书","9789880000003"],"香港单次连接失败不影响下一本，书名查空后查 ISBN")
             try emit(["passed":checks.count,"checks":checks])
             exit(0)
         } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}

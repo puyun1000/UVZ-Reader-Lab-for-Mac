@@ -8,7 +8,7 @@ extension CatalogSource {
         case .mainland:
             return resolve(fields) == .zhejiang ? [.zhejiang,.nlc,.douban,.kong] : [.nlc,.douban,.kong,.zhejiang]
         case .taiwan:return [.taiwan,.primo,.douban,.open]
-        case .hongKong:return [.hk,.douban,.taiwan,.open]
+        case .hongKong:return [.hk,.hkall,.douban,.taiwan,.open]
         case .japan:return [.ndl,.open,.loc,.douban]
         case .us:return resolve(fields) == .open ? [.open,.loc,.ndl] : [.loc,.open,.ndl]
         case nil:return []
@@ -130,6 +130,11 @@ struct CatalogComparison {
         // A truncated result list cannot establish uniqueness. A public title
         // search returns one opened detail (partial because the query was a title).
         if partial && (site.duxiu || other==nil) {return nil}
+        if isbn,linked,date,author,!a.isEmpty,
+           let series=local["丛书名"],!series.isEmpty,agrees("丛书名"),
+           b==CatalogHits.titleKey(series)+a {
+            return "读秀编号、ISBN 与去丛书名前缀后的完整题名核准"
+        }
         if a==b || a.isEmpty {
             if linked {return "读秀编号核准"}
             if isbn {return "ISBN 核准"}
@@ -286,14 +291,21 @@ struct CatalogAudit {
                         })
                     }
                 }
-                var hits=try await fetch(site,input,query){progress(prefix+" · "+$0)}
+                // HKPL can replace a valid ISBN with a different suggested number.
+                // With a usable title, query that first, but still check the original ISBN.
+                let hkTitle=CatalogHits.terms(input).dropFirst().first
+                let titleFirst=site == .hk && choice == .automatic && query==nil &&
+                    CatalogRecord.isbn(input["ISBN"]) != nil && (hkTitle?.count ?? 0)>=4
+                var hits=try await fetch(site,input,titleFirst ? hkTitle:query){progress(prefix+" · "+$0)}
                 try Task.checkCancellation()
                 if choice == .automatic,!site.duxiu,site != .open,hits.records.isEmpty,
+                   !(site == .taiwan && region == .hongKong),site != .hkall,
                    let isbn=CatalogRecord.isbn(input["ISBN"]),query==nil || CatalogRecord.isbn(query)==isbn,
                    let title=CatalogHits.terms(input).dropFirst().first,
                    title.range(of:"(出版社|出版公司|出版会|書店|书店|書局|书局)$",options:.regularExpression)==nil {
-                    check.steps.append(site.rawValue+" ISBN 未找到，改查书名")
-                    hits=try await fetch(site,input,title){progress(prefix+" · 改查书名 · "+$0)}
+                    let label=titleFirst ? "书名未找到，改查 ISBN":"ISBN 未找到，改查书名"
+                    check.steps.append(site.rawValue+" "+label)
+                    hits=try await fetch(site,input,titleFirst ? isbn:title){progress(prefix+" · "+label+" · "+$0)}
                     try Task.checkCancellation()
                     // A title hit from a public detail page must still carry the exact ISBN.
                     if hits.records.count==1,CatalogRecord.isbn(hits.records[0].values["ISBN"])==isbn {
@@ -307,7 +319,9 @@ struct CatalogAudit {
                 if check.complete(fields) {break}
             } catch {
                 if Task.isCancelled || error is CancellationError {throw CancellationError()}
-                if error as? SiteBrowser.AccessIssue == .timeout || (error as? URLError)?.code == .timedOut {
+                let transient=error as? SiteBrowser.AccessIssue == .unavailable || (error as? URLError)?.code == .networkConnectionLost
+                if error as? SiteBrowser.AccessIssue == .timeout || (error as? URLError)?.code == .timedOut ||
+                    (transient && !site.duxiu) {
                     timeouts[TimeoutKey(site:site,region:region),default:0]+=1
                 } else if error is SiteBrowser.AccessIssue || error is URLError || (site.duxiu && choice == .automatic) {
                     unavailable.insert(site)

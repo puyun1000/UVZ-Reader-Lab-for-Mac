@@ -51,7 +51,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         recommendation.textColor = .secondaryLabelColor
         recommendation.lineBreakMode = .byTruncatingTail
         let routing=NamingFormLayout.row([NSTextField(labelWithString:"检索来源"),picker,recommendation,NSView(),
-            NSButton(title:"登录读秀…",target:self,action:#selector(loginDuxiu))])
+            NSButton(title:"登录并查读秀…",target:self,action:#selector(loginDuxiu))])
         let top=NamingFormLayout.row([query,search,NSButton(title:"检索网页…",target:self,action:#selector(browse)),
             NSButton(title:"粘贴题录",target:self,action:#selector(pasteRecord)),
             NSButton(title:"导入文件…",target:self,action:#selector(openFile))])
@@ -107,8 +107,25 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         if usedBrowser {CatalogSource.cancel(window)}
     }
     @objc private func loginDuxiu(){
-        let source=picker.source
-        openWebsite(source.duxiu ? source:.zhejiang)
+        if lookup != nil {cancelSearch()}
+        let source:CatalogSource=picker.source.duxiu ? picker.source:.zhejiang
+        let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        let token=term.isEmpty ? UUID():beginImport()
+        importID=token;usedBrowser=true;search.title="停止"
+        lookup=Task { @MainActor [weak self] in
+            guard let self else {return}
+            defer {if self.importID==token {self.lookup=nil;self.search.title="检索"}}
+            let report:(String)->Void={ [weak self] text in
+                if let self,self.importID==token {self.message.stringValue=text}
+            }
+            do {
+                try await CatalogBrowser.shared.connect(on:self.window,source:source,progress:report)
+                guard self.importID==token,!term.isEmpty,!Task.isCancelled else {return}
+                let hits=try await CatalogBrowser.shared.search(self.original,on:self.window,query:term,source:source,progress:report)
+                guard self.importID==token,!Task.isCancelled else {return}
+                self.load(hits.records)
+            } catch {report(error is CancellationError ? "已取消登录或检索":error.localizedDescription)}
+        }
     }
     @objc private func browse(){openWebsite(picker.source.resolve(original))}
     private func openWebsite(_ selection:CatalogSource?){
