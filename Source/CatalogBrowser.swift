@@ -163,7 +163,12 @@ extension CatalogPage {
     if(location.hostname==='www.zjlib.cn'){
       const name=all('.collection-name').find(e=>/^读秀(学术搜索|中文学术搜索)?$/.test(e.innerText.trim()));
       const btn=name && Array.from(name.parentElement.querySelectorAll('button')).find(e=>visible(e)&&e.innerText.trim()==='立即访问');
-      if(btn && canEnter){btn.click();return "entered"}
+      if(btn && canEnter){
+        // The resource list may render before the website restores the reader profile.
+        if(document.readyState==="loading" || btn.disabled)return "wait";
+        btn.click();return "entered"
+      }
+      if(btn)return "resource";
       return "portal"
     }
     if (!isBook) return "wait";
@@ -212,6 +217,15 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     static let shared=CatalogBrowser()
     static let portal=URL(string:"https://www.zjlib.cn/resource/digital")!
     private var startingAfter = -1
+    private static let lastReadyKey="catalog.zhejiang.lastReady"
+    private var restoring=false
+    private var firstZhejiangVisit=true
+    private func confirmed() {
+        waitingForLogin=false;ready=true
+        if route == .zhejiang,keepLogin.state == .on {
+            UserDefaults.standard.set(true,forKey:Self.lastReadyKey)
+        }
+    }
     private var route=CatalogSource.zhejiang
     private let homeButton=NSButton(title:"浙图资源",target:nil,action:nil)
     private let persistentStore=WKWebsiteDataStore(forIdentifier:UUID(uuidString:"9C4E84E8-46AE-4D62-98EC-E4545AD065A2")!)
@@ -302,7 +316,9 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     @objc private func home(){failure=nil;ready=false;web.load(URLRequest(url:route.queryURL("") ?? Self.portal))}
     @objc private func back(){if web.canGoBack {web.goBack()}}
     @objc private func clearSession(){
-        clearing=true;waitingForLogin=false;close()
+        clearing=true;waitingForLogin=false;restoring=false;firstZhejiangVisit=true
+        UserDefaults.standard.removeObject(forKey:Self.lastReadyKey)
+        close()
         web.navigationDelegate=nil;web.uiDelegate=nil
         for page in parked.values {page.stopLoading()}
         parked.removeAll();ready=false
@@ -335,7 +351,21 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         generation+=1;owner=parent
         web.configuration.preferences.inactiveSchedulingPolicy = .none
         startingAfter = -1
-        if web.url==nil || failure != nil || (!isBook && !web.isLoading && !waitingForLogin) {startingAfter=committed;home()}
+        restoring=false
+        if web.url==nil || failure != nil || (!isBook && !web.isLoading && !waitingForLogin) {
+            startingAfter=committed
+            if source == .zhejiang,firstZhejiangVisit,keepLogin.state == .on {
+                firstZhejiangVisit=false
+                let token=generation
+                // Start the persistent profile before the portal's first request.
+                // Inspect only the website names, never cookie values or proxy URLs.
+                store.fetchDataRecords(ofTypes:[WKWebsiteDataTypeCookies,WKWebsiteDataTypeLocalStorage]) { [weak self] records in
+                    guard let self,self.generation==token,self.owner != nil else {return}
+                    self.restoring=records.contains { $0.displayName=="zjlib.cn" || $0.displayName.hasSuffix(".zjlib.cn") }
+                    self.home()
+                }
+            } else {home()}
+        }
         return generation
     }
     func browse(on parent:NSWindow,source:CatalogSource = .zhejiang,receive:@escaping ([CatalogRecord])->Void) throws {
@@ -450,7 +480,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         progress("正在检查读秀检索页…")
         _=try await waitPage("",id:id,after:startingAfter,mode:"connect",progress:progress)
         try validate(id)
-        progress("读秀检索页已就绪。")
+        progress(restoring && route == .zhejiang ? "浙图已确认登录，读秀检索页已就绪。" : "读秀检索页已就绪。")
     }
     @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,source:CatalogSource = .zhejiang,allowSkip:Bool=false,
                            progress:@escaping(String)->Void) async throws ->CatalogHits {
@@ -509,18 +539,29 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         return CatalogHits(records:rows,partial:count != rows.count || data["partial"] as? Bool != false)
     }
     @MainActor private func waitPage(_ term:String,id:Int,after:Int,mode:String,progress:@escaping(String)->Void) async throws -> [String:Any] {
-        var phase=mode, previous=after, entered=false, waiting=false, deadline=Date().addingTimeInterval(35)
+        var phase=mode, previous=after, entered=false, waiting=false, deadline=Date().addingTimeInterval(route == .zhejiang ? 65:35)
         let submitting=mode=="connect" ? "connect":"submit"
-        var loginSince:Date?,portalSince:Date?
+        var loginSince:Date?,portalSince:Date?,entryTime:Date?,resourceTime:Date?
+        var announced=false
+        var lastCommit=committed
+        var grantedLoadTime=false
         var returnedToResources=false
         var didRecover=false
         if mode=="detail" {deadline=Date().addingTimeInterval(12)}
         while true {
             try validate(id)
             if Date()>deadline {
+                if route == .zhejiang,web.isLoading,!grantedLoadTime,phase != "detail" {
+                    grantedLoadTime=true;deadline=Date().addingTimeInterval(30)
+                    progress("浙图网页仍在加载，正在等待响应…")
+                    continue
+                }
                 if phase=="detail" {return [:]}
                 failure="网页未返回可核对的结果，请重试或从“核对与导入”打开网页。"
                 throw ReaderFailure(failure!)
+            }
+            if restoring && !announced {
+                announced=true;progress("正在由浙图核验上次登录…")
             }
             if committed>previous,web.url != nil {
                 if route == .carsi,!isBook,web.url?.host?.hasSuffix(".edu.cn")==true {
@@ -530,31 +571,49 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                     continue
                 }
                 let version=committed
+                if lastCommit != version {resourceTime=nil;lastCommit=version}
+                // Wait for the website's own restoration on the first top-level visit.
+                if route == .zhejiang,restoring,!entered,web.url?.host=="www.zjlib.cn",!waitingForLogin {
+                    if resourceTime==nil {resourceTime=Date()}
+                    if let since=resourceTime,Date().timeIntervalSince(since)<2.0 {
+                        try await Task.sleep(nanoseconds:250_000_000);continue
+                    }
+                }
                 let args:[String:Any]=["term":term,"field":CatalogRecord.isbn(term)==nil ? "slt1":"slt0",
                     "mode":phase,"isBook":isBook,"canEnter":!entered]
                 let state=await runScript(CatalogPage.drive,args)
                 try validate(id)
                 guard version==committed else {continue}
-                if state as? String != "login" {loginSince=nil}
+                if state as? String != "login",loginSince != nil {
+                    loginSince=nil;deadline=Date().addingTimeInterval(90)
+                }
                 if state as? String != "portal" {portalSince=nil}
                 switch state as? String {
                 case "ready":
-                    waitingForLogin=false;ready=true
-                    return ["state":"ready"]
+                    confirmed();return ["state":"ready"]
+                case "resource":
+                    if waitingForLogin,!returnedToResources,!web.isLoading,
+                       let since=entryTime,Date().timeIntervalSince(since)>20 {
+                        // An SPA may dismiss the login dialog without leaving the list.
+                        returnedToResources=true;entered=false
+                    }
                 case "portal":
                     // A library may return to its home page after authentication.
                     // Re-enter only through the fixed public resource link, once.
-                    if route == .zhejiang,waitingForLogin,!returnedToResources,!web.isLoading {
+                    if route == .zhejiang,waitingForLogin,!returnedToResources,!web.isLoading,
+                       entryTime.map({Date().timeIntervalSince($0)>12}) ?? true {
                         if portalSince==nil {portalSince=Date()}
-                        if let since=portalSince,Date().timeIntervalSince(since)>1.8 {
+                        if let since=portalSince,Date().timeIntervalSince(since)>4 {
                             returnedToResources=true;entered=false;previous=committed
-                            progress("正在返回浙图读秀入口…");home()
+                            deadline=Date().addingTimeInterval(50);progress("正在返回浙图读秀入口…");home()
                         }
                     }
                 case "expired":
                     guard !didRecover else {throw ReaderFailure("授权已失效，请从所选入口重新登录。")}
                     didRecover=true;entered=false;phase=submitting;previous=committed;home()
-                case "entered": entered=true;progress("正在进入读秀…")
+                case "entered":
+                    entered=true;entryTime=Date()
+                    deadline=Date().addingTimeInterval(90);progress("正在进入读秀…")
                 case "verify","login":
                     ready=false
                     let login=state as? String=="login"
@@ -564,13 +623,13 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                         if let since=loginSince,Date().timeIntervalSince(since)<1.2 {break}
                     }
                     if !waiting {
-                        let text=login ? (route == .carsi ? "点击 CARSI 登录，选择所属机构。登录后自动继续。":"请在所选入口登录，完成后自动继续。") : "请在网页完成验证后继续。"
+                        let text=login ? (route == .zhejiang && restoring && UserDefaults.standard.bool(forKey:Self.lastReadyKey) ? "浙图要求重新验证，登录后自动继续。" : route == .carsi ? "点击 CARSI 登录，选择所属机构。登录后自动继续。":"请在所选入口登录，完成后自动继续。") : "请在网页完成验证后继续。"
                         present(text);progress(text);waiting=true
                     }
                     deadline=Date().addingTimeInterval(35);entered=false
-                    if login {phase=submitting;previous = -1}
+                    if login {phase=submitting;previous = -1;restoring=false}
                 case "submitted":
-                    waitingForLogin=false;ready=true;lastQuery=Date();previous=version;phase="result";hide()
+                    confirmed();lastQuery=Date();previous=version;phase="result";hide()
                     waiting=false;deadline=Date().addingTimeInterval(35)
                     progress("正在读取检索结果…")
                 case "empty":return ["state":"empty"]
@@ -580,7 +639,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                     if version==committed,let result=data as? [String:Any],
                        result["state"] as? String == (phase=="detail" ? "detail":"list") {return result}
                 default:
-                    if !waiting && !isBook && !didRecover && deadline.timeIntervalSinceNow<25 {
+                    if !waiting && !web.isLoading && !isBook && !didRecover && deadline.timeIntervalSinceNow<25 {
                         didRecover=true;present("请进入读秀学术搜索，检索将自动继续。")
                     }
                 }

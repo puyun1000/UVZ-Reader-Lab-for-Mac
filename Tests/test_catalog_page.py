@@ -14,4 +14,4 @@ with tempfile.TemporaryDirectory(prefix="catalog-dom-") as td:
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", source,
                     root / "Tests/CatalogPageTests.swift", "-o", program], check=True)
     subprocess.run([program], check=True, timeout=20)
-print(json.dumps({"passed": 16, "checks": ["读秀详情字段和同册链接","读秀识别登录页","预登录不查询","登录后提交一次","国图","豆瓣","孔网","台湾国图","台湾馆藏详情","台湾馆藏版本入口","香港公图","香港高校联合目录","日本国会图书馆","美国国会图书馆","建议改词","验证中止"]}, ensure_ascii=False))
+print(json.dumps({"passed": 18, "checks": ["读秀详情字段和同册链接","读秀识别登录页","预登录不查询","登录后提交一次","国图","豆瓣","孔网","台湾国图","台湾馆藏详情","台湾馆藏版本入口","香港公图","香港高校联合目录","精平装多行核准","平行题名与十位 ISBN","日本国会图书馆","美国国会图书馆","建议改词","验证中止"]}, ensure_ascii=False))

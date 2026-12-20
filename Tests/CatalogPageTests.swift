@@ -50,6 +50,8 @@ import AppKit
         ("book.douban.com/subject/1/","<h1>甲</h1><div id='info'>副标题: 乙<br>作者: 丙<br>出版年: 2020-12</div>",["书名":"甲：乙","作者":"丙","出版日期":"2020-12"]),
         ("item.kongfz.com/item/book/1","<h1>甲</h1>作者: 乙 著<br>定价: 38.00<br>101人买过<br>定价: 8.00",["书名":"甲","原书定价":"38.00"]),
         ("isbn.ncl.edu.tw/NEW_ISBNNet/main_DisplayRecord.php","<table><tr><td>書名</td><td>甲</td></tr><tr><td>9789573342229</td><td>352頁</td><td>平裝</td><td>114/01</td><td>NT$540</td><td>初版</td></tr></table>",["书名":"甲","出版日期":"2025.01","原书定价":"NT$540","页数":"352"]),
+        ("isbn.ncl.edu.tw/NEW_ISBNNet/main_DisplayRecord.php","<table><tr><td>書名</td><td>選集</td></tr><tr><td>9780141387451 (精裝)</td><td>310</td><td>21</td><td>NT$650</td><td>114/01</td></tr><tr><td>9780140328721 (平裝)</td><td>306</td><td>21</td><td>NT$300</td><td>114/02</td></tr></table>",["ISBN":"9780140328721","书名":"選集","页数":"306","出版日期":"2025.02","原书定价":"NT$300"]),
+        ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細書目 題名 測試文集 = Sample Essays 創建者 甲 出版商 香港 : 甲社 建立日期 2021 格式 125 pages 識別號 ISBN : 0140328726",["书名":"測試文集","ISBN":"0140328726","页数":"125"]),
         ("ncltw.primo.exlibrisgroup.com/nde/fulldisplay","相關書 ISBN: 9780141387451<br>詳細書目<br>題名<br>測試書<br>著者<br>甲著 乙譯<br>版次<br>三版<br>出版項<br>臺北市 : 甲出版社 ; 新北市 : 乙發行, 2012.11<br>格式<br>248面 : 圖 ; 21公分<br>識別號<br>ISBN: 9789573342229<br>MMS ID 123",["书名":"測試書","ISBN":"9789573342229","出版地":"臺北市","出版社":"甲出版社","出版日期":"2012.11","作者":"甲著；乙譯","页数":"248"]),
         ("ncltw.primo.exlibrisgroup.com/nde/search","<a href='/nde/frbrversionslist?vid=1'>其他可用版本</a>",["state":"group"]),
         ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細書目 題名 測試書 創建者 甲 出版商 香港 : 甲社 版本 第2版 連續出版物 測試叢書 ; 2 建立日期 2020 格式 iii, 356 pages 語言 中文 識別號 ISBN : 9780140328721 ISBN : 0140328726 連結 ISBN : 9780141387451",["书名":"測試書","ISBN":"9780140328721","出版地":"香港","出版社":"甲社","丛书名":"測試叢書","页数":"356"]),
@@ -67,7 +69,7 @@ import AppKit
     }
     func inspectSite(){
         let entry=fixtures[index]
-        web.callAsyncJavaScript("return "+SitePage.inspect,arguments:[:],in:nil,in:.defaultClient){r in
+        web.callAsyncJavaScript("return "+SitePage.inspect,arguments:["requestedISBN":"9780140328721"],in:nil,in:.defaultClient){r in
             guard let result=(try? r.get()) as? [String:Any] else {print(entry.0);exit(1)}
             let fields=result["fields"] as? [String:String]
             for (key,value) in entry.2 {

@@ -2,13 +2,14 @@ import AppKit
 import WebKit
 
 enum PublicationRegion:String,CaseIterable {
-    case mainland="中国大陆",taiwan="台湾",hongKong="香港",japan="日本",us="美国"
+    case mainland="中国大陆",taiwan="台湾",hongKong="香港",japan="日本",us="美国",uk="英国"
     var places:String {
         switch self {
         case .mainland:return "中国大陆|中國大陸|北京|上海|天津|重庆|重慶|宁波|無錫|无锡|呼和浩特|拉萨|乌鲁木齐|银川|西宁|广州|廣州|深圳|南京|武汉|武漢|成都|杭州|西安|长沙|長沙|合肥|郑州|鄭州|苏州|蘇州|沈阳|瀋陽|福州|济南|濟南|厦门|廈門|桂林|南宁|南寧|昆明|贵阳|貴陽|南昌|海口|兰州|蘭州|石家庄|长春|長春|太原|哈尔滨|青岛|大连|浙江|江苏|广东|河北|福建|山东|四川|云南|湖北|河南|安徽|辽宁|山西|广西|\\b(beijing|shanghai|guangzhou|nanjing)\\b"
         case .taiwan:return "台湾|台灣|臺灣|[臺台][北中南東东]|新北|桃園|桃园|新竹|高雄|花蓮|花莲|彰化|宜蘭|基隆|屏東|嘉義|\\b(taiwan|taipei|kaohsiung|taichung)\\b"
         case .hongKong:return "香港|九龍|九龙|新界|\\b(hong kong|hongkong|kowloon)\\b"
         case .japan:return "日本|東京|东京|(?<!北)京都|大阪|札幌|神戸|横浜|名古屋|仙台|福岡|\\b(japan|tokyo|kyoto|osaka|yokohama)\\b"
+        case .uk:return "英国|英國|伦敦|倫敦|\\b(united kingdom|england|london|cambridge,? (?:uk|england)|oxford,? uk)\\b"
         case .us:return "美国|美國|紐約|纽约|波士顿|波士頓|芝加哥|旧金山|舊金山|费城|洛杉矶|\\b(usa|u\\.s\\.a|united states|new york|boston|chicago|los angeles|san francisco|seattle|philadelphia|princeton|berkeley|cambridge,? (?:ma|massachusetts)|washington,? d\\.?c|new haven|baltimore|stanford|minneapolis)\\b"
         }
     }
@@ -17,7 +18,8 @@ enum PublicationRegion:String,CaseIterable {
         case .mainland:return "人民出版社|中国社会科学出版社|中西书局|中華書局北京|中国.*出版社|二十一世纪出版社"
         case .taiwan:return "國立臺灣|聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|中央研究院|商周出版|臺灣商務"
         case .hongKong:return "香港|中文大學出版社|牛津大學出版社（港|三聯書店（香港"
-        case .japan:return "春秋社|平楽寺書店|平樂寺書店|岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
+        case .japan:return "東洋文庫|春秋社|平楽寺書店|平樂寺書店|岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
+        case .uk:return "british library publishing|london university press"
         case .us:return "harvard university press|princeton university press|university of california press|yale university press|mit press|stanford university press|university of chicago press|columbia university press"
         }
     }
@@ -59,8 +61,9 @@ enum CatalogSource:String,CaseIterable {
             let hasID=RecordIDs.digits(fields["SS号",default:""],8...8) || RecordIDs.digits(fields["DX号",default:""],6...20)
             source = hasID ? .zhejiang:.nlc
         case .taiwan:source = .taiwan
-        case .hongKong:source = .hk
+        case .hongKong:source = .hkall
         case .japan:source = .ndl
+        case .uk:source = .open
         case .us:source = CatalogRecord.isbn(fields["ISBN"])==nil ? .loc:.open
         case nil:return (nil,note)
         }
@@ -144,7 +147,7 @@ extension CatalogSource {
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
             return try await Self.openLibrary(isbn)
         }
-        return try await SiteBrowser.worker(selected).lookup(selected,term:term,parent:parent,date:fields["出版日期"])
+        return try await SiteBrowser.worker(selected).lookup(selected,term:term,parent:parent,fields:fields)
     }
     static func cancel(_ parent:NSWindow) {
         CatalogBrowser.shared.cancel(parent);SiteBrowser.cancelAll(parent)
@@ -157,7 +160,7 @@ extension CatalogSource {
         lastOpen=Date()
         let url=URL(string:"https://openlibrary.org/api/books?bibkeys=ISBN:"+isbn+"&format=json&jscmd=data")!
         var request=URLRequest(url:url,timeoutInterval:18)
-        request.setValue("UVZReaderLab/0.37 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
+        request.setValue("UVZReaderLab/0.38 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await URLSession.shared.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200,response.url?.host=="openlibrary.org",data.count<2_000_000,
               let root=try JSONSerialization.jsonObject(with:data) as? [String:Any] else {throw ReaderFailure("Open Library 暂未返回可用题录。")}
@@ -253,6 +256,7 @@ enum SitePage {
       if(!text.trim())return {};
       if(/请完成验证|访问过于频繁|請輸入驗證碼|人机验证|异常请求|安全验证/.test(text.slice(0,750))||
         Array.from(document.querySelectorAll('input[type=password]')).some(visible))return {verify:true};
+      if(host==='julac-cuhk.primo.exlibrisgroup.com'&&path.endsWith('/search')&&/沒有找到符合|無符合您|沒有符合您|沒有搜尋結果|未找到任何結果|No results found/i.test(text))return {empty:true};
       if(/找到\s*0\s*筆|沒有符合.+的檢索結果|系統建議使用|没有关于 .+ 的结果|未找到相关图书|共\s*0\s*个搜索结果|検索結果\s*0\s*件/.test(text))return {empty:true};
       const labels={'著者':'作者','作者':'作者','出版年':'出版日期','出版时间':'出版日期','出版社':'出版社','ISBN':'ISBN','页数':'页数','定价':'原书定价','版次':'数字版次','丛书':'丛书名'};
       if(host==='meta.nlc.cn'&&path.startsWith('/v2/detail/')){
@@ -290,11 +294,15 @@ enum SitePage {
         put('主题词',field('主題標題')?.replace(/[;；\s]+$/,''));put('丛书名',field('叢書名'));
         put('数字版次',field('出版版次'));
         const editions=cols.filter(c=>c.length>=3&&isbn(c[0]));
-        if(editions.length===1){
-          const row=editions[0],d=row.find(v=>/^\d{2,3}\/\d\d$/.test(v));
+        // Different bindings can have different prices under a common title.
+        // A matching ISBN selects the binding, never a physical volume.
+        const selected=editions.length>1 && typeof requestedISBN==='string' ?
+          editions.filter(c=>isbn(c[0]).replace(/[- ]/g,'')===requestedISBN):editions;
+        if(selected.length===1){
+          const row=selected[0],d=row.find(v=>/^\d{2,3}\/\d\d$/.test(v));
           put('ISBN',isbn(row[0]));
           if(d)put('出版日期',(Number(d.split('/')[0])+1911)+'.'+d.split('/')[1]);
-          if(row.length>=6)put('页数',pages(row[1]));
+          if(row.length>=5 && /^\d{1,5}(?:頁|面)?$/.test(row[1]))put('页数',pages(row[1]));
           put('原书定价',row.find(v=>/^NT\$\s*\d/.test(v)));
         }
       }else if(host==='search.catalog.loc.gov'&&path.startsWith('/instances/')){
@@ -306,11 +314,19 @@ enum SitePage {
         put('摘要',next('摘要')||next('Summary'));
         if(lines.filter(l=>isbn(l)===l).length>1)delete f.ISBN;
       }else if(host==='julac-cuhk.primo.exlibrisgroup.com' && path==='/discovery/fulldisplay'){
+        if(!text.includes('詳細書目'))return {};
         const detail=clean(text).split('詳細書目').pop().split('連結')[0].trim();
-        const ids=[...new Set(Array.from(detail.split('識別號')[1]?.split(/Note|附註|備註|目次/)[0]?.matchAll(/ISBN\s*[:：]\s*(97[89](?:-?\d){10})(?!\d)/gi)||[],m=>m[1].replace(/-/g,'')))];
-        if(ids.length!==1)return {};
-        put('ISBN',ids[0]);
-        put('书名',detail.match(/^(?:題名|書名)\s+(.+?)\s+(?:創建者|貢獻者|摘要|主題|出版商|版本|建立日期|格式)/)?.[1]);
+        const numbers=detail.split('識別號')[1]?.split(/Note|附註|備註|目次/)[0]||'';
+        const ids=[...new Set(Array.from(numbers.matchAll(/ISBN(?:-1[03])?\s*[:：]\s*((?:97[89]-?)?\d(?:-?\d){8}-?[\dX])(?!\d)/gi),m=>m[1].replace(/-/g,'').toUpperCase()))];
+        const long=ids.filter(s=>s.length===13),short=ids.filter(s=>s.length===10);
+        if(!ids.length || long.length>1 || short.length>1 ||
+           (long.length && short.length && !long[0].startsWith('978'+short[0].slice(0,9))))return {};
+        put('ISBN',long[0]||short[0]);
+        const title=detail.match(/^(?:題名|書名)\s+(.+?)\s+(?:創建者|貢獻者|摘要|主題|出版商|版本|建立日期|格式)/)?.[1];
+        // Separate a catalogued parallel title only when it adds no volume information.
+        const pair=title?.split(/\s+=\s+/);
+        put('书名',pair?.length===2 && /[一-鿿]/.test(pair[0]) && /^[a-z]/i.test(pair[1]) &&
+            !/(?:\bvol(?:ume)?s?\.?|\bpart|\bedition|\bbook\s+\d|\d+(?:nd|st|rd|th)\b|[冊册卷版])/i.test(pair[1]) ? pair[0]:title);
         const imprint=detail.match(/出版商\s+([^:：;；]{1,22})\s*[:：]\s*([^;；]+?)\s+(?:版本|連續出版物|建立日期|格式|語言|識別號)/);
         if(imprint){put('出版地',imprint[1]);put('出版社',imprint[2])}
         put('数字版次',detail.match(/版本\s+(第?[一二三四五六七八九十0-9]+版)/)?.[1]);
@@ -360,19 +376,23 @@ enum SitePage {
       if(host==='julac-cuhk.primo.exlibrisgroup.com' && path==='/discovery/search'){
         const rows=links.filter(a=>a.hostname===host&&match(a));
         const all=[...new Set(rows.map(a=>a.href))];
-        // HKALL may list a brief holding alongside a fuller record. Only
-        // follow one unique imprint for an ISBN query. Still verify the detail.
-        if(all.length===2){
-          const full=rows.filter(a=>{
-            for(let p=a.parentElement,i=0;p&&i<12;i++,p=p.parentElement){
-              if(p.querySelectorAll('a[href*="fulldisplay"]').length>1)break;
-              if(/香港\s*[:：]/.test(p.innerText))return true;
-            }
-            return false;
-          });
-          if(full.length===1)return {links:all,imprint:full[0].href};
+        // Scope each clue to one visible holding, never to the search input or facets.
+        const titles={},years={},editions={},imprints=[];
+        for(const a of rows){
+          titles[a.href]=clean(a.innerText);
+          for(let p=a.parentElement,i=0;p&&i<12;i++,p=p.parentElement){
+            if(p.querySelectorAll('a[href*="fulldisplay"]').length>1)break;
+            const row=clean(p.innerText);
+            if(row.length>900)break;
+            const info=row.match(/香港\s*[:：]\s*[^:：]{1,130}?\s+\[?((?:19|20)\d{2})\b/);
+            if(!info)continue;
+            years[a.href]=info[1];imprints.push(a.href);
+            const ed=row.match(/(?:^|\s)(第?[一二三四五六七八九十0-9]+版)(?:\s|$)/);
+            if(ed)editions[a.href]=ed[1];
+            break;
+          }
         }
-        return {links:all};
+        return {links:all,titles,years,editions,imprints};
       }
       const list=[...new Set(links.filter(match).map(a=>a.href))];
       if(host==='ncltw.primo.exlibrisgroup.com' && !list.length && path.endsWith('/search')){
@@ -435,7 +455,7 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         config.preferences.inactiveSchedulingPolicy = .none
         let w=WKWebView(frame:NSRect(x:0,y:0,width:1040,height:640),configuration:config)
         web=w;w.navigationDelegate=self;w.uiDelegate=self
-        w.load(URLRequest(url:url,timeoutInterval:18))
+        w.load(URLRequest(url:url,timeoutInterval:site == .hkall || site == .primo || site == .taiwan ? 34:18))
         return w
     }
     func cancel(_ parent:NSWindow){if owner===parent {close()}}
@@ -515,7 +535,7 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
     @MainActor private func inspect(_ view:WKWebView) async ->[String:Any] {
         guard let u=view.url,source.allows(u) else {return [:]}
         return await withCheckedContinuation { continuation in
-            view.evaluateJavaScript(SitePage.inspect,in:nil,in:.defaultClient){result in
+            view.callAsyncJavaScript("return "+SitePage.inspect,arguments:["requestedISBN":CatalogRecord.isbn(query) ?? ""],in:nil,in:.defaultClient){result in
                 continuation.resume(returning:(try? result.get()) as? [String:Any] ?? [:])
             }
         }
@@ -526,6 +546,30 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             if self == .timeout {return "等待题录超时"}
             return self == .verification ? "请打开检索网页完成验证并核对题录。":"暂时无法读取题录，请打开检索网页或切换来源。"
         }
+    }
+    // Choose a page to inspect. The full record must still qualify independently.
+    nonisolated static func holdings(_ links:[String],fields:CatalogRecord.Fields,term:String,
+        titles:[String:String],years:[String:String],editions:[String:String],imprints:[String])->[String] {
+        guard (2...20).contains(links.count) else {return links}
+        let local=CatalogPart(fields),byISBN=CatalogRecord.isbn(term) != nil
+        guard !local.inconsistent else {return []}
+        var ranked=[(String,Int)]()
+        for link in links {
+            let part=CatalogPart(["书名":titles[link] ?? "","数字版次":editions[link] ?? ""])
+            guard local.compatible(with:part) else {continue}
+            let sameTitle = !local.title.isEmpty && local.title==part.title
+            guard sameTitle || byISBN else {continue}
+            var score=sameTitle ? 4:0
+            if let date=fields["出版日期"],date.count>=4,let year=years[link] {
+                guard date.prefix(4)==year.prefix(4) else {continue}
+                score+=2
+            }
+            if local.edition != nil && part.edition != nil {score+=4}
+            if imprints.contains(link) {score+=1}
+            ranked.append((link,score))
+        }
+        let best=ranked.map{$0.1}.max()
+        return ranked.filter{$0.1==best}.map{$0.0}
     }
     nonisolated static func detailLink(_ links:[String],years:[String:String],date:String?,term:String,site:CatalogSource)->URL? {
         let candidates:[String]
@@ -538,7 +582,7 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         guard candidates.count==1,let url=URL(string:candidates[0]),site.allows(url) else {return nil}
         return url
     }
-    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow,date:String?=nil) async throws ->CatalogHits {
+    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow,fields:CatalogRecord.Fields=[:]) async throws ->CatalogHits {
         let delay=1.4+last.timeIntervalSinceNow
         if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
         try Task.checkCancellation()
@@ -546,19 +590,19 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         window.contentView=view
         last=Date()
         defer {if web===view {close()}}
-        // Only replay a known public HKPL GET. Never resubmit a form, a
+        // Only replay a known public HKPL/HKALL GET. Never resubmit a form, a
         // sign-in page or a challenge. Each list/detail step gets one retry.
-        var retryURL=site == .hk ? site.queryURL(term):nil
+        var retryURL=(site == .hk || site == .hkall) ? site.queryURL(term):nil
         var transition:URL?
         var opened=false,expanded=false
         let budget:TimeInterval
         switch site {
         case .taiwan:
             // The Taiwan ISBN service is a fallback for Hong Kong publications.
-            budget=PublicationRegion.infer(["ISBN":term]).0 == .hongKong ? 10:23
-        case .hk:budget=23
-        case .hkall:budget=32
-        case .primo:budget=26
+            budget=PublicationRegion.infer(["ISBN":term]).0 == .hongKong ? 10:36
+        case .hk:budget=16
+        case .hkall:budget=44
+        case .primo:budget=38
         default:budget=16
         }
         var deadline=Date().addingTimeInterval(budget)
@@ -589,17 +633,21 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             }
             if !opened,let links=data["links"] as? [String],!links.isEmpty {
                 var candidates=links
-                if site == .hkall,CatalogRecord.isbn(term) != nil,let imprint=data["imprint"] as? String,links.contains(imprint) {
-                    candidates=[imprint]
+                if site == .hkall,links.count>1 {
+                    candidates=Self.holdings(links,fields:fields,term:term,
+                        titles:data["titles"] as? [String:String] ?? [:],
+                        years:data["years"] as? [String:String] ?? [:],
+                        editions:data["editions"] as? [String:String] ?? [:],
+                        imprints:data["imprints"] as? [String] ?? [])
                 }
-                guard let url=Self.detailLink(candidates,years:data["years"] as? [String:String] ?? [:],date:date,term:term,site:site),current != url else {
+                guard let url=Self.detailLink(candidates,years:data["years"] as? [String:String] ?? [:],date:fields["出版日期"],term:term,site:site),current != url else {
                     throw ReaderFailure("有多个版本，请打开检索网页选择对应图书。")
                 }
                 if data["group"] as? Bool==true {
                     guard !expanded else {throw ReaderFailure("馆藏版本尚未确定，请手动选择。")}
                     expanded=true
                 } else {opened=true}
-                deadline=max(deadline,Date().addingTimeInterval(9))
+                deadline=max(deadline,Date().addingTimeInterval(site == .hkall || site == .primo ? 22:9))
                 if site == .primo {
                     // The versions route depends on the live search page's client state.
                     transition=current
@@ -615,8 +663,8 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
                     guard clicked else {throw AccessIssue.unavailable}
                 } else {
                     committed=false
-                    if site == .hk {retryURL=url}
-                    view.load(URLRequest(url:url,timeoutInterval:16))
+                    if site == .hk || site == .hkall {retryURL=url}
+                    view.load(URLRequest(url:url,timeoutInterval:site == .hkall ? 23:16))
                 }
             }
         }

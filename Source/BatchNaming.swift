@@ -370,6 +370,34 @@ enum BatchNaming {
                 if structured && (draft["作者",default:""].isEmpty || (responsibility && original["作者",default:""].isEmpty)) {draft["作者"]=author}
             }
         }
+        // A catalog search must retain the physical part even if OCR only saw
+        // the collective title. Accept a structured year-title-imprint only
+        // with independent agreement on the year and publisher.
+        if let raw=nameValues["书名"],original["书名",default:""].isEmpty {
+            if let m=BookMetadata.captures(#"^((?:19|20)\d\d)[-－](.{2,90}[（(][上中下][）)])[-－](.{2,32}(?:書局|书局|出版社|出版公司))$"#,raw).first,
+               String(draft["出版日期",default:""].prefix(4))==m[0],let publisher=draft["出版社"],publisher.count>=2,
+               PageInspection.normalized(m[2]).hasPrefix(PageInspection.normalized(publisher)),
+               let title=draft["书名"],title.count>=3,CatalogPart(draft).volumes.isEmpty,
+               PageInspection.normalized(m[1]).hasPrefix(PageInspection.normalized(String(title.prefix(3)))) {
+                draft["书名"]=m[1]
+            }
+            if let m=BookMetadata.captures(#"^(.+?)[（(]((?:第)?[0-9０-９一二三四五六七八九十]+版)[）)]$"#,raw).first,
+               let n=CatalogPart(["数字版次":m[1]]).edition,Int(n) != nil,
+               original["数字版次",default:""].isEmpty,
+               CatalogPart(["书名":m[0]]).title==CatalogPart(draft).title,
+               let date=nameValues["出版日期"],date.prefix(4)==draft["出版日期",default:""].prefix(4),
+               let press=nameValues["出版社"],equivalent("出版社",press,draft["出版社",default:""]) {
+                draft["书名"]=m[0];draft["数字版次"]="第"+n+"版"
+            }
+        }
+        if original["出版地",default:""].isEmpty,let city=draft["出版地"] {
+            if city.count>=4,PageInspection.normalized(city)==CatalogPart(draft).title {
+                draft["出版地"]=nil
+                proposal.selection.values["出版地"]=nil
+            } else if let match=BookMetadata.captures(#"^(?:初版[一二三四五六七八九十0-9]+刷)?一{1,2}([臺台]北市|新北市|[臺台]中市|高雄市|香港)$"#,city).first {
+                draft["出版地"]=match[0]
+            }
+        }
         if original["出版地",default:""].isEmpty,let city=draft["出版地"],city.hasPrefix("一"),
            String(city.dropFirst()).range(of:"^(?:"+PublicationRegion.mainland.places+")$",options:.regularExpression) != nil {
             draft["出版地"]=String(city.dropFirst())

@@ -255,6 +255,79 @@ extension CatalogRecord {
 }
 
 /// One result set for one submitted query. Keep candidates available for manual review.
+/// Bibliographic identity used only for comparison. The displayed title is preserved.
+struct CatalogPart {
+    let title:String
+    let volumes:[String]
+    let edition:String?
+    let inconsistent:Bool
+    private static let numbers:[String:String] = {
+        let digits=Array("零一二三四五六七八九")
+        var result=["初":"1","两":"2"]
+        for n in 1...99 {
+            let chinese=(n>=20 ? String(digits[n/10]):"")+(n>=10 ? "十":"")+(n%10>0 ? String(digits[n%10]):"")
+            result[chinese]=String(n)
+        }
+        return result
+    }()
+    static func number(_ text:String)->String? {
+        if let n=Int(text),n>0,n<10000 {return String(n)}
+        return numbers[text]
+    }
+    private static let years=try! NSRegularExpression(pattern:#"(?<![〇零一二三四五六七八九])(?:一九|二[〇零])[〇零一二三四五六七八九]{2}(?=年)"#)
+    static func normalize(_ source:String)->String {
+        let text=source.replacingOccurrences(of:"説",with:"說").replacingOccurrences(of:"敎",with:"教").replacingOccurrences(of:"硏",with:"研")
+        var result=text
+        for m in years.matches(in:text,range:NSRange(text.startIndex...,in:text)).reversed() {
+            guard let range=Range(m.range,in:result) else {continue}
+            let digits=result[range].compactMap{$0.wholeNumberValue}.map(String.init).joined()
+            if digits.count==4 {result.replaceSubrange(range,with:digits)}
+        }
+        return PageInspection.normalized(result)
+    }
+    private static let pattern = try! NSRegularExpression(pattern:
+        #"(全|共|第)?([0-9]{1,4}|[零一二三四五六七八九十两初]{1,3})([卷册辑部集编篇版])"#)
+    init(_ fields:CatalogRecord.Fields) {
+        let source=fields["书名",default:""]
+        var value=Self.normalize(source)
+        var parts=[String](),editions=Set<String>()
+        if let e=fields["数字版次"],!e.isEmpty {
+            let digits=PageInspection.normalized(e).trimmingCharacters(in:CharacterSet(charactersIn:"第版"))
+            editions.insert(Self.number(digits) ?? e)
+        }
+        let original=value
+        for match in Self.pattern.matches(in:original,range:NSRange(original.startIndex...,in:original)).reversed() {
+            let ns=original as NSString
+            let prefix=match.range(at:1).location==NSNotFound ? "":ns.substring(with:match.range(at:1))
+            let kind=ns.substring(with:match.range(at:3))
+            let raw=ns.substring(with:match.range(at:2))
+            guard let n=Self.number(raw),let range=Range(match.range,in:value) else {continue}
+            let end=range.upperBound==value.endIndex
+            // Do not reinterpret 四部丛刊, 一卷书 or years as ordinals.
+            if prefix.isEmpty && (!end || (raw.count==4 && kind=="版")) {continue}
+            if kind=="版" {
+                guard end,range.lowerBound != value.startIndex else {continue}
+                editions.insert(n);value.removeSubrange(range);continue
+            }
+            let marker=(prefix=="全" || prefix=="共" ? "全":"第")+n+kind
+            parts.insert(marker,at:0)
+            value.replaceSubrange(range,with:marker)
+        }
+        if let side=BookMetadata.captures(#"(上中下|上下|上|中|下)(册|卷|篇|编|部|集)?$"#,value).first,
+           !side[1].isEmpty || source.range(of:#"(?:[（(【\s]|[：:])(?:上中下|上下|上|中|下)[）)】]?\s*$"#,options:.regularExpression) != nil {
+            let key=side[0]+(side[1].isEmpty ? "册":side[1])
+            parts.append(key)
+            if side[1].isEmpty {value+="册"}
+        }
+        title=value;volumes=parts;edition=editions.first;inconsistent=editions.count>1
+    }
+    func compatible(with other:CatalogPart)->Bool {
+        if inconsistent || other.inconsistent || volumes != other.volumes {return false}
+        if let a=edition,let b=other.edition {return a==b}
+        return true
+    }
+}
+
 struct CatalogHits {
     typealias Fields = CatalogRecord.Fields
     var records: [CatalogRecord]
@@ -269,29 +342,19 @@ struct CatalogHits {
         return terms
     }
 
-    // Match volume numbers without dropping them. Distinct volumes can share an ISBN.
     static func titleKey(_ title:String) -> String {
-        var value = PageInspection.normalized(title.replacingOccurrences(of:"説",with:"說"))
-        guard value.contains("第") else {return value}
-        for n in (1...99).reversed() {
-            let digits = Array("零一二三四五六七八九")
-            let chinese = (n>=20 ? String(digits[n/10]) : "") + (n>=10 ? "十" : "") + (n%10==0 ? "" : String(digits[n%10]))
-            let part = "第"+chinese
-            if value.contains(part) {
-                value = value.replacingOccurrences(of:part+"(?=[辑卷册部集编篇])",with:"第\(n)",options:.regularExpression)
-            }
-        }
-        return value
+        let part=CatalogPart(["书名":title])
+        return part.title+(part.edition.map{"第"+$0+"版"} ?? "")
     }
     func uniqueIndex(for fields:Fields) -> Int? {
         guard !partial,!records.isEmpty else {return nil}
-        let title = Self.titleKey(fields["书名",default:""])
+        let local=CatalogPart(fields),title=local.title
         let isbn = CatalogRecord.isbn(fields["ISBN"])
         let eligible = records.indices.filter { i in
             let row = records[i], r = row.values
             guard row.warning.isEmpty, !r["书名",default:""].isEmpty,
                   row.conflicts(fields).allSatisfy({$0=="书名"}),
-                  title.isEmpty || title==Self.titleKey(r["书名",default:""]) else {return false}
+                  local.compatible(with:CatalogPart(r)),title.isEmpty || title==CatalogPart(r).title else {return false}
             for key in ["页数","丛书名"] {
                 if let a=fields[key],!a.isEmpty,let b=r[key],!b.isEmpty,!BatchNaming.equivalent(key,a,b) {return false}
             }

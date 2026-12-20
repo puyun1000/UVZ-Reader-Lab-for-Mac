@@ -342,7 +342,7 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             local["SS号"]="12345678"
             try check(auto.priority(local)==[.zhejiang,.nlc,.douban,.kong],"SS 线索优先读秀且不重复入口")
             try check(auto.priority(["出版地":"臺北"]).prefix(2)==[.taiwan,.primo],"台湾优先国图两种目录")
-            try check(auto.priority(["出版地":"九龙"]).prefix(2)==[.hk,.hkall],"香港优先公图与高校联合目录")
+            try check(auto.priority(["出版地":"九龙"]).prefix(2)==[.hkall,.hk],"香港优先高校联合目录与公图")
             try check(auto.priority(["出版地":"東京"]).first == .ndl,"日本优先国会图书馆")
             try check(auto.priority(["出版地":"Boston"]).first == .loc,"美国按书名优先国会图书馆")
             try check(auto.priority(["出版地":"Boston","ISBN":"9780140328721"]).first == .open,"美国按 ISBN 优先 Open Library")
@@ -514,6 +514,55 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             var wrong=CatalogComparison()
             wrong.include(rows(joined),site:.zhejiang,local:withSeries)
             try check(wrong.sources.isEmpty,"去丛书前缀不抹掉卷次")
+            let paired=CatalogHits(records:["上册","下册"].map { CatalogRecord(values:["ISBN":base["ISBN"]!,"书名":"测试书"+$0]) })
+            let upperPart=["ISBN":base["ISBN"]!,"书名":"測試書（上）"]
+            try check(paired.uniqueIndex(for:upperPart)==0 && paired.uniqueIndex(for:base)==nil,"单册同号按上下册判定，缺卷号不默认第一本")
+            try check(CatalogHits.titleKey("文稿 第十二冊")==CatalogHits.titleKey("文稿 12册") && CatalogHits.titleKey("文稿（全2冊）") != CatalogHits.titleKey("文稿 第2册"),"中文卷次与阿拉伯数字归一，套装与单册分开")
+            try check(CatalogHits.titleKey("四部丛刊")=="四部丛刊" && CatalogHits.titleKey("一卷书")=="一卷书","普通题名不解释为分卷")
+            let versionFields=["ISBN":base["ISBN"]!,"书名":"测试书（第二版）"]
+            let partEditions=CatalogHits(records:["第1版","第2版"].map {CatalogRecord(values:base.merging(["数字版次":$0]){_,b in b})})
+            try check(partEditions.uniqueIndex(for:versionFields)==1 && partEditions.uniqueIndex(for:base)==nil,"书名所带的中文版本号与独立版次互证")
+            var mixedVolume=CatalogComparison()
+            mixedVolume.include(paired,site:.zhejiang,local:upperPart)
+            try check(mixedVolume.sources.count==1 && mixedVolume.values["书名"]=="测试书上册","比较时同号异册不能投票")
+            try check(CatalogPart(["书名":"测试书（第2版）","数字版次":"第1版"]).inconsistent,"内部冲突版次不自动判断")
+            try check(CatalogHits.titleKey("学报 二〇二四年第二辑 总第五十辑")==CatalogHits.titleKey("學報 2024年第2輯 总第50輯"),"年份与总辑次分别核对")
+            try check(CatalogHits.titleKey("学报 2024年第2辑 总第50辑") != CatalogHits.titleKey("学报 2024年第2辑 总第49辑"),"年度分辑相同但总辑次不同仍分开")
+            let holds=["a","b","c"]
+            let volumeLinks=SiteBrowser.holdings(holds,fields:upperPart,term:base["ISBN"]!,titles:["a":"測試書 上冊","b":"測試書 下冊","c":"測試書 全二冊"],years:[:],editions:[:],imprints:[])
+            try check(volumeLinks==["a"],"高校馆藏列表按卷册确定待核对详情")
+            let vlinks=SiteBrowser.holdings(holds,fields:versionFields,term:base["ISBN"]!,titles:["a":"测试书","b":"测试书","c":"测试书"],years:[:],editions:["a":"第2版","b":"初版","c":"第3版"],imprints:[])
+            try check(vlinks==["a"],"高校馆藏多个版本按明确版次选取")
+            let undecided=SiteBrowser.holdings(holds,fields:base,term:base["ISBN"]!,titles:["a":"测试书","b":"测试书","c":"测试书"],years:[:],editions:[:],imprints:[])
+            try check(undecided.count==3,"无可靠区分线索时保留多个候选")
+            var volumeDraft=BatchNaming.merge(original:[:],evidence:[])
+            volumeDraft.metadata=["书名":"典籍选编","出版社":"三民","出版日期":"2005"]
+            BatchNaming.reconcileFilename(["书名":"2005-典籍選編(下)-三民書局"],proposal:&volumeDraft)
+            try check(volumeDraft.metadata["书名"]=="典籍選編(下)","著录信息一致时恢复文件名分册")
+            let partsRun=CatalogRun()
+            var visitsByPart=0
+            for title in ["选集（上）","选集（下）","选集（下）"] {
+                _=try await partsRun.collect(auto,fields:["ISBN":base["ISBN"]!,"书名":title],parallel:true,progress:{_ in}) { site,f,_,_ in
+                    if site == .nlc {visitsByPart+=1}
+                    return rows(["书名":f["书名"]!])
+                }
+            }
+            try check(visitsByPart==2,"同书号异册隔离缓存，同册再次查询可复用")
+            let recovering=CatalogRun()
+            var time=Date(),probes=0
+            recovering.clock={time}
+            for delay in [0,1,1,61] {
+                time=time.addingTimeInterval(Double(delay))
+                _=try await recovering.collect(auto,fields:["出版地":"香港","书名":"测试文集"],progress:{_ in}) {site,_,_,_ in
+                    if site == .hkall {probes+=1;throw SiteBrowser.AccessIssue.timeout}
+                    return CatalogHits(records:[])
+                }
+            }
+            try check(probes==3,"临时断线冷却后在同一批恢复")
+            var translit=CatalogComparison()
+            let romanLocal=["书名":"中国文化与历史","出版社":"香港大学出版社","出版日期":"2021","ISBN":base["ISBN"]!]
+            translit.include(rows(["书名":"Zhongguo wen hua yu li shi","出版社":"Xianggang da xue chu ban she","作者":"Anonymous","主题词":"History","出版地":"Xianggang","出版日期":"2021"]),site:.open,local:romanLocal)
+            try check(translit.values["出版地"]=="香港" && translit.values["作者"]==nil && translit.values["书名"]==nil,"完整拼音题名与出版信息互证只补有限字段")
             let hkInput=["书名":"港版测试书","ISBN":"9789880000003","出版地":"香港"]
             var hkTerms=[String]()
             let hkRun=CatalogRun()
@@ -546,7 +595,7 @@ if args.count == 2,args[1] == "--naming-model-tests" {
   let auto=CatalogSource.automatic
   try check(auto.resolve(["出版地":"北京"]) == .nlc && auto.resolve(["ISBN":"9787539135601","SS号":"12345678"]) == .zhejiang,"大陆按读秀线索区分国图和浙图")
   try check(auto.resolve(["出版地":"臺北市"]) == .taiwan && auto.resolve(["ISBN":"9789573342229"]) == .taiwan,"台湾出版地与 ISBN 组")
-  try check(auto.resolve(["出版地":"Hong Kong, China"]) == .hk && auto.resolve(["出版社":"香港中文大學出版社"]) == .hk,"香港中英文地名与出版机构")
+  try check(auto.resolve(["出版地":"Hong Kong, China"]) == .hkall && auto.resolve(["出版社":"香港中文大學出版社"]) == .hkall,"香港中英文地名与出版机构")
   try check(auto.resolve(["ISBN":"4-10-101001-3"]) == .ndl && auto.resolve(["出版社":"東京大学出版会"]) == .ndl,"日本十位 ISBN 与出版社")
   try check(auto.resolve(["出版地":"New York","ISBN":"9780140328721"]) == .open && auto.resolve(["出版地":"Boston"]) == .loc,"美国按检索词选择来源")
   try check(auto.resolve(["ISBN":"9780140328721"]) == nil && auto.resolve(["出版地":"London","ISBN":"9787539135601"]) == nil,"英语注册组及未覆盖地区不自动查询")
