@@ -51,6 +51,70 @@ if args.count==2,args[1]=="--pdf-studio-tests" {
         try stamped.write([(url("info-out"),stamped.pages)])
         let info=try BookArchive(url:url("info-out"))
         try check(extended.allSatisfy{info.metadata[$0.key]==$0.value},"页面整理后保留完整图书信息")
+        let spread=PDFDocument(),inputDoc=PDFDocument(data:source)!
+        spread.insert(inputDoc.page(at:0)!.copy() as! PDFPage,at:0)
+        let parent=PDFOutline()
+        for (index,x) in [40,350].enumerated() {
+            let item=PDFOutline();item.label="目标 \(index)"
+            item.destination=PDFDestination(page:spread.page(at:0)!,at:CGPoint(x:x,y:250))
+            parent.insertChild(item,at:index)
+        }
+        spread.outlineRoot=parent
+        try spread.dataRepresentation()!.write(to:url("pair"))
+        try check(PDFDocument(url:url("pair"))?.outlineRoot?.numberOfChildren==2,"拼页输入含两个书签")
+        var half=SpreadPlan();half.choose(.pair)
+        var pair=try StudioBook(url("pair"))
+        try pair.splitSpreads([half])
+        let result=try pair.output(pair.pages)
+        guard let reread=PDFDocument(data:result),let toc=reread.outlineRoot else {throw ReaderFailure("切分后书签丢失")}
+        try check(reread.pageCount==2 && toc.numberOfChildren==2 && toc.child(at:0)?.destination?.page === reread.page(at:0) && toc.child(at:1)?.destination?.page === reread.page(at:1),"拼页按书签目标横坐标区分左右页")
+        let original=try StudioBook(url("pair"))
+        for angle in [0,90,180,270] {
+            var page=original.pages[0];page.angle=angle
+            let parts=try half.segments(page)
+            try check(parts.count==2 && parts[0].visible.union(parts[1].visible)==bounds && !parts[0].visible.intersects(parts[1].visible.insetBy(dx:1,dy:1)),"旋转 \(angle)° 切分完整且不重叠")
+        }
+        half.flip()
+        var reverse=original;try reverse.splitSpreads([half])
+        let rtl=PDFDocument(data:try reverse.output(reverse.pages))!
+        try check(rtl.outlineRoot?.child(at:1)?.destination?.page === rtl.page(at:0),"右起拼页首张为右半页，目录随之调整")
+        var dust=SpreadPlan();dust.choose(.spine)
+        var jacket=original;jacket.blank(after:0)
+        try jacket.splitSpreads([dust,SpreadPlan()])
+        try jacket.write([(url("jacket"),jacket.pages)])
+        let typed=try BookArchive(url:url("jacket"))
+        try check(typed.pages.map{$0.key.group}==[0,8,5,13,9,7],"整张书衣分为封面、前折页、书脊、后折页和封底，正文独立编号")
+        var mirror=original;dust.flip()
+        try mirror.splitSpreads([dust])
+        try check(mirror.pages.first!.visible.midX<200 && mirror.pages.last!.visible.midX>200,"反向装订的书衣可镜像切分")
+        var invalid=half;invalid.cuts=[0]
+        rejected=false
+        do {_=try invalid.segments(original.pages[0])} catch {rejected=true}
+        try check(rejected,"拒绝零宽度切分")
+        var edited=original.pages[0]
+        edited.changes=[StudioEdit(box:box,text:"First")]
+        let moved=box.offsetBy(dx:20,dy:25)
+        try edited.revise(StudioEdit(box:moved,text:"Moved"),slot:0)
+        try check(edited.pendingObjects.count==1 && edited.pendingObjects.first?.bounds==moved && edited.pendingObjects.first?.text=="Moved","待保存对象二次编辑与移动")
+        try edited.revise(StudioEdit(box:.zero),slot:0)
+        try check(edited.changes.isEmpty,"删除新对象不影响原稿")
+        edited.changes=[StudioEdit(remove:0,box:box,text:"Replaced")]
+        try edited.revise(StudioEdit(box:moved,text:"Revised"),slot:0)
+        try check(edited.changes.first?.remove==0,"再次修改保留被替换对象的索引")
+        let filename=BatchNaming.filenameValues(URL(fileURLWithPath:"/2010-王明注譯.新譯測試上.三民書局股份有限公司_12345678.pdf"))
+        try check(filename["书名"]=="新譯測試（上）" && filename["出版日期"]=="2010" && filename["作者"]=="王明注譯","台湾分册文件名解析")
+        let html="<h1>測試（上）</h1><li class=\"ga\"><h3>ISBN13：9789571438962</h3></li><li class=\"ga\"><h3>出版社：三民書局</h3></li><li class=\"ga\"><h3>出版日：2012/06/10</h3></li><li class=\"ga\"><h3>最新刷日期：2021/12</h3></li><div>定價</div>：NT$ 300 元"
+        let listing=try SanminCatalog.parse(html)
+        try check(listing?.values["原书定价"]=="300" && listing?.values["币种"]=="TWD" && listing?.values["出版日期"]=="2012.06","书局只取定价和出版日期，不误用刷次")
+        let credits=try SanminCatalog.parse(html+"<li class=\"ga\"><h3>作者：張三;李四-著;王明-譯</h3></li>")
+        try check(credits?.values["作者"]=="張三，李四著；王明譯","责任方式分组")
+        if let credits {
+            for (name,year,ok) in [("測試（上）","2012",true),("測試（下）","2012",false),("測試（上）","2011",false)] {
+                var compare=CatalogComparison()
+                compare.include(CatalogHits(records:[credits]),site:.sanmin,local:["书名":name,"作者":"張三，李四著；王明譯","出版日期":year,"出版社":"三民書局"])
+                try check((!compare.sources.isEmpty)==ok,"分册和年份互证 \(name) \(year)")
+            }
+        }
         var attempts=0
         let bitmap=CGContext(data:nil,width:200,height:250,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0)!.makeImage()!
         let _=try BibliographicOCR.resilientLines(bitmap,options:.saved) { image,_ in

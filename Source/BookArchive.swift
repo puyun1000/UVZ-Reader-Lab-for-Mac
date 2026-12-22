@@ -32,9 +32,11 @@ struct ReaderFailure: LocalizedError {
 struct PageKey: Comparable {
     // Persisted group IDs are independent of the reading order. Keep the
     // original eight IDs stable in both DAT targets and native page maps.
-    static let titles = ["封面","书名","版权","前言","目录","正文","附录","封底","前折页","后折页","其他"]
-    static let prefixes = ["cov","bok","leg","fow","!","","att","bac","ffl","bfl"]
-    static let readingOrder = [0,8,1,2,3,4,5,6,9,7]
+    static let titles = ["封面","书名","版权","前言","目录","正文","附录","封底","前折页","后折页","插图","拉页","跨页","书脊","其他"]
+    static let prefixes = ["cov","bok","leg","fow","!","","att","bac","ffl","bfl","plt","fld","spr","spn"]
+    static let readingOrder = [0,8,1,2,3,4,5,6,9,7,10,11,12,13]
+    static let supplements = 10...13
+    var isSupplement:Bool {Self.supplements.contains(group)}
     static let rank = Dictionary(uniqueKeysWithValues:readingOrder.enumerated().map{($1,$0)})
     let group: Int
     let number: Int
@@ -65,7 +67,11 @@ func pageKey(_ filename: String) -> PageKey {
     case "bac": group = 7
     case "ffl": group = 8
     case "bfl": group = 9
-    default: group = 10
+    case "plt": group = 10
+    case "fld": group = 11
+    case "spr": group = 12
+    case "spn": group = 13
+    default: group = PageKey.prefixes.count
     }
     return PageKey(group: group, number: number, name: name)
 }

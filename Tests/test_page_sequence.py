@@ -169,6 +169,15 @@ with TemporaryDirectory() as tmp:
         extra=[[8,13,5]] if ext=='djvu' else []
         def actions(ops):
             return ops[:-1]+extra+ops[-1:]
+        supplementPath=d/('inserts.'+ext)
+        supplementPath.write_bytes(path.read_bytes())
+        result=edit(supplementPath,[[8,2,10],[8,3,11],[8,5,12],[10,1]])
+        check(result['pages'][:6]==['正文 · 1','插图 · 1','拉页 · 1','正文 · 2','跨页 · 1','正文 · 3']
+              and result['chapters']==list(range(1,13)),ext+' 连续无页码图像不继承、不占正文页号，目录仍指向原图')
+        result=edit(supplementPath,[[3,2,7]])
+        check(result['pages'][6]=='插图 · 1' and result['chapters'][1]==7 and result['pages'][7]=='正文 · 5',ext+' 移动插图带走类别与书签')
+        result=edit(supplementPath,[[8,1,1],[9,1]])
+        check(result['pages'][:4]==['书名 · 1','拉页 · 1','正文 · 1','跨页 · 1'],ext+' 编号并排序保留插页与前一张的相对位置')
         dragged=d/('dragged.'+ext)
         dragged.write_bytes(path.read_bytes())
         # Drop original pages 4 and 2 (reverse click order) after original page 6.

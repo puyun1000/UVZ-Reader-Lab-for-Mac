@@ -7,7 +7,12 @@ extension CatalogSource {
         switch PublicationRegion.infer(fields).0 {
         case .mainland:
             return resolve(fields) == .zhejiang ? [.zhejiang,.nlc,.douban,.kong] : [.nlc,.douban,.kong,.zhejiang]
-        case .taiwan:return [.taiwan,.primo,.douban,.open]
+        case .taiwan:
+            if SetCatalog.press(fields["出版社"] ?? "")==SetCatalog.press("三民書局") {
+                return [.sanmin,.taiwan,.primo,.douban,.open]
+            }
+            if CatalogRecord.isbn(fields["ISBN"]) != nil {return [.taiwan,.sanmin,.primo,.douban,.open]}
+            return [.taiwan,.primo,.sanmin,.douban,.open]
         case .hongKong:return [.hkall,.hk,.douban,.taiwan,.open]
         case .japan:return [.ndl,.open,.loc,.douban]
         case .uk:return [.open,.loc,.ndl]
@@ -58,6 +63,8 @@ struct CatalogComparison {
         switch key {
         case "ISBN":return CatalogRecord.isbn(a) != nil && CatalogRecord.isbn(a)==CatalogRecord.isbn(b)
         case "出版地":return place(a)==place(b)
+        case "出版社":
+            if SetCatalog.press(a).count>=2 && SetCatalog.press(a)==SetCatalog.press(b) {return true}
         case "书名":return CatalogHits.titleKey(a)==CatalogHits.titleKey(b)
         case "币种","SS号","DX号","中图法分类号":return false
         case "原书定价":
@@ -150,6 +157,21 @@ struct CatalogComparison {
         let author=agrees("作者"),press=agrees("出版社"),date=agrees("出版日期")
         let linked=site.duxiu && (agrees("DX号") || (!row.inferredSS && agrees("SS号")))
         let isbn=id != nil && id==other
+        if [.taiwan,.primo,.sanmin].contains(site),!partial {
+            let publisher=SetCatalog.press(local["出版社"] ?? "")
+            let samePublisher=publisher.count>=2 && publisher==SetCatalog.press(m["出版社"] ?? "")
+            let year=String(local["出版日期",default:""].prefix(4))
+            let sameYear=year.count==4 && year==String(m["出版日期",default:""].prefix(4))
+            let credit=firstCredit(local["作者"])
+            let sameWriter=credit.count>=2 && credit==firstCredit(m["作者"])
+            if isbn,samePublisher,sameYear,sameWriter,expected.volumes==candidate.volumes,
+               a==b || closeTitle(a,b) {return "台湾 ISBN、责任者、出版社及出版年吻合"}
+            if !a.isEmpty,a==b,samePublisher,sameYear,(author || sameWriter),other != nil,
+               (expected.edition ?? "1")==(candidate.edition ?? "1"),local["版本说明"]==m["版本说明"],
+               date || local["出版日期"]?.count==4 {
+                return "台湾题名、分册、责任者与出版项互证"
+            }
+        }
         if site == .taiwan,isbn,date,!partial,expected.volumes.isEmpty,candidate.volumes.isEmpty {
             let raw=local["书名",default:""]
             let seriesTitle=raw.replacingOccurrences(of:#"^\d{1,3}\s+"#,with:"",options:.regularExpression)
@@ -331,7 +353,7 @@ struct CatalogAudit {
         let site:CatalogSource,term:String,edition:[String]
         init(site:CatalogSource,term:String,fields:CatalogRecord.Fields) {
             self.site=site;self.term=term
-            edition=["书名","数字版次","版本说明","出版日期","ISBN","SS号","DX号"].map{fields[$0,default:""]}
+            edition=["书名","作者","出版社","数字版次","版本说明","出版日期","ISBN","SS号","DX号"].map{fields[$0,default:""]}
         }
     }
     private var cache=[Key:CatalogHits]()
@@ -367,6 +389,12 @@ struct CatalogAudit {
                 return hit
             }
             let hit:CatalogHits
+            if let (expected,task)=ahead,expected.site==site,expected != key {
+                // An earlier provider may have supplied an ISBN while a title
+                // lookup occupied this same WebKit controller. Release it first.
+                ahead=nil;task.cancel();_=await task.result
+                try Task.checkCancellation()
+            }
             if let (expected,task)=ahead,expected==key {
                 ahead=nil
                 hit=try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
@@ -377,8 +405,17 @@ struct CatalogAudit {
             if reusable,!hit.records.isEmpty,!hit.partial,cache.count<128 {cache[key]=hit}
             return hit
         }
+        // A Taiwanese title is already in the local draft. Prefetch one independent public
+        // catalogue when no ISBN is available, then consume in source priority order.
+        if parallel,choice == .automatic,region == .taiwan,query==nil,CatalogRecord.isbn(fields["ISBN"])==nil,
+           let term=CatalogHits.terms(fields).first,let second=order.dropFirst().first(where:{!paused($0) && !$0.duxiu && $0 != .open}),
+           !paused(order[0]) {
+            let key=Key(site:second,term:term,fields:fields)
+            if cache[key]==nil {ahead=(key,Task { @MainActor in try await request(second,fields,nil){_ in} })}
+        }
         for (i,site) in order.enumerated() {
             try Task.checkCancellation()
+            if region == .taiwan,choice == .automatic,site == .open,CatalogRecord.isbn(fields["ISBN"]) == nil,CatalogRecord.isbn(check.values["ISBN"]) == nil {continue}
             if choice == .automatic,paused(site) {
                 check.steps.append(site.rawValue+(unavailable.contains(site) ? " 本轮暂停":" 暂时连接失败，稍后恢复"))
                 continue
@@ -438,7 +475,7 @@ struct CatalogAudit {
                     (transient && !site.duxiu) {
                     let key=TimeoutKey(site:site,region:region)
                     timeouts[key,default:0]+=1
-                    if timeouts[key,default:0]>=2 {retryAfter[key]=clock().addingTimeInterval(60)}
+                    if timeouts[key,default:0]>=2 {retryAfter[key]=clock().addingTimeInterval(region == .taiwan ? 180:60)}
                 } else if error is SiteBrowser.AccessIssue || error is URLError || (site.duxiu && choice == .automatic) {
                     unavailable.insert(site)
                 }

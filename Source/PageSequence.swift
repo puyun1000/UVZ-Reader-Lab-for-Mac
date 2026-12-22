@@ -25,7 +25,7 @@ struct PageSequence {
         for id in order {
             guard let group=keys[id]?.group else {continue}
             if (group != 5 || previous != 5) && PageKey.prefixes.indices.contains(group) {marks[id]=group}
-            previous=group
+            if !PageKey.supplements.contains(group) {previous=group}
         }
         unnumbered.removeAll()
     }
@@ -40,7 +40,7 @@ struct PageSequence {
         for id in order {
             let category=marks[id] ?? (mode == .inPlace ? previous:5)
             guard PageKey.prefixes.indices.contains(category) else {throw ReaderFailure("页面类型无法编号。")}
-            previous=category
+            if !PageKey.supplements.contains(category) {previous=category}
             // cov001 is the front. Further cov marks share the back
             // cover counter with explicit back-cover marks.
             let group=category == 0 && frontSeen ? 7:category
@@ -57,8 +57,28 @@ struct PageSequence {
     }
     private mutating func sortByKey() {
         let old=order
-        order.sort {keys[$0]! < keys[$1]!}
+        // Keep each run of unpaginated leaves attached to the preceding
+        // physical page. Leading leaves stay at the beginning.
+        var normal=[Int](),extras=[Int:[Int]](),leading=[Int]()
+        for id in order {
+            if keys[id]?.isSupplement==true {
+                if let prior=normal.last {extras[prior,default:[]].append(id)}
+                else {leading.append(id)}
+            } else {normal.append(id)}
+        }
+        normal.sort {keys[$0]! < keys[$1]!}
+        order=leading
+        for id in normal {order.append(id);if let run=extras[id] {order+=run}}
+        refreshSupplements()
         if order != old {remapGaps(from:old)}
+    }
+    private mutating func refreshSupplements() {
+        var counts=[Int:Int]()
+        for id in order {
+            guard let k=keys[id],k.isSupplement else {continue}
+            counts[k.group,default:0]+=1
+            keys[id]=Self.key(k.group,counts[k.group]!)
+        }
     }
     private mutating func remapGaps(from old:[Int]) {
         guard !gaps.isEmpty else {return}
@@ -155,10 +175,12 @@ struct PageSequence {
     mutating func move(_ selected:Set<Int>,to destination:Int) throws {
         let picked=order.filter(selected.contains)
         guard !picked.isEmpty,destination>=0,destination<=order.count-picked.count else {throw ReaderFailure("请输入移动后首张所在的有效物理页。")}
-        let old=order,layout=order.map {keys[$0]!}
+        let old=order,layout=order.map {keys[$0]!}.filter{!$0.isSupplement}
         order.removeAll(where:selected.contains)
         order.insert(contentsOf:picked,at:destination)
-        for (id,k) in zip(order,layout) {keys[id]=k}
+        let regular=order.filter{keys[$0]?.isSupplement != true}
+        for (id,k) in zip(regular,layout) {keys[id]=k}
+        refreshSupplements()
         remapGaps(from:old)
         if !needsNumbering {useCurrentTypes()}
     }

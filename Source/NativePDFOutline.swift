@@ -320,7 +320,8 @@ enum NativePDFOutline {
     private static func information(_ attributes: [AnyHashable: Any], in pdf: Source) throws -> Data {
         // Keep unedited Info values as PDF objects (names, dates, references,
         // arrays, etc.). PDFKit exposes names such as Trapped as plain strings.
-        let managed=Set(NativeDocumentMetadata.mapping.values).union([NativeDocumentMetadata.key])
+        var managed=Set(NativeDocumentMetadata.mapping.values).union([NativeDocumentMetadata.key])
+        if attributes[PDFDocumentAttribute(rawValue:LooseBook.mapKey)] != nil {managed.insert(LooseBook.mapKey)}
         var infoFields:[String:Data]=[:]
         if let old=pdf.trailer["Info"],old != Data("null".utf8) {
             infoFields=try dict(old.starts(with:Data("<<".utf8)) ? old:pdf.object(ref(old)).value)

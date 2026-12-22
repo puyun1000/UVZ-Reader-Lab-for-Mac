@@ -101,11 +101,17 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             tool("删除","trash",modify,3)])
         tools.isHidden = !extended;tools.spacing=7
         let types=NSStackView();types.spacing=5
+        let extras=NSStackView();extras.spacing=5;extras.isHidden = !extended
+        extras.addArrangedSubview(CenteredTextField(labelWithString:"不占页码"))
         for g in PageKey.readingOrder {
             let b=button(PageKey.titles[g],#selector(setType(_:)))
             b.tag=g;b.setButtonType(.pushOnPushOff)
             b.toolTip="标记为"+PageKey.titles[g]+" · "+PageSequence.key(g,g==7 ? 2:1).name
-            typeButtons[g]=b;types.addArrangedSubview(b)
+            typeButtons[g]=b
+            if PageKey.supplements.contains(g) {
+                b.toolTip="仅标记所选图像，另行计数。重排时紧跟前一张原页，不占用正文页号。"
+                extras.addArrangedSubview(b)
+            } else {types.addArrangedSubview(b)}
         }
         types.addArrangedSubview(NSView())
         let clear=button("留空",#selector(setType(_:)));clear.tag = -1;clear.toolTip="清除选中行的类型标记"
@@ -125,7 +131,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         configure(findingTable,columns:[("finding","检查结果（疑似问题须核对原图）",1120)])
         let issues = NSScrollView(); issues.documentView = findingTable; issues.hasVerticalScroller = true; issues.hasHorizontalScroller = true; issues.borderType = .bezelBorder; issues.heightAnchor.constraint(equalToConstant:102).isActive = true
         scanButton.target = self; scanButton.action = #selector(startScan); scanButton.bezelStyle = .rounded
-        let checking = NSStackView(views:[scanButton,button("采用所选建议",#selector(useFinding)),CenteredTextField(labelWithString:"文件仅在点击“应用页面修改”后写入。"),NSView()]); checking.spacing = 8
+        let checking = NSStackView(views:[scanButton,button("采用所选建议",#selector(useFinding)),NSView(),extras]); checking.spacing = 8
         backup.state = AppSettings().backups ? .on : .off; preserveDates.state = AppSettings().preserveFileDates ? .on : .off
         saveButton.target = self; saveButton.action = #selector(applyChanges); saveButton.bezelStyle = .rounded
         let close = button("关闭",#selector(closeWindow)); close.keyEquivalent = "\u{1b}"
@@ -236,8 +242,8 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard !closed,!isSaving,let id=ids.first,let key=sequence.keys[id] else {folio.stringValue="";refreshTypes();return}
         physicalField.integerValue=(positions[id] ?? id)+1
         refreshTypes();numberField.integerValue=key.number
-        let snapshot=sequence,needsReading=id>=0 && folios[id]==nil
-        folio.stringValue=id<0 ? "新增页":(folios[id].map{"印刷页 \($0)"} ?? "核对中…")
+        let snapshot=sequence,needsReading = !key.isSupplement && id>=0 && folios[id]==nil
+        folio.stringValue=key.isSupplement ? "不占页码" : id<0 ? "新增页":(folios[id].map{"印刷页 \($0)"} ?? "核对中…")
         folio.toolTip="按页面图像识别的印刷页码。页序和类型调整只改变逻辑编号。"
         previewQueue.addOperation { [weak self,book] in
             let image=try? snapshot.inserts[id].map{try snapshot.blank($0)} ?? book.pageImage(at:id)
@@ -396,6 +402,10 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         message.textColor = .secondaryLabelColor
         if sequence.needsNumbering {
             saveButton.isEnabled=false
+            if extended,selected.contains(where:{PageKey.supplements.contains(sequence.marks[$0] ?? -1)}) {
+                message.stringValue="无页码图像只标记所选行。保留原书位置请选“仅编号”，确认页序和正文起号后再应用。"
+                return
+            }
             message.stringValue=extended ? "已标记 \(sequence.marks.count) 页 · 全书 \(sequence.order.count) 页。请选择编号方式，或用“选页设号”单独修改选中页。":"标记后请点击“选页设号”。"
             return
         }

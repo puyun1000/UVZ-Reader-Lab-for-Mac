@@ -21,8 +21,8 @@ import AppKit
     }
     func webView(_ webView:WKWebView,didFinish navigation: WKNavigation!) {
         if index==fixtures.count {
-            web.callAsyncJavaScript(LoginPage.fillLibraryLogin,arguments:["username":"placeholder","secret":"placeholder"],in:nil,in:.defaultClient){result in
-                guard (try? result.get()) as? Bool == (self.formIndex==0) else {print("Login fixture",self.formIndex);exit(1)}
+            web.callAsyncJavaScript(LoginPage.fillLibraryLogin,arguments:["username":"placeholder","secret":"placeholder","automatic":self.formIndex != 0],in:nil,in:.defaultClient){result in
+                guard (try? result.get()) as? Bool == (self.formIndex==0 || self.formIndex==4) else {print("Login fixture",self.formIndex);exit(1)}
                 self.formIndex+=1;self.nextPage()
             }
             return
@@ -73,7 +73,7 @@ import AppKit
     func nextPage(){
         guard index<fixtures.count else {
             let controls="<input type='text'><input type='password'>"
-            let samples=[("www.zjlib.cn",controls),("example.org",controls),("www.zjlib.cn",controls+controls),("www.zjlib.cn","<form action='https://example.org/'>"+controls+"</form>")]
+            let samples=[("www.zjlib.cn",controls),("example.org",controls),("www.zjlib.cn",controls+controls),("www.zjlib.cn","<form action='https://example.org/'>"+controls+"</form>"),("www.zjlib.cn",controls),("www.zjlib.cn","<input value=\"partial\" type=\"text\"><input type=\"password\">")]
             if formIndex>=samples.count {exit(0)}
             let f=samples[formIndex]
             web.loadHTMLString(f.1,baseURL:URL(string:"https://"+f.0+"/")!)

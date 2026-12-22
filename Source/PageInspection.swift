@@ -25,7 +25,7 @@ enum PageInspection {
         }
         guard book.usesPDGNumbering else { return [] }
         var result: [PageFinding] = []
-        for group in PageKey.titles.indices {
+        for group in PageKey.titles.indices where !PageKey.supplements.contains(group) {
             let indices = book.pages.indices.filter { book.pages[$0].key.group == group }
             let grouped = Dictionary(grouping:indices,by:{ book.pages[$0].number })
             let numbers = grouped.keys.sorted()
@@ -149,7 +149,8 @@ enum PageInspection {
     }
     /// Compare successive printed folios, not their offset from the file's first
     /// page. A front matter offset alone is not evidence of missing paper.
-    static func discontinuities(_ values:[Int?]) -> [PageFinding] {
+    static func discontinuities(_ values:[Int?],physical:[Int]?=nil) -> [PageFinding] {
+        func leaf(_ i:Int)->Int {(physical?[i] ?? i)+1}
         var result=[PageFinding](),previous:(Int,Int)?
         // An isolated error surrounded by the same folio offset is not a gap.
         func supported(_ i:Int,_ n:Int,_ direction:Int)->Bool {
@@ -176,7 +177,7 @@ enum PageInspection {
                 let left=supported(j,old,-1),right=supported(i,n,1)
                 guard left && right else {
                     if left || right {
-                        result.append(PageFinding(id:"uncertain:\(i)",text:"页码跳变，证据不足 · 物理第 \(j+1)、\(i+1) 页读数 \(old)、\(n)，请对照原图。",page:i+1,suggestedGroup:nil,suggestedNumber:nil,referencePage:j+1))
+                        result.append(PageFinding(id:"uncertain:\(i)",text:"页码跳变，证据不足 · 物理第 \(leaf(j))、\(leaf(i)) 页读数 \(old)、\(n)，请对照原图。",page:leaf(i),suggestedGroup:nil,suggestedNumber:nil,referencePage:leaf(j)))
                     }
                     continue
                 }
@@ -184,7 +185,7 @@ enum PageInspection {
             } else if n==old {issue="疑似重复页"}
             else if supported(j,old,-1) && supported(i,n,1) {issue="疑似错序或重新起算"}
             else {continue}
-            result.append(PageFinding(id:"folio:\(i)",text:"\(issue) · 物理第 \(j+1)、\(i+1) 页印刷页码为 \(old)、\(n)，请核对原页。",page:i+1,suggestedGroup:nil,suggestedNumber:nil,referencePage:j+1))
+            result.append(PageFinding(id:"folio:\(i)",text:"\(issue) · 物理第 \(leaf(j))、\(leaf(i)) 页印刷页码为 \(old)、\(n)，请核对原页。",page:leaf(i),suggestedGroup:nil,suggestedNumber:nil,referencePage:leaf(j)))
         }
         return result
     }
@@ -286,6 +287,7 @@ enum PageInspection {
         for i in book.pages.indices {
             if cancelled() {return result}
             progress(i,book.pages.count)
+            if book.pages[i].key.isSupplement {numbers.append(nil);continue}
             do {numbers.append(try autoreleasepool {try printed(book,index:i)})}
             catch {
                 numbers.append(nil)
@@ -297,11 +299,13 @@ enum PageInspection {
             result.append(PageFinding(id:"readings",text:numbers.map{$0.map(String.init) ?? "-"}.joined(separator:","),page:nil,suggestedGroup:nil,suggestedNumber:nil))
         }
         let found=numbers.compactMap{$0}.count
-        if found*2<numbers.count {
+        let physical=numbers.indices.filter{!book.pages[$0].key.isSupplement}
+        let logical=physical.map{numbers[$0]}
+        if found*2<logical.count {
             result.insert(PageFinding(id:"low-coverage",text:"页码证据不足 · 不足半数页面有读数，未提示缺页也不能认定完整。",page:nil,suggestedGroup:nil,suggestedNumber:nil),at:0)
         }
-        result+=discontinuities(numbers)
-        let inferred=numbers.indices.filter{implied(numbers,$0) != nil}.count
+        result+=discontinuities(logical,physical:physical)
+        let inferred=logical.indices.filter{implied(logical,$0) != nil}.count
         if inferred>0 {
             result.append(PageFinding(id:"unprinted",text:"有 \(inferred) 页未读到页码，但前后读数连续。可能是扉页、章首页或插图，没有据此判定缺页。",page:nil,suggestedGroup:nil,suggestedNumber:nil))
         }

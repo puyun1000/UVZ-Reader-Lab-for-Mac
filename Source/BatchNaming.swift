@@ -129,6 +129,18 @@ enum BatchNaming {
             values["SS号"]=ss
             if let i=parts.firstIndex(of:ss) { parts.remove(at:i) }
         }
+        // Library exports may use year-credit.title.imprint or year-title.credit.imprint.
+        if parts.count==1,let fields=BookMetadata.captures(#"^((?:19|20)\d\d)[-－]([^.]{2,72})\.([^.]{2,72})\.(三民[書书]局(?:股份有限公司)?)(?:\.民[國国])?$"#,parts[0]).first {
+            func credit(_ s:String)->Bool {s.range(of:"(譯|译|著|編|编|釋|释|校閱|校阅|注)$",options:.regularExpression) != nil}
+            let a=fields[1],b=fields[2]
+            if credit(a) != credit(b) || a.hasPrefix("新譯") != b.hasPrefix("新譯") {
+                let firstAuthor=credit(a) != credit(b) ? credit(a):b.hasPrefix("新譯")
+                let name=firstAuthor ? b:a,author=firstAuthor ? a:b
+                values["书名"]=name.replacingOccurrences(of:#"^(.{4,})([上下])$"#,with:"$1（$2）",options:.regularExpression)
+                values["作者"]=author;values["出版社"]=fields[3];values["出版日期"]=fields[0]
+                return values
+            }
+        }
         // Remove an opaque suffix only when paired with a checksum-verified ISBN.
         if parts.count>=3,let tail=parts.last,tail.range(of:"^[a-fA-F0-9]{10,}[Xx]{2,}$",options:.regularExpression) != nil,
            CatalogRecord.isbn(parts[parts.count-2]) != nil {parts.removeLast()}
@@ -144,8 +156,8 @@ enum BatchNaming {
         }
         if parts.count>1,let last=parts.last,
            last.hasSuffix("出版社") || (parts.count==3 && values["出版日期"] != nil &&
-           last.range(of:"(書店|书店|出版公司|書局|书局|有限公司|学系|學系|出版会|出版會|社)$",options:.regularExpression) != nil &&
-           parts[1].range(of:"(著|撰|编|編|译|譯|校|注|作|整理)$",options:.regularExpression) != nil) {
+           last.range(of:"(書店|书店|出版公司|書局|书局|有限公司|博物院|学系|學系|出版会|出版會|社)$",options:.regularExpression) != nil &&
+           parts[1].range(of:"(著|撰|编|編|編輯|编辑|译|譯|校|注|作|整理)$",options:.regularExpression) != nil) {
             values["出版社"] = parts.removeLast()
         }
         if parts.count >= 2, values["出版社"] != nil,values["出版日期"] != nil { values["作者"] = parts.removeLast() }
@@ -345,6 +357,12 @@ enum BatchNaming {
         // Use structured filenames to recover responsibility lines mistaken for titles
         // and lost volume suffixes. Never rewrite an embedded title.
         var draft=proposal.metadata
+        if let press=nameValues["出版社"],SetCatalog.press(press)==SetCatalog.press("三民書局"),
+           let title=nameValues["书名"],let date=nameValues["出版日期"],nameValues["作者"] != nil,
+           draft["书名",default:""].contains(".三民") || CatalogHits.titleKey(title)==CatalogHits.titleKey(draft["书名",default:""]) {
+            if original["书名",default:""].isEmpty,draft["书名",default:""].contains(".三民") {draft["书名"]=title}
+            for key in ["作者","出版社","出版日期"] where draft[key,default:""].isEmpty && !date.isEmpty {draft[key]=nameValues[key]}
+        }
         let guess=draft["书名",default:""]
         if original["书名",default:""].isEmpty,let title=nameValues["书名"],!title.isEmpty,!title.contains("_") {
             let author=nameValues["作者",default:""],press=nameValues["出版社",default:""]

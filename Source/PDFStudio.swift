@@ -7,6 +7,7 @@ struct StudioObject {
     let bounds:CGRect
     let text:String?
     let size:CGFloat
+    var draftSlot:Int?
 }
 struct StudioEdit {
     var remove:Int32?
@@ -20,8 +21,25 @@ struct StudioPage {
     let number:Int
     let bounds:CGRect
     var angle:Int
-    let visible:CGRect
+    var visible:CGRect
+    var slice:String?
+    var group:Int?
+    var folio:Int?
     var changes=[StudioEdit]()
+    var pendingObjects:[StudioObject] {
+        changes.enumerated().compactMap { i,op in
+            guard op.text != nil || op.image != nil else {return nil}
+            return StudioObject(index:op.remove ?? -1,bounds:op.box,text:op.text,size:op.font,draftSlot:i)
+        }
+    }
+    mutating func revise(_ op:StudioEdit,slot:Int?)throws {
+        guard let slot else {changes.append(op);return}
+        guard changes.indices.contains(slot) else {throw ReaderFailure("请重新选择待改对象。")}
+        var replacement=op
+        replacement.remove=changes[slot].remove
+        if replacement.text==nil && replacement.image==nil && replacement.remove==nil {changes.remove(at:slot)}
+        else {changes[slot]=replacement}
+    }
 }
 
 // Only this serial queue calls PDFium. Apply changes to the source objects
@@ -154,9 +172,11 @@ struct StudioBook {
                 }
             }
             files[url]=data
+            let mapKey=PDFDocumentAttribute(rawValue:LooseBook.mapKey)
+            let map=try LooseBook.pageKeys(doc.documentAttributes?[mapKey] as? String,count:doc.pageCount,name:"")
             for i in 0..<doc.pageCount {
                 guard let p=doc.page(at:i) else {throw ReaderFailure("无法读取第 \(i+1) 页。")}
-                added.append(StudioPage(source:url,number:i,bounds:p.bounds(for:.mediaBox),angle:p.rotation,visible:p.bounds(for:.cropBox)))
+                added.append(StudioPage(source:url,number:i,bounds:p.bounds(for:.mediaBox),angle:p.rotation,visible:p.bounds(for:.cropBox),group:map?[i].group,folio:map?[i].number))
             }
         }
         inputs=files;pages.insert(contentsOf:added,at:index)
@@ -177,7 +197,7 @@ struct StudioBook {
         if let first=selection.first?.source,let input=inputs[first],let before=PDFDocument(data:input),
            before.pageCount==selection.count,
            selection.enumerated().allSatisfy({ i,p in
-               p.source==first && p.number==i && before.page(at:i)?.rotation==p.angle
+               p.slice==nil && p.source==first && p.number==i && before.page(at:i)?.rotation==p.angle
            }) {
             let data=try StudioEngine.apply(selection,to:input)
             guard let verified=PDFDocument(data:data),verified.pageCount==before.pageCount,
@@ -202,7 +222,7 @@ struct StudioBook {
             guard try targets(before)==targets(verified) else {throw ReaderFailure("编辑后书签目标发生变化，未写入文件。")}
             return data
         }
-        var docs=[URL:PDFDocument](),lookup=[URL:[Int:PDFPage]](),order=[URL]()
+        var docs=[URL:PDFDocument](),lookup=[URL:[Int:[PDFPage]]](),order=[URL]()
         let result=PDFDocument()
         var blanks=[PDFDocument]()
         var expected=[Int]()
@@ -210,11 +230,18 @@ struct StudioBook {
             let page:PDFPage
             if let u=p.source {
                 if docs[u]==nil {
-                    guard let data=inputs[u],let doc=PDFDocument(data:try StudioEngine.apply(selection.filter{$0.source==u},to:data)) else {throw ReaderFailure("不能打开编辑结果。")}
+                    guard let data=inputs[u],let doc=PDFDocument(data:try StudioEngine.apply(selection.filter{$0.source==u && $0.slice==nil},to:data)) else {throw ReaderFailure("不能打开编辑结果。")}
                     docs[u]=doc;order.append(u)
                 }
-                guard let copy=docs[u]?.page(at:p.number)?.copy() as? PDFPage else {throw ReaderFailure("无法提取页面。")}
-                page=copy;lookup[u,default:[:]][p.number]=page
+                var source=docs[u]
+                if p.slice != nil,!p.changes.isEmpty,let input=inputs[u] {
+                    guard let edited=PDFDocument(data:try StudioEngine.apply([p],to:input)) else {throw ReaderFailure("切分页修改失败。")}
+                    blanks.append(edited);source=edited
+                }
+                guard let copy=source?.page(at:p.number)?.copy() as? PDFPage else {throw ReaderFailure("无法提取页面。")}
+                page=copy
+                if p.slice != nil {page.setBounds(p.visible,for:.cropBox)}
+                lookup[u,default:[:]][p.number,default:[]].append(page)
             } else {
                 guard let blank=PDFDocument(data:try StudioEngine.draw(p.changes,in:p.bounds)),let copy=blank.page(at:0)?.copy() as? PDFPage else {throw ReaderFailure("空白页生成失败。")}
                 blanks.append(blank);page=copy
@@ -222,7 +249,11 @@ struct StudioBook {
             page.rotation=p.angle;result.insert(page,at:result.pageCount)
         }
         let owner=docs[original] ?? order.first.flatMap{docs[$0]}
-        result.documentAttributes=owner?.documentAttributes
+        let key=PDFDocumentAttribute(rawValue:LooseBook.mapKey)
+        var attributes=owner?.documentAttributes ?? [:]
+        let map=Self.numbering(selection)
+        attributes[key]=map
+        result.documentAttributes=attributes
         let root=PDFOutline()
         for u in order {
             guard let doc=docs[u],let old=doc.outlineRoot else {continue}
@@ -232,7 +263,9 @@ struct StudioBook {
                     guard let item=node.child(at:j) else {continue}
                     let copy=PDFOutline();copy.label=item.label
                     let dest=item.destination ?? (item.action as? PDFActionGoTo)?.destination
-                    if let dest,let src=dest.page,let dst=lookup[u]?[doc.index(for:src)] {
+                    if let dest,let src=dest.page,let choices=lookup[u]?[doc.index(for:src)],let first=choices.first {
+                        // Read XYZ coordinates in original PDF space, including rotated pages.
+                        let dst=choices.first { $0.bounds(for:.cropBox).insetBy(dx:-0.1,dy:-0.1).contains(dest.point) } ?? first
                         let d=PDFDestination(page:dst,at:dest.point);d.zoom=dest.zoom;copy.destination=d
                         expected.append(result.index(for:dst))
                     }
@@ -246,21 +279,26 @@ struct StudioBook {
         guard var data=result.dataRepresentation(),var check=PDFDocument(data:data) else {throw ReaderFailure("输出文件无法回读。")}
         // PDFKit may omit non-standard Info keys during page assembly. Recover
         // managed fields without rendering pages or changing the new outline.
-        if let owner,NativeDocumentMetadata.pdfValues(check) != NativeDocumentMetadata.pdfValues(owner) {
+        if let owner,NativeDocumentMetadata.pdfValues(check) != NativeDocumentMetadata.pdfValues(owner) || map != nil {
             let temp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:false)
             defer {try? FileManager.default.removeItem(at:temp)}
             let input=temp.appendingPathComponent("input.pdf"),output=temp.appendingPathComponent("output.pdf")
             try data.write(to:input)
-            try NativePDFOutline.writeInformation(owner.documentAttributes ?? [:],from:input,to:output)
-            data=try Data(contentsOf:output)
+            try NativePDFOutline.writeInformation(attributes,from:input,to:output)
+            if let map {
+                let labeled=temp.appendingPathComponent("labeled.pdf")
+                try NativePDFOutline.arrange(Array(selection.indices),inserts:[:],map:map,source:output,target:labeled)
+                data=try Data(contentsOf:labeled)
+            } else {data=try Data(contentsOf:output)}
             guard let verified=PDFDocument(data:data),NativeDocumentMetadata.pdfValues(verified)==NativeDocumentMetadata.pdfValues(owner)
             else {throw ReaderFailure("图书信息校验失败，未写入文件。")}
             check=verified
         }
-        guard check.pageCount==selection.count else {throw ReaderFailure("页数校验失败。")}
+        guard map == (check.documentAttributes?[key] as? String),check.pageCount==selection.count else {throw ReaderFailure("页数校验失败。")}
         for (i,p) in selection.enumerated() {
             guard let read=check.page(at:i),read.rotation==p.angle,
+                  abs(read.bounds(for:.cropBox).minX-p.visible.minX)<0.1,abs(read.bounds(for:.cropBox).minY-p.visible.minY)<0.1,
                   abs(read.bounds(for:.cropBox).height-p.visible.height)<0.1,
                   abs(read.bounds(for:.cropBox).width-p.visible.width)<0.1,abs(read.bounds(for:.mediaBox).width-p.bounds.width)<0.1,abs(read.bounds(for:.mediaBox).height-p.bounds.height)<0.1 else {throw ReaderFailure("第 \(i+1) 页尺寸或方向校验失败。")}
         }
@@ -314,6 +352,7 @@ private final class StudioView:PDFView {
 
 final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewDataSource {
     let window=ChineseWindow(contentRect:NSRect(x:0,y:0,width:1080,height:730),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+    private var spreadReview:SpreadReview?
     private var book:StudioBook
     private var past=[StudioBook](),future=[StudioBook]()
     private let table=NSTableView(),view=StudioView(),status=NSTextField(labelWithString:"")
@@ -366,14 +405,14 @@ final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewD
             return stack((i..<min(i+2,5)).flatMap{[NSTextField(labelWithString:names[$0]),numbers[$0]]})
         }
         for field in numbers {field.widthAnchor.constraint(equalToConstant:74).isActive=true}
-        let note=NSTextField(wrappingLabelWithString:"点选页面上的原文字或图片可替换。点击空处定位新增内容。坐标以未旋转可见区域左下为基准，单位为点。")
+        let note=NSTextField(wrappingLabelWithString:"点选原对象或草稿可再次编辑。点击空处定位新增内容。坐标以未旋转可见区域左下为基准，单位为点。")
         note.textColor = .secondaryLabelColor;note.font = .systemFont(ofSize:12)
         let inspector=stack([heading("编辑图文"),object,note,line(0),line(2),line(4),area,
            stack([button("添加文字",#selector(addText)),button("替换文字",#selector(replaceText))]),
            stack([button("添加图像…",#selector(addImage)),button("替换图像…",#selector(replaceImage))]),
-           button("移除所选对象",#selector(removeObject)),NSView(),
+           stack([button("应用位置",#selector(reposition)),button("移除所选对象",#selector(removeObject))]),NSView(),
            heading("导出页面"),stack([button("提取选页…",#selector(extract)),button("拆分文档…",#selector(split))])],vertical:true)
-        let bar=stack([button("合并…",#selector(merge)),button("插入 PDF…",#selector(insert)),button("空白页",#selector(blank)),button("移动…",#selector(move)),button("左转",#selector(left)),button("右转",#selector(right)),button("删除选页",#selector(deletePages)),NSView(),button("撤销",#selector(undo)),button("重做",#selector(redo))])
+        let bar=stack([button("拼页切分…",#selector(spreads)),button("合并…",#selector(merge)),button("插入 PDF…",#selector(insert)),button("空白页",#selector(blank)),button("移动…",#selector(move)),button("左转",#selector(left)),button("右转",#selector(right)),button("删除选页",#selector(deletePages)),NSView(),button("撤销",#selector(undo)),button("重做",#selector(redo))])
         let body=stack([list,view,inspector]);body.alignment = .height
         status.lineBreakMode = .byTruncatingTail;status.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         let bottom=stack([status,NSView(),button("保存",#selector(save)),button("另存为…",#selector(saveAs))])
@@ -387,6 +426,7 @@ final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewD
     func tableView(_ t:NSTableView,viewFor c:NSTableColumn?,row:Int)->NSView? {
         let p=book.pages[row]
         let label=NSTextField(labelWithString:"\(row+1)   "+(p.source==nil ? "空白页":"原 \(p.number+1)")+"  \(p.angle)°"+(p.changes.isEmpty ? "":"  •"))
+        if let tag=p.slice {label.stringValue+=" · "+tag}
         label.toolTip=p.source?.lastPathComponent;return label
     }
     private var reloading=false
@@ -416,17 +456,22 @@ final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewD
                 guard let doc=PDFDocument(data:try StudioEngine.apply([p],to:data)),let page=doc.page(at:p.number) else {throw ReaderFailure("无法预览。")}
                 let preview=PDFDocument()
                 guard let copy=page.copy() as? PDFPage else {throw ReaderFailure("页面复制失败。")}
+                if p.slice != nil {copy.setBounds(p.visible,for:.cropBox)}
                 copy.rotation=p.angle;preview.insert(copy,at:0);return (preview,list)
             }
             DispatchQueue.main.async {
                 guard let self,self.generation==ticket,!self.busy else {return}
                 do {
-                    let (doc,items)=try result.get()
+                    let (doc,originals)=try result.get()
+                    let items=originals+p.pendingObjects
                     self.view.document=doc
                     if let page=doc.page(at:0){self.view.go(to:page)}
                     self.view.autoScales=true;self.objects=items
                     self.object.addItem(withTitle:"新增图文")
-                    for x in items {self.object.addItem(withTitle:"\(x.index+1) · "+String((x.text ?? "图片").prefix(18)))}
+                    for x in items {
+                        let tag=x.draftSlot.map{"草稿 \($0+1)"} ?? String(x.index+1)
+                        self.object.addItem(withTitle:tag+" · "+String((x.text ?? "图片").prefix(18)))
+                    }
                     self.selectObject()
                 }catch {self.status.stringValue=error.localizedDescription}
             }
@@ -454,11 +499,12 @@ final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewD
         let margin=min(24,region.width/10)
         let rect=x?.bounds.intersection(region) ?? CGRect(x:region.minX+margin,y:region.midY,width:region.width-margin*2,height:min(region.height/2,60))
         let size=x?.size ?? 14
-        let height=x?.text==nil ? rect.height:max(rect.height+5,size*1.5)
+        let height=x?.text==nil || x?.draftSlot != nil ? rect.height:max(rect.height+5,size*1.5)
         let bottom=max(region.minY,min(region.maxY-height,rect.minY-(height-rect.height)/2))
-        let width=min(region.maxX-rect.minX,rect.width+(x?.text==nil ? 0:6))
+        let width=min(region.maxX-rect.minX,rect.width+(x?.text==nil || x?.draftSlot != nil ? 0:6))
         for (i,n) in [rect.minX-region.minX,bottom-region.minY,width,height,size].enumerated(){numbers[i].stringValue=String(format:"%.2f",n)}
         text.string=x?.text ?? ""
+        buttons.first{$0.title=="应用位置"}?.isEnabled=x?.draftSlot != nil
         for button in buttons where ["替换文字","替换图像…","移除所选对象"].contains(button.title){
             button.isEnabled=x != nil && (button.title=="移除所选对象" || (button.title=="替换文字")==(x?.text != nil))
         }
@@ -485,10 +531,14 @@ final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewD
     }
     private func edit(_ type:String,replace:Bool) {
         guard view.document != nil,!replace || target != nil else {return}
+        if replace,book.pages[current].slice != nil,let target,!book.pages[current].visible.insetBy(dx:-0.1,dy:-0.1).contains(target.bounds) {
+            status.stringValue="此对象跨过切线，请在切分前修改原页或添加局部图文。";return
+        }
         let v=numbers.map{Double($0.stringValue) ?? .nan}
         let visible=book.pages[current].visible
         let box=CGRect(x:visible.minX+v[0],y:visible.minY+v[1],width:v[2],height:v[3])
-        var op=StudioEdit(remove:replace ? target?.index:nil,box:box)
+        let slot=replace ? target?.draftSlot:nil
+        var op=StudioEdit(remove:replace && slot==nil ? target?.index:nil,box:box)
         if type != "" {
             guard v.prefix(4).allSatisfy({$0.isFinite}),v[2]>0,v[3]>0,visible.insetBy(dx:-0.1,dy:-0.1).contains(box) else {status.stringValue="请检查位置与宽高，图文应在页面内。";return}
             if type=="文字" {
@@ -504,7 +554,22 @@ final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewD
         change { value in
             let page=value.pages[current]
             _=try StudioEngine.draw([op],in:page.bounds)
-            value.pages[current].changes.append(op)
+            try value.pages[current].revise(op,slot:slot)
+        }
+    }
+    @objc private func reposition(){
+        guard let slot=target?.draftSlot,book.pages[current].changes.indices.contains(slot) else {return}
+        let v=numbers.prefix(4).map{Double($0.stringValue) ?? .nan}
+        let region=book.pages[current].visible
+        let box=CGRect(x:region.minX+v[0],y:region.minY+v[1],width:v[2],height:v[3])
+        guard v.allSatisfy({$0.isFinite}),v[2]>0,v[3]>0,region.insetBy(dx:-0.1,dy:-0.1).contains(box) else {
+            status.stringValue="调整位置与尺寸时请勿超出可见范围。";return
+        }
+        change { value in
+            var op=value.pages[current].changes[slot]
+            op.box=box
+            _=try StudioEngine.draw([op],in:value.pages[current].bounds)
+            try value.pages[current].revise(op,slot:slot)
         }
     }
     @objc private func addText(){edit("文字",replace:false)}
@@ -516,6 +581,25 @@ final class PDFStudio:NSObject,NSWindowDelegate,NSTableViewDelegate,NSTableViewD
         let panel=NSOpenPanel();panel.allowedContentTypes=[.pdf];panel.allowsMultipleSelection=true
         guard panel.runModal() == .OK else {return}
         change([i]){try $0.insert(panel.urls,at:i)}
+    }
+    @objc private func spreads() {
+        if let review=spreadReview {review.window.makeKeyAndOrderFront(nil);return}
+        guard !busy else {return}
+        let review=SpreadReview(book,selection:selection)
+        spreadReview=review
+        busy=true;buttons.forEach{$0.isEnabled=false};table.isEnabled=false
+        review.finish={ [weak self] result in
+            guard let self else {return}
+            self.spreadReview=nil;self.busy=false
+            self.buttons.forEach{$0.isEnabled=true};self.table.isEnabled=true
+            if let updated=result {
+                let old=self.book.pages[self.current]
+                let i=updated.pages.firstIndex{$0.source==old.source && $0.number==old.number} ?? 0
+                self.change(IndexSet(integer:i)){$0=updated}
+                self.status.stringValue="已切分为 \(updated.pages.count) 页，可撤销。请核对后保存或另存。"
+            } else {self.preview()}
+        }
+        review.start(on:window)
     }
     @objc private func merge(){include(at:book.pages.count)}
     @objc private func insert(){include(at:current+1)}

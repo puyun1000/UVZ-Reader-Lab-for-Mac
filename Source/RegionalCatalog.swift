@@ -16,7 +16,7 @@ enum PublicationRegion:String,CaseIterable {
     var publishers:String {
         switch self {
         case .mainland:return "人民出版社|中国社会科学出版社|中西书局|中華書局北京|中国.*出版社|二十一世纪出版社|中信出版社|中国藏学出版社"
-        case .taiwan:return "國立臺灣|聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|三民书局|中央研究院|商周出版|臺灣商務"
+        case .taiwan:return "國立臺灣|國立故宮博物院|新文豐出版|秀威資訊|國立清華大學出版社|聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|三民书局|中央研究院|商周出版|臺灣商務"
         case .hongKong:return "香港|中文大學出版社|牛津大學出版社（港|三聯書店（香港"
         case .japan:return "東洋文庫|春秋社|平楽寺書店|平樂寺書店|岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
         case .uk:return "british library publishing|london university press"
@@ -51,7 +51,7 @@ enum PublicationRegion:String,CaseIterable {
 
 enum CatalogSource:String,CaseIterable {
     case automatic="按出版地",zhejiang="读秀 · 浙图",direct="读秀 · 官网",carsi="读秀 · CARSI",nlc="国家图书馆",douban="豆瓣读书",kong="孔夫子旧书网"
-    case taiwan="台湾国图 ISBN",primo="台湾国图馆藏",hk="香港公共图书馆",hkall="香港高校联合目录",ndl="日本国会图书馆",loc="美国国会图书馆",open="Open Library"
+    case sanmin="三民书局",taiwan="台湾国图 ISBN",primo="台湾国图馆藏",hk="香港公共图书馆",hkall="香港高校联合目录",ndl="日本国会图书馆",loc="美国国会图书馆",open="Open Library"
     var duxiu:Bool {self == .zhejiang || self == .direct || self == .carsi}
     static func recommendation(_ fields:CatalogRecord.Fields)->(CatalogSource?,String) {
         let (region,note)=PublicationRegion.infer(fields)
@@ -78,6 +78,7 @@ enum CatalogSource:String,CaseIterable {
         case .nlc:base="https://meta.nlc.cn/v2/search";items=[("q",term),("searchWay",CatalogRecord.isbn(term)==nil ? "TIT":"ISB")]
         case .douban:base="https://search.douban.com/book/subject_search";items=[("search_text",term)]
         case .kong:base="https://search.kongfz.com/product/";items=[("keyword",term),("actionPath","keyword")]
+        case .sanmin:base="https://www.sanmin.com.tw/search";items=[("k",term)]
         case .taiwan:base="https://isbn.ncl.edu.tw/NEW_ISBNNet/";items=[]
         case .primo:base="https://ncltw.primo.exlibrisgroup.com/nde/search";items=[("vid","886NCL_INST:LIB"),("lang","zh-tw"),("query","any,contains,"+term)]
         case .hkall:base="https://julac-cuhk.primo.exlibrisgroup.com/discovery/search";items=[("vid","852JULAC_CUHK:CUHK"),("tab","HKALL"),("search_scope","DiscoveryNetwork"),("lang","zh-tw"),("query","any,contains,"+term)]
@@ -145,6 +146,7 @@ extension CatalogSource {
         if selected.duxiu {
             return try await CatalogBrowser.shared.search(fields,on:parent,query:query,source:selected,allowSkip:allowSkip,progress:progress)
         }
+        if selected == .sanmin {return try await SanminCatalog.search(lookupTerm,fields)}
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
             return try await Self.openLibrary(isbn)
         }
@@ -295,7 +297,14 @@ enum SitePage {
         put('出版地',next('出版地')?.replace(/[\[\]:：]/g,''));put('出版社',next('出版者')?.replace(/,$/,''));
         put('出版日期',next('出版年份')?.match(/\d{4}/)?.[0]);put('ISBN',isbn(next('標準號碼')));
         put('页数',pages(next('著錄')));put('丛书名',next('叢書名'));
-      }else if(host==='isbn.ncl.edu.tw' && path.endsWith('/main_DisplayRecord.php')){
+      }else if(host==='www.sanmin.com.tw' && path.includes('/product/index/')){
+        put('书名',document.querySelector('h1')?.innerText?.replace(/[（(](平|精)[）)]$/,''));
+        for(const node of document.querySelectorAll('li.ga h3')){
+          const [key,value]=node.innerText.split('：');
+          const field={'ISBN13':'ISBN','出版社':'出版社','作者':'作者','出版日':'出版日期'}[key];
+          if(field && value)put(field,value);
+        }
+      }else if(host==='isbn.ncl.edu.tw'  && path.endsWith('/main_DisplayRecord.php')){
         const detail=text.split('顯示書目資料').pop();
         const cols=detail.split('\n').map(l=>l.split('\t').map(clean).filter(Boolean));
         const field=k=>cols.find(c=>c[0]===k)?.[1];
@@ -722,7 +731,7 @@ enum SetCatalog {
             .trimmingCharacters(in:.whitespaces)
     }
     static func query(_ term:String,_ site:CatalogSource)->String {
-        guard CatalogRecord.isbn(term)==nil,[.taiwan,.primo,.ndl].contains(site) else {return term}
+        guard CatalogRecord.isbn(term)==nil,[.taiwan,.primo,.ndl,.sanmin].contains(site) else {return term}
         let title=base(term)
         guard title.count>=2 else {return term}
         if site == .ndl {return title.components(separatedBy:":").first ?? title}
@@ -730,6 +739,8 @@ enum SetCatalog {
     }
     static func press(_ raw:String)->String {
         let normalized=CatalogPart.normalize(raw).replacingOccurrences(of:"(?:股份)?有限公司$",with:"",options:.regularExpression)
+        if ["联经","联经出版","联经出版事业","联经出版公司"].contains(normalized) {return "联经出版事业"}
+        if ["台大出版中心","台湾大学出版中心","国立台湾大学出版中心"].contains(normalized) {return "国立台湾大学出版中心"}
         return normalized=="三民" ? "三民书局":normalized
     }
     // A complete sequence of separately catalogued Japanese fascicles can
@@ -754,7 +765,7 @@ enum SetCatalog {
         return row
     }
     static func shared(_ remote:CatalogRecord,_ local:CatalogRecord.Fields,site:CatalogSource)->Bool {
-        guard [.taiwan,.primo,.ndl].contains(site),let a=local["书名"],let b=remote.values["书名"],
+        guard [.taiwan,.primo,.ndl,.sanmin].contains(site),let a=local["书名"],let b=remote.values["书名"],
               !CatalogPart(local).volumes.isEmpty,CatalogPart(remote.values).volumes.isEmpty,
               CatalogPart.normalize(base(a))==CatalogPart.normalize(b),!CatalogPart(local).inconsistent,
               remote.warning.isEmpty || remote.warning=="ISBN 未确认或与检索词不符，仅供核对" && remote.values["ISBN"]==nil else {return false}
@@ -843,5 +854,82 @@ final class NDLFeed:NSObject,XMLParserDelegate {
             throw SiteBrowser.AccessIssue.unavailable
         }
         return try decode(data)
+    }
+}
+
+// Read ordinary public result links, then verify the bibliographic detail.
+// Never use a sale price, reprint date, advertising copy or retailer category.
+enum SanminCatalog {
+    static func clean(_ html:String)->String {
+        let stripped=html.replacingOccurrences(of:"<[^>]*>",with:"",options:.regularExpression)
+        var result=stripped.replacingOccurrences(of:"&nbsp;",with:" ").replacingOccurrences(of:"&amp;",with:"&")
+        for pair in BookMetadata.captures(#"&#(\d{2,7});"#,stripped) {
+            if let n=Int(pair[0]),let c=UnicodeScalar(n) {result=result.replacingOccurrences(of:"&#"+pair[0]+";",with:String(c))}
+        }
+        return result.replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression).trimmingCharacters(in:.whitespaces)
+    }
+    static func title(_ raw:String)->String {
+        clean(raw).replacingOccurrences(of:#"[（(](平|精|精裝|平裝)[）)]$"#,with:"",options:.regularExpression)
+    }
+    static func parse(_ html:String)throws->CatalogRecord? {
+        guard let raw=BookMetadata.captures(#"(?s)<h1[^>]*>(.*?)</h1>"#,html).first?.first else {return nil}
+        var fields=["书名":title(raw)]
+        for pair in BookMetadata.captures(#"(?s)<li class="ga">\s*<h3>(.*?)</h3>"#,html) {
+            let pieces=clean(pair[0]).split(separator:"：",maxSplits:1).map(String.init)
+            guard pieces.count==2 else {continue}
+            let value=pieces[1]
+            switch pieces[0] {
+            case "ISBN13":fields["ISBN"]=CatalogRecord.isbn(value)
+            case "出版社":fields["出版社"]=value
+            case "出版日":fields["出版日期"]=BookMetadata.captures(#"^(\d{4}/\d\d)"#,value).first?.first?.replacingOccurrences(of:"/",with:".")
+            case "裝訂／頁數":fields["页数"]=BookMetadata.captures(#"／(\d+)頁$"#,value).first?.first
+            case "版次":
+                if let n=CatalogPart.number(value),Int(n) != nil {fields["数字版次"]="第"+n+"版"}
+            case "作者":fields["作者"]=value.replacingOccurrences(of:#"(注譯|校注|主編|整理|著|譯|編)\s*[;；]\s*"#,with:"$1；",options:.regularExpression).replacingOccurrences(of:#"\s*;\s*"#,with:"，",options:.regularExpression).replacingOccurrences(of:"-(?=注譯|譯|著|編|校注)",with:"",options:.regularExpression)
+            default:break
+            }
+        }
+        if let price=BookMetadata.captures(#"定價</div>\s*：NT\$\s*([0-9,]+)\s*元"#,html).first?.first {
+            fields["原书定价"]=price.replacingOccurrences(of:",",with:"")
+            fields["币种"]="TWD"
+        }
+        guard fields["ISBN"] != nil,fields["出版社"] != nil else {return nil}
+        return try CatalogRecord.fromPairs(fields.map{($0.key,$0.value)})
+    }
+    static func get(_ url:URL) async throws ->String {
+        let config=URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies=false
+        config.timeoutIntervalForResource=40
+        let session=URLSession(configuration:config)
+        defer {session.finishTasksAndInvalidate()}
+        let (data,response)=try await session.data(from:url)
+        guard let u=response.url,u.scheme=="https",u.host=="www.sanmin.com.tw",
+              (response as? HTTPURLResponse)?.statusCode==200,data.count<4_000_000,
+              let html=String(data:data,encoding:.utf8) else {throw SiteBrowser.AccessIssue.unavailable}
+        return html
+    }
+    static func search(_ term:String,_ local:CatalogRecord.Fields) async throws ->CatalogHits {
+        guard let url=CatalogSource.sanmin.queryURL(term) else {throw SiteBrowser.AccessIssue.unavailable}
+        let html=try await get(url)
+        if let r=try parse(html) {
+            if let id=CatalogRecord.isbn(term),id != r.values["ISBN"] {return CatalogHits(records:[])}
+            return CatalogHits(records:[r])
+        }
+        let links=BookMetadata.captures(#"href="/product/index/(\d{5,12})"[^>]*>\d+\.<h3>([^<]+)</h3>"#,html)
+        let isbn=CatalogRecord.isbn(term)
+        let titleKey=CatalogHits.titleKey(local["书名"] ?? term)
+        let possible=links.filter {
+            let t=title($0[1])
+            return isbn != nil || CatalogHits.titleKey(t)==titleKey || CatalogPart(["书名":t]).title==CatalogPart(local).title
+        }
+        guard !possible.isEmpty else {return CatalogHits(records:[])}
+        var found=[CatalogRecord]()
+        for pair in possible.prefix(3) {
+            try Task.checkCancellation()
+            guard let page=URL(string:"https://www.sanmin.com.tw/product/index/"+pair[0]),
+                  let record=try parse(try await get(page)),isbn==nil || isbn==record.values["ISBN"] else {continue}
+            found.append(record)
+        }
+        return CatalogHits(records:found,partial:possible.count>3)
     }
 }
