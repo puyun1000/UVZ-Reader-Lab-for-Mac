@@ -36,7 +36,10 @@ enum TextRecognition {
             }
         }
     }
+    // Multiple reading, naming and correction windows share the same Vision service.
+    private static let capacity=DispatchSemaphore(value:2)
     static func request(_ image: CGImage,options: RecognitionOptions, orientation: CGImagePropertyOrientation = .up,correction:Bool=true) throws -> [PageInspection.EvidenceLine] {
+        capacity.wait();defer {capacity.signal()}
         let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = correction
         let supported = try request.supportedRecognitionLanguages()
         let preferred = options.language == "auto" ? ["zh-Hant","zh-Hans","ja-JP","en-US","fr-FR","de-DE","ko-KR"] : [options.language,"en-US"]
@@ -121,7 +124,7 @@ enum TextRecognition {
                     return partial+Float(line.text.filter {$0.isLetter || $0.isNumber}.count)*line.confidence+(label ? 60 : 0)
                 }
             }
-            let rotations = try [CGImagePropertyOrientation.left,.right].map { try request(image,options:options,orientation:$0) }
+            let rotations = [CGImagePropertyOrientation.left,.right].compactMap { try? request(image,options:options,orientation:$0) }
             if let best = rotations.max(by:{score($0)<score($1)}),score(best)>score(horizontal)*1.02 { return ordered(best) }
         }
         guard options.layout != "horizontal" else { return ordered(horizontal) }
@@ -137,7 +140,7 @@ enum TextRecognition {
             guard let parts = verticalParts(image, column: column),
                   let row = plainColumn(parts) ?? horizontalRow(parts.image, width: parts.width, height: parts.height, cells: parts.title) else { continue }
             let columnOptions = RecognitionOptions(language: parts.hasLeader && options.language == "auto" ? "zh-Hant" : options.language, layout: options.layout)
-            var recognized = try request(row, options: columnOptions)
+            guard var recognized = try? request(row, options: columnOptions) else {continue}
             func joined(_ lines: [PageInspection.EvidenceLine]) -> String {
                 ordered(lines).map(\.text).joined().replacingOccurrences(
                     of: #"(?<=\p{Han})\s+(?=\p{Han})"#, with: "", options: .regularExpression)
@@ -145,12 +148,12 @@ enum TextRecognition {
             var text = joined(recognized)
             if let retry=try? request(row,options:columnOptions,correction:false),retry.allSatisfy({$0.confidence>=0.65}),
                let longer=ContentsRegionRecognizer.confirmedTitle(text,joined(retry)) {text=longer}
-            if let recovered=try reflowTitle(parts,original:text,options:columnOptions) {text=recovered}
+            if let recovered=try? reflowTitle(parts,original:text,options:columnOptions) {text=recovered}
             if let digits=compactDigits(parts) {
                 text += "……" + digits
             } else if !parts.number.isEmpty {
                 if let numberImage = horizontalRow(parts.image, width: parts.width, height: parts.height, cells: parts.number) {
-                    let tail = try request(numberImage, options: columnOptions)
+                    let tail = (try? request(numberImage, options: columnOptions)) ?? []
                     if let first = ChinesePageNumber.parse(text), joined(tail).count >= 2, ChinesePageNumber.parse(joined(tail)) == nil {
                         recognized = tail
                         text = joined(tail) + "……" + first

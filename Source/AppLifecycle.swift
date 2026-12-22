@@ -16,6 +16,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     var batchTest = false
     var batchFolderURL: URL?
     private(set) var conversion: ConversionWindow?
+    private var studio:PDFStudio?
+    @objc func pdfCommand() {
+        var url=active?.book?.url,index=active?.state.page ?? 0
+        if let studio {
+            if studio.window.isKeyWindow || studio.busy || url?.pathExtension.lowercased() != "pdf" || url.map(studio.owns)==true {
+                studio.window.makeKeyAndOrderFront(nil);return
+            }
+            studio.window.makeKeyAndOrderFront(nil)
+            guard studio.windowShouldClose(studio.window) else {return}
+            studio.window.close()
+        }
+        if url?.pathExtension.lowercased() != "pdf" {
+            let panel=NSOpenPanel();panel.allowedContentTypes=[.pdf]
+            guard panel.runModal() == .OK else {return}
+            url=panel.url;index=0
+        }
+        guard let url else {return}
+        do {
+            let controller=try PDFStudio(url,page:index)
+            controller.onClose={[weak self] in self?.studio=nil}
+            controller.canReplace={[weak self] path in
+                guard let self else {return false}
+                if let batch=self.batchNaming,(batch.isApplying || batch.bookmarkEditor != nil),
+                   batch.items.contains(where:{$0.url.resolvingSymlinksInPath()==path}) {return false}
+                return self.readers.contains{$0.book?.url.resolvingSymlinksInPath()==path && ($0.window.hasDocumentDialog || $0.editor != nil || $0.renameSheet != nil)}==false
+            }
+            controller.didReplace={[weak self] path in
+                for reader in self?.readers ?? [] where reader.book?.url.resolvingSymlinksInPath()==path {reader.open(path,preserving:reader.state)}
+            }
+            studio=controller;controller.window.makeKeyAndOrderFront(nil)
+        }catch{NSAlert(error:error).runModal()}
+    }
     @objc func conversionCommand() {presentConversion([])}
     func presentConversion(_ urls:[URL]) {
         if conversion == nil {let controller=ConversionWindow();conversion=controller;controller.onClosed={[weak self] in self?.conversion=nil};controller.onOpen={[weak self] in self?.openURL($0)}}
@@ -100,6 +132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let controller = BatchNamingWindow(); batchNaming = controller
         controller.blockedReason = { [weak self] url in
             guard let self else { return nil }
+            if let studio=self.studio,studio.owns(url),studio.busy {
+                return "PDF 正在保存，请稍后重试。"
+            }
             return self.readers.contains { reader in
                 let path = reader.book?.url.path ?? reader.requestedURL?.path ?? ""
                 return (path == url.path || path.hasPrefix(url.path+"/")) && reader.window.hasDocumentDialog
@@ -121,6 +156,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if conversion?.isRunning == true {conversion?.show();return .terminateCancel}
         if batchNaming?.isApplying == true { batchNaming?.show(); return .terminateCancel }
+        if let editor=batchNaming?.bookmarkEditor,!editor.mayDiscard(){editor.window.makeKeyAndOrderFront(nil);return .terminateCancel}
+        for reader in readers {
+            if let adjustment=reader.adjustmentWindow,adjustment.isSaving {adjustment.window.makeKeyAndOrderFront(nil);return .terminateCancel}
+            if reader.pageRepair?.isSaving==true {reader.pageRepair?.window.makeKeyAndOrderFront(nil);return .terminateCancel}
+            if let editor=reader.editor,!editor.mayDiscard(){editor.window.makeKeyAndOrderFront(nil);return .terminateCancel}
+            if let sheet=reader.renameSheet,!sheet.mayDiscard(){sheet.window.makeKeyAndOrderFront(nil);return .terminateCancel}
+        }
+        if let studio,!studio.windowShouldClose(studio.window){return .terminateCancel}
         return .terminateNow
     }
     @objc func closeCurrentContext() {closeContext(NSApplication.shared.keyWindow)}
@@ -158,27 +201,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if !flag { _ = createWindow() }; return true
     }
     func applicationWillTerminate(_ notification: Notification) { saveSession(); terminating = true; readers.forEach { $0.save() } }
+    private var focusedStudio:PDFStudio? {
+        guard let studio=NSApp.keyWindow?.delegate as? PDFStudio,!studio.editingText else {return nil}
+        return studio
+    }
     private var focusedUndoManager: UndoManager? {
+        if NSApp.keyWindow?.delegate is PDFStudio {return NSApp.keyWindow?.firstResponder?.undoManager}
+        if let editor=NSApp.keyWindow?.delegate as? BookEditor {return editor.editingUndoManager}
+        if let info=NSApp.keyWindow?.delegate as? RenameSheet {return info.window.firstResponder?.undoManager}
         if let region = active?.regionOCR ?? active?.editor?.regionOCR { return (region.window.firstResponder as? NSTextView)?.undoManager ?? region.resultText.undoManager }
         if let review = active?.renameSheet?.reviewWindow, review.window.isKeyWindow { return review.window.firstResponder?.undoManager }
         if let sheet = active?.editor { return sheet.editingUndoManager }
         if let sheet = active?.renameSheet { return sheet.window.firstResponder?.undoManager }
         return NSApplication.shared.keyWindow?.firstResponder?.undoManager
     }
-    @objc private func undoEdit() { focusedUndoManager?.undo() }
-    @objc private func redoEdit() { focusedUndoManager?.redo() }
-    @objc private func findContents() { active?.editor?.showContentsTab(); active?.editor?.findReplace() }
-    @objc private func saveDirectoryDraft() { (NSApp.keyWindow?.delegate as? BookEditor)?.saveDraft() }
+    @objc private func undoEdit() { if let focusedStudio {focusedStudio.undo()} else {focusedUndoManager?.undo()} }
+    @objc private func redoEdit() { if let focusedStudio {focusedStudio.redo()} else {focusedUndoManager?.redo()} }
+    @objc private func findContents() {
+        guard let editor=NSApp.keyWindow?.delegate as? BookEditor else {return}
+        editor.showContentsTab();editor.findReplace()
+    }
+    @objc private func saveStudioAs(){(NSApp.keyWindow?.delegate as? PDFStudio)?.saveAs()}
+    @objc private func saveDirectoryDraft() { if let sheet=NSApp.keyWindow?.delegate as? RenameSheet {sheet.saveInformation();return}; if NSApp.keyWindow?.delegate is PDFStudio {studio?.save();return}; (NSApp.keyWindow?.delegate as? BookEditor)?.saveDraft() }
     @objc private func toggleDirectoryPreview() { (NSApp.keyWindow?.delegate as? BookEditor)?.togglePagePreview() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(saveDirectoryDraft) { return (NSApp.keyWindow?.delegate as? BookEditor)?.canSave == true }
+        if item.action == #selector(saveStudioAs) {return (NSApp.keyWindow?.delegate as? PDFStudio)?.busy==false}
+        if item.action == #selector(saveDirectoryDraft) {
+            if let sheet=NSApp.keyWindow?.delegate as? RenameSheet {item.title="仅保存图书信息";return sheet.canSaveInformation}
+            if let document=NSApp.keyWindow?.delegate as? PDFStudio {item.title="保存 PDF";return !document.busy}
+            item.title="保存目录";return (NSApp.keyWindow?.delegate as? BookEditor)?.canSave == true
+        }
         if item.action == #selector(toggleDirectoryPreview) { return NSApp.keyWindow?.delegate is BookEditor }
         if item.action == #selector(closeCurrentContext),["UVZBatchNaming","UVZConversion"].contains(NSApplication.shared.keyWindow?.identifier?.rawValue ?? "") { item.title = "关闭当前窗口"; return true }
         if item.action == #selector(closeCurrentContext) { item.title = NSApplication.shared.keyWindow?.identifier?.rawValue == "UVZDocumentDialog" ? "关闭当前窗口" : "关闭当前书籍"; return epubReaders.contains {$0.window.isKeyWindow && $0.book != nil} || active?.book != nil || NSApplication.shared.keyWindow?.identifier?.rawValue == "UVZDocumentDialog" }
         if item.action == #selector(toggleBackups) { item.state = AppSettings().backups ? .on : .off; return true }
-        if item.action == #selector(findContents) { return active?.editor != nil }
-        if item.action == #selector(undoEdit) { return focusedUndoManager?.canUndo == true }
-        if item.action == #selector(redoEdit) { return focusedUndoManager?.canRedo == true }
+        if item.action == #selector(findContents) {return NSApp.keyWindow?.delegate is BookEditor}
+        if item.action == #selector(undoEdit) { return focusedStudio?.canUndo ?? (focusedUndoManager?.canUndo == true) }
+        if item.action == #selector(redoEdit) { return focusedStudio?.canRedo ?? (focusedUndoManager?.canRedo == true) }
         return true
     }
     private func item(_ title: String, _ action: Selector, _ key: String = "", target: AnyObject? = nil, modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
@@ -197,9 +256,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             item("退出 UVZ Reader Lab", #selector(NSApplication.terminate(_:)), "q")
         ], to: main)
         let recent = NSMenuItem(title: "最近打开", action: nil, keyEquivalent: ""); recent.submenu = recentMenu; recentMenu.delegate = self
-        _ = addMenu("文件", [item("新建阅读窗口", #selector(newWindow), "n", target: self), item("打开电子书…", #selector(chooseBooks), "o", target: self), recent, item("转换工作台…",#selector(conversionCommand),"k",target:self,modifiers:[.command,.shift]),item("批量规范命名…",#selector(batchNamingCommand),"b",target:self,modifiers:[.command,.shift]),
+        _ = addMenu("文件", [item("新建阅读窗口", #selector(newWindow), "n", target: self), item("打开电子书…", #selector(chooseBooks), "o", target: self), recent, item("PDF 编辑与整理…",#selector(pdfCommand),"p",target:self,modifiers:[.command,.option]),item("转换工作台…",#selector(conversionCommand),"k",target:self,modifiers:[.command,.shift]),item("批量规范命名…",#selector(batchNamingCommand),"b",target:self,modifiers:[.command,.shift]),
             .separator(), item("图书信息与重命名…", #selector(ReaderController.renameZip), "r", modifiers: [.command, .shift]),
-            item("编辑目录…", #selector(ReaderController.editBook), "e", modifiers: [.command, .shift]), item("保存目录", #selector(saveDirectoryDraft), "s", target: self),
+            item("编辑目录…", #selector(ReaderController.editBook), "e", modifiers: [.command, .shift]), item("保存目录", #selector(saveDirectoryDraft), "s", target: self), item("PDF 另存为…",#selector(saveStudioAs),"s",target:self,modifiers:[.command,.shift]),
             item("在线目录与封面…",#selector(ReaderController.showOnlineReferences)), .separator(), item("保存前备份原文件", #selector(toggleBackups), target: self), .separator(), item("关闭当前书籍", #selector(closeCurrentContext), "w", target: self),
             item("关闭窗口", #selector(NSWindow.performClose(_:)), "w", modifiers: [.command, .shift])], to: main)
         let editingMenu = addMenu("编辑", [item("撤销", #selector(undoEdit), "z", target: self), item("重做", #selector(redoEdit), "z", target: self, modifiers: [.command, .shift]), .separator(), item("剪切", #selector(NSText.cut(_:)), "x"), item("复制", #selector(NSText.copy(_:)), "c"), item("全选", #selector(NSText.selectAll(_:)), "a"), item("粘贴", #selector(NSText.paste(_:)), "v"), .separator(), item("查找目录…", #selector(findContents), "f", target: self)], to: main)
@@ -234,7 +293,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc private func clearRecent() { NSDocumentController.shared.clearRecentDocuments(nil) }
 
     private func policyTick() {
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.3) { [self] in
+        Task { @MainActor [self] in
+            try? await Task.sleep(nanoseconds:300_000_000)
             guard let folder = batchFolderURL,let output = smokeOutput else { failSmoke("Policy input missing");return }
             do {
                 let previous = UserDefaults.standard.object(forKey:"settings.namingStyle")
@@ -269,16 +329,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         try captureView(sheet.window.contentView!,to:output)
                     }
                     var savedURL: URL?
-                    sheet.onRename = { stem,values,preserve in
-                        guard let values else { throw ReaderFailure("Save and rename lost metadata") }
-                        savedURL = try book.updateInformation(stem:stem,metadata:values,preserveDates:preserve)
-                    }
+                    sheet.onSaved = {savedURL=$0}
                     sheet.rename()
+                    let deadline=Date().addingTimeInterval(30)
+                    while sheet.isSaving && Date()<deadline {try await Task.sleep(nanoseconds:20_000_000)}
                     guard let savedURL,try BookArchive(url:savedURL).metadata["书名"] == "推荐书名",!FileManager.default.fileExists(atPath:savedURL.path+".uvzmeta") else { throw ReaderFailure("Native save and rename UI failed") }
                     host.window.orderOut(nil)
                 }
                 let checks = ["PDF和DjVu保存并重命名同步内嵌信息，不产生旁存文件","单书自动比较已有值并采用CIP与出版信息印证的书名","自动包含丛书，缺失时自动省略","可撤回自动调整，后续手工修改受保护","来源表双击采用对应字段","命名格式管理窗口可新增、更新、删除并持久生效"]
-                try JSONSerialization.data(withJSONObject:["passed":true,"checks":checks,"version":"0.15.1"],options:[.prettyPrinted,.sortedKeys]).write(to:output.deletingPathExtension().appendingPathExtension("json"));print("POLICY_UI_OK");exit(0)
+                try JSONSerialization.data(withJSONObject:["passed":true,"checks":checks,"version":(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "development")],options:[.prettyPrinted,.sortedKeys]).write(to:output.deletingPathExtension().appendingPathExtension("json"));print("POLICY_UI_OK");exit(0)
             } catch {failSmoke(error.localizedDescription)}
         }
     }
@@ -648,7 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     guide.show(tab: 1); try captureView(guide.window.contentView!, to: output.deletingPathExtension().appendingPathExtension("guide.png"))
                     guide.show(tab: 2); try captureView(guide.window.contentView!, to: output.deletingPathExtension().appendingPathExtension("releases.png")); guide.window.close()
                     smokeChecks.append("应用内离线功能说明与更新说明可以打开")
-                    let report: [String: Any] = ["passed": true, "checks": smokeChecks, "version": "0.15.1"]
+                    let report: [String: Any] = ["passed": true, "checks": smokeChecks, "version": (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "development")]
                     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output.deletingPathExtension().appendingPathExtension("json"))
                     print("EDITOR_UI_OK"); exit(0)
                 }
@@ -707,7 +766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     guard reader.editor == nil, reader.hasRenderedImage else { pagingTick(); return }
                     guard reader.book!.chapters.map({$0.pageIndex+1}) == [8,493,494,495], reader.book!.chapters.map(\.level) == [0,0,1,0], reader.state.page == 492 else { throw ReaderFailure("Typed directory save roundtrip") }
                     smokeChecks.append("真实图书副本保存重读，类型页号正确映射并保留阅读位置")
-                    try JSONSerialization.data(withJSONObject:["passed":true,"checks":smokeChecks,"version":"0.15.1"],options:[.prettyPrinted,.sortedKeys]).write(to:output.deletingPathExtension().appendingPathExtension("json"))
+                    try JSONSerialization.data(withJSONObject:["passed":true,"checks":smokeChecks,"version":(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "development")],options:[.prettyPrinted,.sortedKeys]).write(to:output.deletingPathExtension().appendingPathExtension("json"))
                     print("PAGING_UI_OK"); exit(0)
                 }
             } catch { failSmoke(error.localizedDescription); return }
@@ -848,7 +907,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     guard reader.editor == nil,reader.hasRenderedImage else { regionTick(); return }
                     guard reader.book?.chapters.count==4,reader.book?.chapters.map({$0.pageIndex+1})==[1,2,3,2],reader.book?.metadata["自定义"]=="原字段保留" else { throw ReaderFailure("Region draft saved roundtrip") }
                     smokeChecks.append("保存框选目录后重读，页码与原有BookInfo字段保留")
-                    try JSONSerialization.data(withJSONObject: ["passed":true,"checks":smokeChecks,"text":regionText,"version":"0.15.1"],options: [.prettyPrinted,.sortedKeys]).write(to: output.deletingPathExtension().appendingPathExtension("json"))
+                    try JSONSerialization.data(withJSONObject: ["passed":true,"checks":smokeChecks,"text":regionText,"version":(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "development")],options: [.prettyPrinted,.sortedKeys]).write(to: output.deletingPathExtension().appendingPathExtension("json"))
                     print("REGION_UI_OK"); exit(0)
                 }
             } catch { failSmoke(error.localizedDescription); return }
@@ -972,7 +1031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 do {
                     let narrow = output.deletingPathExtension().appendingPathExtension("narrow.png")
                     try capture(reader, to: narrow)
-                    let report: [String: Any] = ["passed": true, "checks": smokeChecks, "ocr": smokeOCR, "version": "0.15.1"]
+                    let report: [String: Any] = ["passed": true, "checks": smokeChecks, "ocr": smokeOCR, "version": (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "development")]
                     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output.deletingPathExtension().appendingPathExtension("json"))
                     print("UI_LIFECYCLE_OK UI_RENDER_OK OCR=\(smokeOCR)"); exit(0)
                 } catch { failSmoke(String(describing: error)); return }

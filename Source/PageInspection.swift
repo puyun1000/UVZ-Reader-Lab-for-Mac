@@ -58,18 +58,57 @@ enum PageInspection {
     }
     struct EvidenceLine { let text: String; var box: CGRect; let confidence: Float; var vertical = false }
     static func lines(_ image: CGImage, marginOnly: Bool = false) throws -> [EvidenceLine] {
-        try TextRecognition.lines(image,options:RecognitionOptions(language:"auto",layout:"horizontal")).filter { !marginOnly || $0.box.minY>0.84 || $0.box.maxY<0.15 }
+        try TextRecognition.lines(image,options:RecognitionOptions(language:"auto",layout:"horizontal")).filter { !marginOnly || $0.box.minY>0.84 || $0.box.maxY<0.15 || $0.box.maxX<0.09 || $0.box.minX>0.91 }
+    }
+    static func folio(_ raw:String,isolated:Bool=false)->Int? {
+        let text=raw.precomposedStringWithCompatibilityMapping
+            .trimmingCharacters(in:CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"·•—–−-()[]〔〕【】<>〈〉/|")))
+        let token="([0-9"+ChinesePageNumber.characters+"]{1,12})"
+        let simple=text.filter{!$0.isWhitespace}
+        var label=BookMetadata.captures("^第?"+token+"[页頁葉叶]$",simple).first?.first
+        let explicit=label != nil
+        if label==nil {label=BookMetadata.captures("^"+token+"$",simple).first?.first}
+        if label==nil && !isolated {
+            // A running title may sit to the left or right of a folio.
+            let split=text.components(separatedBy:CharacterSet(charactersIn:"|｜·•—–"))
+            if split.count==2 {
+                let tokens=split.compactMap{BookMetadata.captures("^"+token+"$",$0.trimmingCharacters(in:.whitespaces)).first?.first}
+                if tokens.count==1 {label=tokens[0]}
+            }
+        }
+        if label==nil && !isolated {
+            let pieces=text.split(whereSeparator:{$0.isWhitespace})
+            if pieces.count>1,let first=pieces.first,let last=pieces.last {
+                let ends=[first,last].filter{$0.count<=5 && $0.allSatisfy(\.isNumber)}
+                if ends.count==1,text.range(of:#"[一-鿿]"#,options:.regularExpression) != nil {
+                    label=String(ends[0])
+                }
+            }
+        }
+        guard let label,let digits=ChinesePageNumber.parse(label),let n=Int(digits),n>0,n<1000000 else {return nil}
+        if !explicit && !isolated && (1500...2099).contains(n) {return nil}
+        return n
     }
     static func printedNumber(_ lines: [EvidenceLine]) -> Int? {
-        let pattern = try! NSRegularExpression(pattern:#"^[·•—–\-\s（(]*([0-9]{1,6})[·•—–\-\s）)]*(?:[ \t｜|]+[^0-9].*)?$"#)
-        let candidates = lines.compactMap { line -> Int? in
-            guard line.confidence >= 0.9, line.box.minY > 0.84 || line.box.maxY < 0.15 else { return nil }
-            let text = line.text.precomposedStringWithCompatibilityMapping.trimmingCharacters(in:.whitespaces)
-            guard let match = pattern.firstMatch(in:text,range:NSRange(location:0,length:(text as NSString).length)) else { return nil }
-            return Int((text as NSString).substring(with:match.range(at:1)))
+        var candidates=Set<Int>()
+        for l in lines {
+            let b=l.box
+            let edge=b.minY>0.84 || b.maxY<0.15
+            let side=(b.maxX<0.09 || b.minX>0.91) && b.width<0.07 && b.height<0.16
+            guard edge || side,l.confidence >= (side && !edge ? 0.94:0.84),b.height<=0.16,
+                  let n=folio(l.text) else {continue}
+            candidates.insert(n)
         }
-        let values = Set(candidates.filter { $0 > 0 })
-        return values.count == 1 ? values.first : nil
+        return candidates.count==1 ? candidates.first:nil
+    }
+    // Interpolate only for the comparison caption. Never feed guesses into the gap detector.
+    static func implied(_ numbers:[Int?],_ index:Int)->Int? {
+        guard numbers.indices.contains(index),numbers[index]==nil else {return nil}
+        let left=(1...3).compactMap{d in index>=d ? numbers[index-d].map{$0+d}:nil}
+        let right=(1...3).compactMap{d in index+d<numbers.count ? numbers[index+d].map{$0-d}:nil}
+        let agreed=Set(left+right)
+        guard !left.isEmpty,!right.isEmpty,agreed.count==1,let n=agreed.first,n>0 else {return nil}
+        return n
     }
     static func currentPage(_ book: BookArchive, index: Int, image: CGImage, known:Int?=nil) throws -> [PageFinding] {
         guard book.usesPDGNumbering, book.pages[index].key.group == 5,
@@ -131,6 +170,7 @@ enum PageInspection {
             guard let (j,old)=previous,i-j<=3 else {continue}
             let difference=n-old-(i-j)
             guard difference != 0 else {continue}
+            if i-j>1 && n==old+1 {continue} // unnumbered plate between consecutive folios
             let issue:String
             if difference>0 && difference<500 {
                 let left=supported(j,old,-1),right=supported(i,n,1)
@@ -164,6 +204,11 @@ enum PageInspection {
         return try printedImage(image)
     }
     static func printedImage(_ image:CGImage) throws ->Int? {
+        // Very long digit strings on covers are commonly accession codes.
+        guard let n=try marginReading(image),n>0,n<10000 else {return nil}
+        return n
+    }
+    private static func marginReading(_ image:CGImage) throws ->Int? {
         if let number=FolioVision.vertical(image) {return number}
         let footer=FolioVision.footer(image)
         let h=max(1,Int(Double(image.height)*0.14))
@@ -179,7 +224,7 @@ enum PageInspection {
         guard let bands=context.makeImage() else {throw ReaderFailure("无法生成页码图像。")}
         let request=VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages=["en-US"]
+        request.recognitionLanguages=["en-US","zh-Hant","zh-Hans","ja-JP"]
         request.usesLanguageCorrection=false
         request.minimumTextHeight=0.012
         do {try VNImageRequestHandler(cgImage:bands,options:[:]).perform([request])}
@@ -197,7 +242,9 @@ enum PageInspection {
         }
         let text=(request.results ?? []).compactMap { observation -> EvidenceLine? in
             guard let value=observation.topCandidates(1).first else {return nil}
-            return EvidenceLine(text:value.string,box:CGRect(x:0,y:0,width:1,height:0.1),confidence:value.confidence)
+            let b=observation.boundingBox
+            let y=b.midY>0.5 ? 1-(1-b.maxY)*0.29:b.minY*0.29
+            return EvidenceLine(text:value.string,box:CGRect(x:b.minX,y:y,width:b.width,height:b.height*0.29),confidence:value.confidence)
         }
         let read=printedNumber(text)
         if read != footer || read==nil {
@@ -220,7 +267,19 @@ enum PageInspection {
             let flipped=String(String(footer).reversed().map{ $0=="6" ? Character("9"):($0=="9" ? Character("6"):$0) })
             if Int(flipped)==read {return footer}
         }
-        return read ?? footer ?? FolioVision.header(image)
+        if let direct=read ?? footer ?? FolioVision.header(image) {return direct}
+        // Read both outer strips only if the normal running head and foot were inconclusive.
+        var sideNumbers=Set<Int>()
+        let sideWidth=image.width/12
+        guard sideWidth>15 else {return nil}
+        for x in [0,image.width-sideWidth] {
+            guard let strip=image.cropping(to:CGRect(x:x,y:image.height/6,width:sideWidth,height:image.height*2/3)),
+                  let rows=try? TextRecognition.request(strip,options:.init(language:"auto",layout:"horizontal"),correction:false),rows.count<=3 else {continue}
+            for row in rows where row.confidence>=0.94 && row.box.height<0.15 {
+                if let n=folio(row.text) {sideNumbers.insert(n)}
+            }
+        }
+        return sideNumbers.count==1 ? sideNumbers.first:nil
     }
     private static func scanDocument(_ book:BookArchive,cancelled:()->Bool,progress:(Int,Int)->Void) -> [PageFinding] {
         var numbers=[Int?](),result=structural(book)
@@ -242,6 +301,10 @@ enum PageInspection {
             result.insert(PageFinding(id:"low-coverage",text:"页码证据不足 · 不足半数页面有读数，未提示缺页也不能认定完整。",page:nil,suggestedGroup:nil,suggestedNumber:nil),at:0)
         }
         result+=discontinuities(numbers)
+        let inferred=numbers.indices.filter{implied(numbers,$0) != nil}.count
+        if inferred>0 {
+            result.append(PageFinding(id:"unprinted",text:"有 \(inferred) 页未读到页码，但前后读数连续。可能是扉页、章首页或插图，没有据此判定缺页。",page:nil,suggestedGroup:nil,suggestedNumber:nil))
+        }
         result.append(PageFinding(id:"coverage",text:"已检查 \(numbers.count) 页，识别到 \(numbers.compactMap{$0}.count) 个明确页码。未识别、跨分卷或重新起算处请核对，无法据此排除所有缺页。",page:nil,suggestedGroup:nil,suggestedNumber:nil))
         return result
     }

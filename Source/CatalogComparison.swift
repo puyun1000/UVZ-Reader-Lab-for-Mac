@@ -51,7 +51,7 @@ struct CatalogComparison {
     private static func firstCredit(_ value:String?)->String {
         guard let raw=value?.components(separatedBy:"；").first else {return ""}
         let primary=raw.replacingOccurrences(of:#"[（(][a-zA-Z][^()（）]{1,80}[）)]"#,with:"",options:.regularExpression)
-        return PageInspection.normalized(primary).replacingOccurrences(of:"(主编|编著|撰|著|编|译)$",with:"",options:.regularExpression)
+        return PageInspection.normalized(primary).replacingOccurrences(of:"(主编|编著|编着|撰|著|着|编|译)$",with:"",options:.regularExpression)
     }
     private static func same(_ key:String,_ a:String,_ b:String)->Bool {
         if a==b {return true}
@@ -150,6 +150,23 @@ struct CatalogComparison {
         let author=agrees("作者"),press=agrees("出版社"),date=agrees("出版日期")
         let linked=site.duxiu && (agrees("DX号") || (!row.inferredSS && agrees("SS号")))
         let isbn=id != nil && id==other
+        if site == .taiwan,isbn,date,!partial,expected.volumes.isEmpty,candidate.volumes.isEmpty {
+            let raw=local["书名",default:""]
+            let seriesTitle=raw.replacingOccurrences(of:#"^\d{1,3}\s+"#,with:"",options:.regularExpression)
+            let numbered=seriesTitle != raw && !local["丛书名",default:""].isEmpty && CatalogPart.normalize(seriesTitle)==b
+            let credits=Set(local["作者",default:""].components(separatedBy:"；").map(CatalogPart.normalize).filter{$0.count>=3})
+            let otherCredits=Set(m["作者",default:""].components(separatedBy:"；").map(CatalogPart.normalize))
+            let publisher=SetCatalog.press(m["出版社"] ?? "")
+            let imprint=publisher.count>=2 && local["出版社",default:""].components(separatedBy:"，").contains {
+                SetCatalog.press($0).replacingOccurrences(of:"书局$",with:"",options:.regularExpression)==publisher
+            }
+            if (numbered || a==b) && (press || imprint) && !credits.isDisjoint(with:otherCredits) {
+                return "台湾 ISBN、出版项与责任者互证"
+            }
+        }
+        if site == .ndl, !partial,!a.isEmpty,a==b,press,
+           firstCredit(local["作者"]).count>=2,firstCredit(local["作者"])==firstCredit(m["作者"]),
+           date || isbn || local["出版日期"].map({String($0.prefix(4))})==m["出版日期"] && m["出版日期"]?.count==4 {return "日本国会图书馆题名、卷次与出版信息核准"}
         if differences.contains("出版日期"),local["出版日期"]?.prefix(4) != m["出版日期"]?.prefix(4) {return nil}
         let samePress=press || imprint(local["出版社"],m["出版社"],city:local["出版地"])
         let credit=firstCredit(local["作者"])
@@ -198,9 +215,36 @@ struct CatalogComparison {
         guard !rows.isEmpty else {steps.append(name+" 未找到");return}
         // Only a unique, complete edition may contribute. A mismatched volume cannot cast a vote.
         let key=CatalogRecord.isbn(local["ISBN"])
-        let candidates=rows.compactMap { row -> (CatalogRecord,String)? in
+        var candidates=rows.compactMap { row -> (CatalogRecord,String)? in
             guard let reason=Self.qualify(row,local:local,partial:hits.partial,site:site) else {return nil}
             return (row,reason)
+        }
+        if candidates.isEmpty,!hits.partial {
+            let shared=rows.filter{SetCatalog.shared($0,local,site:site)}
+            if shared.count==1,var common=shared.first {
+                // An independently identified parent can supply only shared fields.
+                common.values=common.values.filter{["作者","丛书名","出版社","出版地","主题词"].contains($0.key)}
+                if !common.values.isEmpty {candidates=[(common,"整套题录仅核对共用字段")]}
+            }
+        }
+        if site == .ndl,candidates.isEmpty,!hits.partial {
+            if let group=SetCatalog.sequence(rows,local){candidates=[(group,"全套分册与出版起止年互证")]}
+            else {
+                let expected=CatalogPart(local),credit=Self.firstCredit(local["作者"])
+                let works=rows.filter { item in
+                    let m=item.values,part=CatalogPart(m)
+                    return item.warning.isEmpty && !expected.title.isEmpty && part.title==expected.title &&
+                        expected.compatible(with:part) && credit.count>=2 && credit==Self.firstCredit(m["作者"]) &&
+                        local["出版社"] != nil && local["出版社"]==m["出版社"] &&
+                        m["版本说明"]==local["版本说明"] && m["数字版次"]==local["数字版次"] &&
+                        !item.conflicts(local).contains("ISBN")
+                }
+                let topics=works.compactMap{$0.values["主题词"]}
+                if var common=works.first,let first=topics.first,Set(topics.map(CatalogPart.normalize)).count==1 {
+                    common.values=["主题词":first]
+                    candidates=[(common,"同著作与卷次，仅核对主题词")]
+                }
+            }
         }
         guard candidates.count==1,var record=candidates.first?.0,let reason=candidates.first?.1 else {
             let expected=CatalogPart(local)
@@ -215,6 +259,9 @@ struct CatalogComparison {
                 }
             }
             return
+        }
+        if reason=="台湾 ISBN、出版项与责任者互证" {
+            record.values=record.values.filter{["ISBN","主题词","出版地","原书定价","币种","页数"].contains($0.key)}
         }
         if reason=="ISBN、题名拼音、出版年和出版社核准" {
             // Retain the original entry for review. A romanized record can

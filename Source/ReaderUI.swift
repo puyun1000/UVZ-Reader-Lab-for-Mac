@@ -444,19 +444,17 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
         }
         controller.show(on: window); updateControls()
     }
-    func performRename(stem: String, metadata: [String: String]? = nil, preserveDates: Bool = true) throws {
-        guard let book else { return }
-        let newURL = try book.updateInformation(stem: stem, metadata: metadata, backup: AppSettings().backups, preserveDates: preserveDates)
-        save(); let saved = state
-        open(newURL, preserving: saved)
-    }
     @objc func renameZip() {
         guard let book, !book.isPDZ, !window.hasDocumentDialog else { return }
         let sheet = RenameSheet(book: book); renameSheet = sheet; sheet.currentPage = state.page
         for index in book.pages.indices where book.pages[index].key.group == 2 || index == state.page {
             if let cached = analysisCache.object(forKey: analysisKey(index)) { sheet.cachedCopyrightText[index] = cached.transcript }
         }
-        sheet.onRename = { [weak self] name, metadata, preserve in try self?.performRename(stem: name, metadata: metadata, preserveDates: preserve) }
+        sheet.onSaved = { [weak self] destination in
+            guard let self else {return}
+            self.save()
+            self.open(destination,preserving:self.state)
+        }
         sheet.onClose = { [weak self] in self?.renameSheet = nil; self?.updateControls() }
         NativeDialog.present(sheet.window, on: window); sheet.prepareForDisplay(); updateControls()
     }

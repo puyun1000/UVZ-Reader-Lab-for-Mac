@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import ImageIO
 
 func emit(_ value: [String: Any]) throws {
@@ -8,6 +9,59 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+if args.count==2,args[1]=="--pdf-studio-tests" {
+    do {
+        _=NSApplication.shared
+        let fm=FileManager.default,folder=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer {try? fm.removeItem(at:folder)}
+        var checks=[String]()
+        func check(_ ok:Bool,_ name:String)throws {guard ok else {throw ReaderFailure(name)};checks.append(name)}
+        func url(_ name:String)->URL {folder.appendingPathComponent(name+".pdf")}
+        let bounds=CGRect(x:0,y:0,width:400,height:600),box=CGRect(x:20,y:100,width:210,height:40)
+        let source=try StudioEngine.draw([StudioEdit(box:box,text:"Original")],in:bounds)
+        for name in ["a","b"] {try source.write(to:url(name))}
+        var draft=try StudioBook(url("a"))
+        let objects=try StudioEngine.objects(source,0)
+        try check(objects.first?.text=="Original","读取原文字对象")
+        draft.pages[0].changes=[StudioEdit(remove:objects.first?.index,box:box,text:"Revised")]
+        try draft.insert([url("b")],at:1)
+        draft.blank(after:1);draft.move([1,2],to:0);draft.pages[0].angle=90
+        try draft.write([(url("copy"),draft.pages)])
+        guard let copy=PDFDocument(url:url("copy")) else {throw ReaderFailure("另存结果不可读")}
+        try check(copy.pageCount==3 && copy.page(at:0)?.rotation==90 && copy.page(at:1)?.bounds(for:.mediaBox)==bounds,"合并、移动、空白页、旋转")
+        let content=copy.page(at:2)?.string ?? ""
+        try check(content.contains("Revised") && !content.contains("Original"),"文字替换后原对象已移除")
+        try check(try Data(contentsOf:url("a"))==source,"另存不修改来源")
+        try draft.write([(url("one"),[draft.pages[0]]),(url("two"),Array(draft.pages.suffix(2)))])
+        try check(PDFDocument(url:url("one"))?.pageCount==1 && PDFDocument(url:url("two"))?.pageCount==2,"提取和拆分")
+        var rejected=false
+        do {try draft.write([(url("other"),draft.pages),(url("one"),draft.pages)])}catch{rejected=true}
+        try check(rejected && !fm.fileExists(atPath:url("other").path),"拆分冲突不留下部分结果")
+        draft.pages.remove(at:1)
+        try draft.write([(draft.original,draft.pages)],direct:true)
+        try check(PDFDocument(url:draft.original)?.pageCount==2,"删除页与直接保存")
+        rejected=false
+        do {try draft.write([(draft.original,draft.pages)],direct:true)}catch{rejected=true}
+        try check(rejected,"拒绝覆盖已经变化的文件")
+        let extended=["书名":"测试图书","作者":"张明著","出版日期":"2026.03","出版地":"台北","主题词":"书目","出版社":"测试出版社","SS号":"12345678"]
+        try NativeDocumentMetadata.write(extended,from:url("a"),to:url("info"))
+        var stamped=try StudioBook(url("info"))
+        stamped.blank(after:0)
+        try stamped.write([(url("info-out"),stamped.pages)])
+        let info=try BookArchive(url:url("info-out"))
+        try check(extended.allSatisfy{info.metadata[$0.key]==$0.value},"页面整理后保留完整图书信息")
+        var attempts=0
+        let bitmap=CGContext(data:nil,width:200,height:250,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0)!.makeImage()!
+        let _=try BibliographicOCR.resilientLines(bitmap,options:.saved) { image,_ in
+            attempts+=1
+            if attempts==1 {throw NSError(domain:"TextRecognition.CRImageReaderError",code:1)}
+            try check(image.width<bitmap.width && image.bitsPerPixel==32,"识别失败后重建 RGB 缓冲区")
+            return []
+        }
+        try emit(["passed":checks.count,"checks":checks]);exit(0)
+    } catch {FileHandle.standardError.write(Data(error.localizedDescription.utf8));exit(1)}
+}
 if args.count==4,args[1]=="--page-sequence" {
     do {
         let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
@@ -563,6 +617,16 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             let romanLocal=["书名":"中国文化与历史","出版社":"香港大学出版社","出版日期":"2021","ISBN":base["ISBN"]!]
             translit.include(rows(["书名":"Zhongguo wen hua yu li shi","出版社":"Xianggang da xue chu ban she","作者":"Anonymous","主题词":"History","出版地":"Xianggang","出版日期":"2021"]),site:.open,local:romanLocal)
             try check(translit.values["出版地"]=="香港" && translit.values["作者"]==nil && translit.values["书名"]==nil,"完整拼音题名与出版信息互证只补有限字段")
+            let unit=["书名":"新譯文集（下）","出版社":"三民書局","作者":"王明注譯","出版日期":"2002"]
+            let setRow=CatalogRecord(values:["书名":"新譯文集","作者":"王明注譯","出版社":"三民","出版日期":"2002","主题词":"文學","页数":"988","原书定价":"910","ISBN":"9780306406157"])
+            var matchSet=CatalogComparison()
+            matchSet.include(CatalogHits(records:[setRow]),site:.taiwan,local:unit)
+            try check(matchSet.values["主题词"]=="文學" && matchSet.values["ISBN"]==nil && matchSet.values["页数"]==nil && matchSet.values["原书定价"]==nil,"整套信息不覆盖分册的页数、价格或 ISBN")
+            var oppositePart=setRow;oppositePart.values["书名"]="新譯文集（上）"
+            try check(!SetCatalog.shared(oppositePart,unit,site:.taiwan),"不从其他卷册借用字段")
+            let completeSeries=["书名":"史料目録（全2册）","出版日期":"1990-1991","出版社":"甲文庫"]
+            let parts=(1...2).map{CatalogRecord(values:["书名":"史料目録 第\($0)分冊","出版日期":"199\($0-1)","出版社":"甲文庫","主题词":"史料","页数":"44"])}
+            try check(SetCatalog.sequence(parts,completeSeries)?.values==["主题词":"史料"] && SetCatalog.sequence([parts[1]],completeSeries)==nil,"日本分册必须齐全并核对整套出版起止年")
             let hkInput=["书名":"港版测试书","ISBN":"9789880000003","出版地":"香港"]
             var hkTerms=[String]()
             let hkRun=CatalogRun()
@@ -729,6 +793,11 @@ if args.count == 2, args[1] == "--region-model-tests" {
                   "转换中文位值与旧式合数，保留标题自身的括注")
         try check(ContentsOCRText.prepare("（一）研究方法\\19\n2022 年会议……7\n黄精｜五")=="（一）研究方法\t19\n2022 年会议\t7\n黄精\t5","保留分项与年份，识别反斜杠、竖线页码")
         try check(ContentsRegionRecognizer.verifyHeadings("历史 变化\t12",["历史的变化"])=="历史 的变化\t12" && ContentsRegionRecognizer.verifyHeadings("历史变化\t1",["历史的变化","历史变化"])=="历史变化\t1","原目录仅佐证缺字，保留页码及冲突项")
+        try check(PageInspection.folio("（第一百零三頁）")==103 && PageInspection.folio("二〇七")==207,"中文页码与数字串")
+        try check(PageInspection.folio("004 书眉")==4 && PageInspection.folio("2025")==nil,"书眉页码与年份")
+        try check(PageInspection.implied([10,nil,12],1)==11 && PageInspection.implied([10,nil,11],1)==nil,"仅在前后页码一致时推算")
+        let side=PageInspection.EvidenceLine(text:"３７",box:CGRect(x:0.01,y:0.50,width:0.04,height:0.06),confidence:0.98)
+        try check(PageInspection.printedNumber([side])==37,"侧边页码")
         try check(!PageInspection.discontinuities([108,109,10,111,112]).contains{$0.text.contains("疑似缺")}, "排除孤立误读造成的长段缺页")
         let old = "已有目录\t1\n结尾目录\t2"
         let (value,range) = ContentsOCRText.inserting("识别目录\t3",into: old,at: 0)

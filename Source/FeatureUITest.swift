@@ -196,6 +196,7 @@ final class FeatureUITest:NSObject,NSApplicationDelegate {
             stage = 3
         case 3:
             guard let reader, reader.hasRenderedImage else { return }
+            if let book=reader.book {try testGridKeys(book)}
             func button(_ title: String, in view: NSView) -> NSButton? {
                 if let view = view as? NSButton, view.title == title { return view }
                 return view.subviews.lazy.compactMap { button(title, in: $0) }.first
@@ -235,6 +236,43 @@ final class FeatureUITest:NSObject,NSApplicationDelegate {
             try check(copy.pages.count == 32 && unchanged, "范围另存通过原生界面并保留原书")
             try finish()
         }
+    }
+    private func testGridKeys(_ book:BookArchive) throws {
+        let proof=PageRepairWindow(book:book,current:0)
+        defer {proof.closeWindow()}
+        proof.window.makeKeyAndOrderFront(nil)
+        proof.selectPhysical(1)
+        proof.displayMode.selectedSegment=1;proof.changeDisplay()
+        let grid=proof.grid
+        try check(proof.window.firstResponder === grid,"切换缩略图后可直接使用键盘")
+        func press(_ code:UInt16,_ character:String,shift:Bool=false) {
+            var flags:NSEvent.ModifierFlags=code==49 ? []:[.function]
+            if shift {flags.insert(.shift)}
+            let event=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,
+                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:proof.window.windowNumber,
+                context:nil,characters:character,charactersIgnoringModifiers:character,isARepeat:false,keyCode:code)!
+            proof.window.sendEvent(event)
+            grid.layoutSubtreeIfNeeded()
+        }
+        press(121,"\u{f72d}")
+        let step=proof.pageTable.selectedRow
+        try check(step>1 && grid.selectionIndexes==IndexSet(integer:step) && proof.physicalField.integerValue==step+1,
+                  "Page Down 按屏选页并联动页码")
+        press(116,"\u{f72c}")
+        try check(proof.pageTable.selectedRow==0,"Page Up 回到原选页")
+        press(121,"\u{f72d}",shift:true)
+        try check(proof.pageTable.selectedRowIndexes==IndexSet(integersIn:0...step),"Shift 翻页连续扩选")
+        press(116,"\u{f72c}",shift:true)
+        press(124,"\u{f703}")
+        try check(grid.selectionIndexes==IndexSet(integer:1),"Shift 反向收回并支持方向键")
+        press(119,"\u{f72b}");press(121,"\u{f72d}")
+        let end=book.pages.count-1
+        let frame=grid.layoutAttributesForItem(at:IndexPath(item:end,section:0))?.frame
+        try check(proof.pageTable.selectedRow==end && frame?.intersects(grid.visibleRect)==true,"末页可见，继续翻页不越界（选中 \(proof.pageTable.selectedRow+1)，末页 \(frame ?? .zero)，视区 \(grid.visibleRect)）")
+        press(115,"\u{f729}");press(49," ");press(49," ");press(49," ",shift:true)
+        proof.displayMode.selectedSegment=0;proof.changeDisplay()
+        try check(proof.pageTable.selectedRow==1 && proof.physicalField.integerValue==2,
+                  "首尾跳转、空格逐页与返回列表保持同步")
     }
     private func screenshot(_ window: NSWindow, _ name: String) throws {
         guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }

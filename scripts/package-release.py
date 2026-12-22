@@ -28,10 +28,11 @@ with tempfile.TemporaryDirectory(prefix='uvz-package-') as td:
   with path.open('rb') as stream:magic=stream.read(4)
   if magic!=bytes.fromhex('cffaedfe'):continue
   assert run('lipo','-archs',path).strip()=='arm64'
-  assert re.search(r'minos\s+14\.0(?:\s|$)',run('xcrun','vtool','-show-build',path))
+  expected='13.0' if path==app/'Contents/Frameworks/libpdfium.dylib' else '14.0'
+  assert re.search(r'minos\s+'+re.escape(expected)+r'(?:\s|$)',run('xcrun','vtool','-show-build',path))
   assert '/opt/homebrew/' not in run('otool','-L',path)
   binaries.append(str(path.relative_to(app)))
- assert len(binaries)==9,binaries
+ assert len(binaries)==10 and "Contents/Frameworks/libpdfium.dylib" in binaries,binaries
  run('ditto','-c','-k','--keepParent','--norsrc',source,sourcezip)
  with zipfile.ZipFile(sourcezip) as z:
   for name in files:assert z.read('UVZReaderLab/'+name)==(r/name).read_bytes()

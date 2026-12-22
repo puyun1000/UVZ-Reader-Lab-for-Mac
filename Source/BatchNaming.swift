@@ -293,7 +293,7 @@ enum BatchNaming {
                         progress("识别\(declaredRole)（物理\(index+1)）")
                         var pageOptions = options
                         if ["版权页", "封底"].contains(declaredRole), options.layout == "vertical" { pageOptions.layout = "auto" }
-                        let lines = try BibliographicOCR.lines(source.image(at:index),options:pageOptions)
+                        let lines = try BibliographicOCR.resilientLines(source.image(at:index),options:pageOptions)
                         return (TextRecognition.ordered(lines).map(\.text).joined(separator:"\n"),lines,false)
                     }
                     let (text,lines,textLayer) = page
@@ -388,6 +388,40 @@ enum BatchNaming {
                let date=nameValues["出版日期"],date.prefix(4)==draft["出版日期",default:""].prefix(4),
                let press=nameValues["出版社"],equivalent("出版社",press,draft["出版社",default:""]) {
                 draft["书名"]=m[0];draft["数字版次"]="第"+n+"版"
+            }
+        }
+        if let raw=nameValues["书名"] {
+            let core=raw.replacingOccurrences(of:#"^.{2,12}(?:书系|書系|丛书|叢書)\s+"#,with:"",options:.regularExpression)
+            if original["书名",default:""].isEmpty,let m=BookMetadata.captures(#"^(.+?)(?:\s+|(?=（[^）]{1,4}）))(.{2,55}(?:著|編|编|譯|译))\s+([^\s]{2,20}出版社)\s*((?:19|20)\d\d(?:[.-]\d\d?)?)$"#,core).first,
+               guess==raw || guess==core || guess.isEmpty || equivalent("书名",guess,m[0]) || CatalogPart.normalize(raw)==CatalogPart.normalize(guess) {
+                for (key,value) in zip(["书名","作者","出版社","出版日期"],m) where key=="书名" || draft[key,default:""].isEmpty {draft[key]=value}
+            }
+            if let m=BookMetadata.captures(#"^(.+?)\s+★[0-9.]+\s+(\S{2,25})\s+([^\s]+出版社)\s+((?:19|20)\d\d)-(\d{1,2})$"#,raw).first,
+               CatalogPart.normalize(guess)==CatalogPart.normalize(m[0]) || guess==raw {
+                if original["书名",default:""].isEmpty {draft["书名"]=m[0]}
+                if draft["出版社",default:""].isEmpty {draft["出版社"]=m[2]}
+                if draft["出版日期",default:""].isEmpty,let month=Int(m[4]),(1...12).contains(month) {
+                    draft["出版日期"]=m[3]+String(format:".%02d",month)
+                }
+            }
+            let dot=BookMetadata.captures(#"^((?:19|20)\d\d)-([^.]+)\.(上中下|上下|上|中|下)\.(.{2,80})\.(三民書局|三民书局)$"#,raw).first
+            let spaced=BookMetadata.captures(#"^(\S+?)\s+(?:(上|中|下)\s+)?(.+?)\s+(三民書局|三民书局)(?:股份有限公司)?\s+((?:19|20)\d\d)$"#,raw).first
+            if let parts=dot ?? spaced.map({[$0[4],$0[0],$0[1],$0[2],$0[3]]}),
+               draft["出版日期",default:""].isEmpty || draft["出版日期"]?.hasPrefix(parts[0])==true,
+               draft["出版社",default:""].isEmpty || SetCatalog.press(draft["出版社"] ?? "")==SetCatalog.press(parts[4]) {
+                let base=CatalogPart.normalize(parts[1])
+                if guess.isEmpty || guess==raw || [base,base+"上",base+"下",base+"中",base+parts[2]].contains(CatalogPart.normalize(guess)) {
+                    // A combined file can have the embedded title of its first scan.
+                    let tail=String(CatalogPart.normalize(guess).dropFirst(base.count))
+                    if original["书名",default:""].isEmpty || (parts[2].count>1 && parts[2].contains(tail) && tail.count==1) {
+                        draft["书名"]=parts[1]+(parts[2].isEmpty ? "":"（"+parts[2]+"）")
+                    }
+                    if draft["出版社",default:""].isEmpty {draft["出版社"]=parts[4]}
+                    if draft["出版日期",default:""].isEmpty {draft["出版日期"]=parts[0]}
+                    if draft["作者",default:""].isEmpty,parts[3].hasSuffix("譯") || parts[3].hasSuffix("譯釋") {
+                        draft["作者"]=parts[3].replacingOccurrences(of:".",with:"，")
+                    }
+                }
             }
         }
         if original["出版地",default:""].isEmpty,let city=draft["出版地"] {

@@ -29,6 +29,7 @@ final class PageAdjustmentWindow: NSObject, NSWindowDelegate, NSTextFieldDelegat
     private var fingerprint: String?
     private var cached: (Int, CGImage)?
     private var saveOperation: Operation?
+    var isSaving:Bool {saveOperation != nil}
     private var closed = false
     var onClose: (() -> Void)?
     var onSaved: ((URL) -> Void)?

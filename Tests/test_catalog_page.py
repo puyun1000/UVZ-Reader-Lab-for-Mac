@@ -11,6 +11,8 @@ with tempfile.TemporaryDirectory(prefix="catalog-dom-") as td:
     code = (root / "Source/CatalogBrowser.swift").read_text()
     site = (root / "Source/RegionalCatalog.swift").read_text()
     source.write_text(code.split("extension CatalogPage {", 1)[0] + code[code.index("extension CatalogPage {\n    // Only ordinary"):code.index("/// Keep one WebKit context")] + site[site.index("enum SitePage {"):site.index("/// An isolated")])
+    with source.open('a') as f:
+        f.write("\nenum LoginPage {\n" + code[code.index("    static let fillLibraryLogin"):code.index("    @objc private func loginOptions")] + "}\n")
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", source,
                     root / "Tests/CatalogPageTests.swift", "-o", program], check=True)
     subprocess.run([program], check=True, timeout=20)

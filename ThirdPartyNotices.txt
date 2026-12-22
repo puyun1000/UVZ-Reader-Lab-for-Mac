@@ -93,3 +93,5 @@ CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
 Unmodified lookup tables and license in Resources/ReaderCatalog. Reader Lab uses
 a Swift implementation of the lookup profiles and reports candidates for review.
 No upstream userscript is included or executed.
+
+PDFium · Chromium Authors · BSD-style license. Distributed via pypdfium2 5.16.0. Binary provenance and complete licenses in Resources/PDFium.

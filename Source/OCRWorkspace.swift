@@ -158,7 +158,7 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
         let previous = button("上一页",#selector(previousPage)), next = button("下一页",#selector(nextPage))
         pageField.integerValue = self.page+1; pageField.widthAnchor.constraint(equalToConstant: 52).isActive = true; pageField.target = self; pageField.action = #selector(pageEntered)
         zoom.widthAnchor.constraint(equalToConstant: 100).isActive = true; zoom.target = self; zoom.action = #selector(zoomChanged); zoom.isContinuous = true
-        let tools = NSStackView(views: [previous,pageField,CenteredTextField(labelWithString: "/ \(book.pages.count)"),next,NSView(),CenteredTextField(labelWithString: "放大"),zoom,button("适合窗口",#selector(fitImage)),button("旋转",#selector(rotateImage))]); tools.spacing = 8
+        let tools = NSStackView(views: [previous,pageField,CenteredTextField(labelWithString: "/ \(book.pages.count)"),next,NSView(),foliosOnly,CenteredTextField(labelWithString: "放大"),zoom,button("适合窗口",#selector(fitImage)),button("旋转",#selector(rotateImage))]); tools.spacing = 8
         imageScroll.documentView = canvas; imageScroll.hasVerticalScroller = true; imageScroll.hasHorizontalScroller = true; imageScroll.autohidesScrollers = true
         selectionOutline.canvas = canvas; canvas.addSubview(selectionOutline); selectionOutline.autoresizingMask = [.width,.height]
         canvas.onSelected = { [weak self] in self?.recognizeSelection() }
@@ -248,22 +248,24 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
             return [("未能单独定位，显示最近一次框选原图 · "+line,source)]
         }
     }
+    private let foliosOnly=NSButton(checkboxWithTitle:"仅识别页码",target:nil,action:nil)
     @objc func recognizeSelection() {
         guard let image,let selection = canvas.selection else { status.stringValue = "请先在左侧页面拖出识别范围。"; return }
         selectionOutline.needsDisplay = true
         do {
             let cropped = try RegionGeometry.crop(image,rect: selection)
             invalidate(); recognizing = true; importButton.isEnabled = false
+            let only=foliosOnly.state == .on
             let headings=book.chapters.map(\.title)
             let current = token, appendText = append.state == .on, cleanPages = splitOnImport.state == .on, originalText = resultText.string, options = recognitionControls.options
             status.stringValue = "正在识别框选区域（\(cropped.width) × \(cropped.height)）…"
             queue.addOperation { [weak self] in
-                let result = Result { try ContentsRegionRecognizer.recognize(cropped,options:options,organize:cleanPages,headings:headings) }
+                let result = Result { try only ? ContentsRegionRecognizer.pageLabels(cropped,options:options):ContentsRegionRecognizer.recognize(cropped,options:options,organize:cleanPages,headings:headings) }
                 DispatchQueue.main.async {
                     guard let self,!self.closed,self.token == current else { return }; self.recognizing = false; self.importButton.isEnabled = true
                     switch result {
                     case .success(let value):
-                        let text = (cleanPages ? ContentsOCRText.prepare(value) : value).trimmingCharacters(in: .newlines)
+                        let text = (cleanPages && !only ? ContentsOCRText.prepare(value) : value).trimmingCharacters(in: .newlines)
                         guard !text.isEmpty else { self.status.stringValue = "该区域未识别到文字，请放大或重新框选。"; return }
                         let source = self.resultText.string as NSString
                         let shouldAppend = appendText || self.resultText.string != originalText
@@ -304,6 +306,13 @@ final class RegionOCRController: NSObject, NSWindowDelegate, NSSplitViewDelegate
 /// Joins separately detected page numbers with their title on the same baseline.
 enum ContentsRegionRecognizer {
     struct Line { let text: String; let box: CGRect }
+    static func pageLabels(_ image:CGImage,options:RecognitionOptions)throws->String {
+        let lines=try TextRecognition.lines(image,options:options)
+        let labels=TextRecognition.ordered(lines).compactMap{PageInspection.folio($0.text,isolated:true)}
+        if !labels.isEmpty {return labels.map(String.init).joined(separator:"\n")}
+        if let n=FolioVision.vertical(image) ?? FolioVision.footer(image) {return String(n)}
+        return ""
+    }
     static func assemble(_ lines: [Line]) -> String {
         var rows: [[Line]] = []
         for line in lines.sorted(by: { $0.box.midY > $1.box.midY }) {
@@ -315,6 +324,15 @@ enum ContentsRegionRecognizer {
         }
         return rows.map { row in
             let fragments = row.sorted { $0.box.minX < $1.box.minX }
+            if fragments.count>=2,let first=fragments.first,let last=fragments.last {
+                let a=PageInspection.folio(first.text,isolated:true),b=PageInspection.folio(last.text,isolated:true)
+                if let n=b,a==nil,last.box.minX-fragments[fragments.count-2].box.maxX>0.015 {
+                    return fragments.dropLast().map(\.text).joined(separator:" ")+"\t"+String(n)
+                }
+                if let n=a,b==nil,fragments[1].box.minX-first.box.maxX>0.04 && !(1500...2099).contains(n) {
+                    return fragments.dropFirst().map(\.text).joined(separator:" ")+"\t"+String(n)
+                }
+            }
             return fragments.enumerated().map { index,line in
                 if index == 0 { return line.text }
                 let page = index == fragments.count-1 && line.text.range(of: "^(?:cov|bok|leg|fow|!|att|bac|ffl|bfl|@)?-?[0-9]+$",options: [.regularExpression,.caseInsensitive]) != nil
@@ -451,6 +469,29 @@ enum ContentsRegionRecognizer {
             }
         }
         if lines.contains(where: \.vertical) { return TextRecognition.ordered(lines).map(\.text).joined(separator:"\n") }
+        // Recheck an isolated trailing digit that Vision omitted from a line.
+        // Require a separate ink group, aligned with the heading and read
+        // independently of the other lines. Never synthesize a missing target.
+        if let p=FolioVision.Plane(image,limit:2200) {
+            for i in lines.indices.prefix(64) {
+                let line=lines[i],b=line.box
+                guard b.height>0.012,line.text.count>=2,
+                      !ContentsOCRText.prepare(line.text).contains("\t"),
+                      !lines.contains(where:{$0.box.minX>b.maxX && abs($0.box.midY-b.midY)<b.height*0.55}) else {continue}
+                let y0=max(0,Int((1-b.maxY-b.height*0.2)*CGFloat(p.h))),y1=min(p.h,Int((1-b.minY+b.height*0.2)*CGFloat(p.h)))
+                guard y1-y0>=10 else {continue}
+                let xs=Int(b.minX*CGFloat(p.w))..<p.w,band=y0..<y1
+                let columns=p.cols(xs,band)
+                let runs=TextRecognition.runs(columns,threshold:max(2,band.count/10),gap:max(1,band.count/6))
+                guard let g=runs.last,let preceding=runs.dropLast().last,
+                      g.lowerBound-preceding.upperBound>band.count,g.lowerBound>p.w/2,g.count<band.count*3 else {continue}
+                let outer=max(xs.lowerBound,g.lowerBound-band.count/7)..<min(p.w,g.upperBound+band.count/7)
+                let ink=p.rows(outer,band)
+                guard let top=ink.firstIndex(where:{$0>0}),let bottom=ink.lastIndex(where:{$0>0}),bottom-top>band.count/2,
+                      let (digits,_)=FolioVision.decimal(p,outer,top..<(bottom+1),minimum:0.79),let n=Int(digits),n>0,n<=9999 else {continue}
+                lines[i] = .init(text:line.text+"\t"+String(n),box:b,confidence:line.confidence)
+            }
+        }
         return assemble(lines.map { Line(text:$0.text,box:$0.box) })
     }
 }
@@ -494,6 +535,10 @@ enum ContentsOCRText {
             let indentation = line.prefix(while: { $0 == "\t" })
             let body = String(line.dropFirst(indentation.count))
             if body.hasSuffix("\t") { return line }
+            if let pair=BookMetadata.captures(#"^(.+?)(?:[.·…•]{2,}|\s+)第?([0-9〇零一二三四五六七八九十百千兩两]+)[页頁葉叶]$"#,body).first,
+               let n=PageInspection.folio(pair[1],isolated:true) {
+                return String(indentation)+pair[0]+"\t"+String(n)
+            }
             if let match = groups(trailing, body), let page = normalized(match[1].isEmpty ? match[2] : match[1]) {
                 let heading = title(match[0], removing: trailingLeaders)
                 if !heading.isEmpty { return String(indentation) + heading + "\t" + page }

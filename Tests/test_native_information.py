@@ -8,6 +8,25 @@ def run(*args,ok=True):
  assert p.returncode!=0;return p.stderr
 with tempfile.TemporaryDirectory(prefix='uvz-native013-') as td:
  f=Path(td)
+ writer=PdfWriter();writer.add_blank_page(width=420,height=600)
+ reserved=f/'reserved.pdf';writer.write(reserved)
+ original=reserved.read_bytes()
+ assert b'0000000000 65535 f' in original
+ fixture=original.replace(b'0000000000 65535 f',b'0000000000 65536 f',1)
+ reserved.write_bytes(fixture)
+ plan=f/'head.json';plan.write_text(json.dumps(dict(stem='reserved',metadata={'书名':'回读测试'})))
+ run('--update-information',reserved,plan)
+ assert reserved.read_bytes().startswith(fixture) and run('--inspect',reserved)['metadata']['书名']=='回读测试'
+ checks.append('PDF tolerates generation 65536 only in reserved free head')
+ invalid=original.replace(b' 00000 n',b' 65536 n',1)
+ assert original!=invalid
+ reserved.write_bytes(invalid)
+ # Exercise the strict incremental writer. Information-only saves also support
+ # a full rewrite through PDFKit for documents the incremental parser rejects.
+ plan.write_text(json.dumps(dict(chapters=[dict(title='目录',page=1,level=0)],metadata={'书名':'回读测试'})))
+ assert '交叉引用表项无效' in run('--apply-draft',reserved,plan,ok=False)
+ assert reserved.read_bytes()==invalid
+ checks.append('PDF outline writer rejects invalid live generation without replacement')
  for ext in ['pdf','djvu']:
   src=f/('original.'+ext)
   if ext=='djvu':

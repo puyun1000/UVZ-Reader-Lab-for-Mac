@@ -15,8 +15,8 @@ enum PublicationRegion:String,CaseIterable {
     }
     var publishers:String {
         switch self {
-        case .mainland:return "人民出版社|中国社会科学出版社|中西书局|中華書局北京|中国.*出版社|二十一世纪出版社"
-        case .taiwan:return "國立臺灣|聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|中央研究院|商周出版|臺灣商務"
+        case .mainland:return "人民出版社|中国社会科学出版社|中西书局|中華書局北京|中国.*出版社|二十一世纪出版社|中信出版社|中国藏学出版社"
+        case .taiwan:return "國立臺灣|聯經出版|联经出版|遠流出版|遠景出版|時報文化|時報出版|麥田出版|五南圖書|三民書局|三民书局|中央研究院|商周出版|臺灣商務"
         case .hongKong:return "香港|中文大學出版社|牛津大學出版社（港|三聯書店（香港"
         case .japan:return "東洋文庫|春秋社|平楽寺書店|平樂寺書店|岩波書店|岩波书店|講談社|新潮社|集英社|小学館|吉川弘文館|平凡社|角川書店|筑摩書房"
         case .uk:return "british library publishing|london university press"
@@ -140,14 +140,23 @@ extension CatalogSource {
         guard let selected=resolve(fields) else {throw ReaderFailure(Self.recommendation(fields).1)}
         let terms=query.map{[$0]} ?? CatalogHits.terms(fields)
         guard let term=terms.first,!term.isEmpty else {throw ReaderFailure("请填写 ISBN 或书名。")}
-        progress(term)
+        let lookupTerm=SetCatalog.query(term,selected)
+        progress(lookupTerm)
         if selected.duxiu {
             return try await CatalogBrowser.shared.search(fields,on:parent,query:query,source:selected,allowSkip:allowSkip,progress:progress)
         }
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
             return try await Self.openLibrary(isbn)
         }
-        return try await SiteBrowser.worker(selected).lookup(selected,term:term,parent:parent,fields:fields)
+        if selected == .ndl {
+            do {
+                let hits=try await NDLFeed.search(lookupTerm)
+                if !hits.records.isEmpty {return hits}
+            } catch is CancellationError {throw CancellationError()}
+            catch SiteBrowser.AccessIssue.unavailable {throw SiteBrowser.AccessIssue.unavailable}
+            catch {try Task.checkCancellation()}
+        }
+        return try await SiteBrowser.worker(selected).lookup(selected,term:lookupTerm,parent:parent,fields:fields)
     }
     static func cancel(_ parent:NSWindow) {
         CatalogBrowser.shared.cancel(parent);SiteBrowser.cancelAll(parent)
@@ -160,7 +169,7 @@ extension CatalogSource {
         lastOpen=Date()
         let url=URL(string:"https://openlibrary.org/api/books?bibkeys=ISBN:"+isbn+"&format=json&jscmd=data")!
         var request=URLRequest(url:url,timeoutInterval:18)
-        request.setValue("UVZReaderLab/0.38 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
+        request.setValue("UVZReaderLab/0.39 (https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await URLSession.shared.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200,response.url?.host=="openlibrary.org",data.count<2_000_000,
               let root=try JSONSerialization.jsonObject(with:data) as? [String:Any] else {throw ReaderFailure("Open Library 暂未返回可用题录。")}
@@ -293,11 +302,17 @@ enum SitePage {
         put('书名',field('書名'));put('作者',field('作者'));put('出版社',field('出版機構'));
         put('主题词',field('主題標題')?.replace(/[;；\s]+$/,''));put('丛书名',field('叢書名'));
         put('数字版次',field('出版版次'));
+        // Retain a common publication month even when the binding is ambiguous.
         const editions=cols.filter(c=>c.length>=3&&isbn(c[0]));
         // Different bindings can have different prices under a common title.
         // A matching ISBN selects the binding, never a physical volume.
         const selected=editions.length>1 && typeof requestedISBN==='string' ?
           editions.filter(c=>isbn(c[0]).replace(/[- ]/g,'')===requestedISBN):editions;
+        const dates=[...new Set(editions.map(c=>c.find(v=>/^\d{2,3}\/\d\d$/.test(v))))];
+        if(editions.length>1 && dates.length===1 && dates[0]){
+          const [y,m]=dates[0].split('/');
+          put('出版日期',String(Number(y)+1911)+'.'+m);
+        }
         if(selected.length===1){
           const row=selected[0],d=row.find(v=>/^\d{2,3}\/\d\d$/.test(v));
           put('ISBN',isbn(row[0]));
@@ -395,6 +410,18 @@ enum SitePage {
         return {links:all,titles,years,editions,imprints};
       }
       const list=[...new Set(links.filter(match).map(a=>a.href))];
+      if(host==='isbn.ncl.edu.tw' && list.length>1){
+        const years={},titles={};
+        for(const a of links.filter(match)){
+          const row=a.closest('tr,li');
+          if(!row||Array.from(row.querySelectorAll('a[href]')).some(x=>match(x)&&x.href!==a.href))continue;
+          const summary=clean(row.innerText).slice(0,700);
+          titles[a.href]=summary;
+          const dates=[...new Set(Array.from(summary.matchAll(/(?:^|\D)((?:19|20)\d{2})(?=\D|$)/g),m=>m[1]))];
+          if(dates.length===1)years[a.href]=dates[0];
+        }
+        return {links:list.slice(0,40),titles,years};
+      }
       if(host==='ncltw.primo.exlibrisgroup.com' && !list.length && path.endsWith('/search')){
         const groups=[...new Set(links.filter(a=>a.hostname===host && a.pathname==='/nde/frbrversionslist').map(a=>a.href))];
         if(groups.length)return {links:groups.slice(0,20),group:true};
@@ -633,6 +660,19 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             }
             if !opened,let links=data["links"] as? [String],!links.isEmpty {
                 var candidates=links
+                if site == .taiwan,links.count>1,let titles=data["titles"] as? [String:String] {
+                    let year=String(fields["出版日期",default:""].prefix(4))
+                    let press=SetCatalog.press(fields["出版社"] ?? "")
+                    let author=CatalogPart.normalize(fields["作者"]?.components(separatedBy:"，").first ?? "")
+                        .replacingOccurrences(of:"(著|主编|编|注译释|注译|译)$",with:"",options:.regularExpression)
+                    let years=data["years"] as? [String:String] ?? [:]
+                    candidates=links.filter { link in
+                        let text=CatalogPart.normalize(titles[link] ?? "")
+                        let exact=CatalogRecord.isbn(term).map{text.contains($0)} ?? false
+                        return exact || (year.count==4 && years[link]==year && text.contains(CatalogPart.normalize(term)) &&
+                                       (press.count>=2 && text.contains(press) || author.count>=2 && text.contains(author)))
+                    }
+                }
                 if site == .hkall,links.count>1 {
                     candidates=Self.holdings(links,fields:fields,term:term,
                         titles:data["titles"] as? [String:String] ?? [:],
@@ -669,5 +709,139 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             }
         }
         throw AccessIssue.timeout
+    }
+}
+
+/// The title used for discovery may omit a volume. Never remove the volume
+/// when comparing results or naming a document.
+enum SetCatalog {
+    static func base(_ title:String)->String {
+        title.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of:#"\s*【[^】]+】(?=\s*\(全)"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#"(?:\s+|[:.]\s*|\s*\()(?:上中下|上下|上|中|下|(?:全|第)[一二三四五六七八九十0-9]+)(?:册|冊|巻|卷|集|部)?\)?\s*$"#,with:"",options:.regularExpression)
+            .trimmingCharacters(in:.whitespaces)
+    }
+    static func query(_ term:String,_ site:CatalogSource)->String {
+        guard CatalogRecord.isbn(term)==nil,[.taiwan,.primo,.ndl].contains(site) else {return term}
+        let title=base(term)
+        guard title.count>=2 else {return term}
+        if site == .ndl {return title.components(separatedBy:":").first ?? title}
+        return title.applyingTransform(StringTransform("Simplified-Traditional"),reverse:false) ?? title
+    }
+    static func press(_ raw:String)->String {
+        let normalized=CatalogPart.normalize(raw).replacingOccurrences(of:"(?:股份)?有限公司$",with:"",options:.regularExpression)
+        return normalized=="三民" ? "三民书局":normalized
+    }
+    // A complete sequence of separately catalogued Japanese fascicles can
+    // corroborate a set's subject. No volume identifiers or extents cross over.
+    static func sequence(_ rows:[CatalogRecord],_ fields:CatalogRecord.Fields)->CatalogRecord? {
+        let title=fields["书名",default:""].precomposedStringWithCompatibilityMapping
+        guard let count=BookMetadata.captures(#"\(全(\d{1,2})[冊册巻卷]\)$"#,title).first?.first.flatMap(Int.init),
+              (2...80).contains(count),let imprint=fields["出版社"],!imprint.isEmpty else {return nil}
+        let base=CatalogPart.normalize(base(title))
+        var indices=Set<Int>(),subjects=Set<String>(),years=Set<String>()
+        for row in rows where row.warning.isEmpty && row.values["出版社"].map(press)==press(imprint) {
+            guard let m=BookMetadata.captures(#"^(.+?)[. ]*第(\d+)分[冊册]$"#,row.values["书名"] ?? "").first,
+                  CatalogPart.normalize(m[0])==base,let n=Int(m[1]) else {continue}
+            indices.insert(n)
+            if let s=row.values["主题词"] {subjects.insert(s)}
+            if let y=row.values["出版日期"] {years.insert(String(y.prefix(4)))}
+        }
+        let dates=fields["出版日期",default:""].components(separatedBy:"-")
+        guard dates.count==2,years.min()==dates.first,years.max()==dates.last,
+              indices==Set(1...count),subjects.count==1,var row=rows.first else {return nil}
+        row.values=["主题词":subjects.first!]
+        return row
+    }
+    static func shared(_ remote:CatalogRecord,_ local:CatalogRecord.Fields,site:CatalogSource)->Bool {
+        guard [.taiwan,.primo,.ndl].contains(site),let a=local["书名"],let b=remote.values["书名"],
+              !CatalogPart(local).volumes.isEmpty,CatalogPart(remote.values).volumes.isEmpty,
+              CatalogPart.normalize(base(a))==CatalogPart.normalize(b),!CatalogPart(local).inconsistent,
+              remote.warning.isEmpty || remote.warning=="ISBN 未确认或与检索词不符，仅供核对" && remote.values["ISBN"]==nil else {return false}
+        let m=remote.values
+        for k in ["ISBN","数字版次","版本说明"] where remote.conflicts(local).contains(k){return false}
+        func author(_ s:String)->String {
+            CatalogPart.normalize(String(s.split(separator:"；").first ?? "")).replacingOccurrences(of:"(?:主编|著|着|注译释|注译|编|译)$",with:"",options:.regularExpression)
+        }
+        let x=author(local["作者"] ?? ""),y=author(m["作者"] ?? "")
+        let u=press(local["出版社"] ?? ""),v=press(m["出版社"] ?? "")
+        let year=String(local["出版日期",default:""].prefix(4)),other=String(m["出版日期",default:""].prefix(4))
+        let isbn=CatalogRecord.isbn(local["ISBN"])
+        let aligned=isbn != nil && isbn==CatalogRecord.isbn(m["ISBN"])
+        if !u.isEmpty && !v.isEmpty && u != v {return false}
+        if !x.isEmpty && !y.isEmpty && x != y {return false}
+        if year.count==4 && other.count==4 && year != other {return false}
+        return (aligned && ((x.count>=2 && x==y) || (u.count>=2 && u==v))) ||
+            (u.count>=2 && u==v && x.count>=2 && x==y && year.count==4 && year==other)
+    }
+}
+
+final class NDLFeed:NSObject,XMLParserDelegate {
+    var rows=[CatalogRecord](),total=0
+    private var fields=CatalogRecord.Fields(),inside=false,tag="",buffer="",kind=""
+    func parser(_ parser:XMLParser,didStartElement name:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]=[:]) {
+        if name=="item" {inside=true;fields=[:]}
+        tag=name;buffer="";kind=attributes["xsi:type"] ?? ""
+    }
+    func parser(_ parser:XMLParser,foundCharacters string:String) {if buffer.count<8000 {buffer+=string}}
+    func parser(_ parser:XMLParser,foundCDATA data:Data) {self.parser(parser,foundCharacters:String(decoding:data,as:UTF8.self))}
+    func parser(_ parser:XMLParser,didEndElement name:String,namespaceURI:String?,qualifiedName:String?) {
+        let text=buffer.trimmingCharacters(in:.whitespacesAndNewlines)
+        if name=="openSearch:totalResults" {total=Int(text) ?? 0}
+        guard inside else {return}
+        if name=="item" {
+            inside=false
+            guard let title=fields["书名"],!title.isEmpty,rows.count<100 else {return}
+            if let volume=fields.removeValue(forKey:"volume"),!title.hasSuffix(volume) {fields["书名"]=title+" "+volume}
+            if let record=try? CatalogRecord.fromPairs(fields.map{($0.key,$0.value)}) {rows.append(record)}
+            return
+        }
+        guard name==tag,!text.isEmpty,text.count<1500 else {return}
+        switch name {
+        case "dc:title":fields["书名"]=text
+        case "dcndl:volume":fields["volume"]=text
+        case "dc:creator":
+            let author=text.replacingOccurrences(of:#",?\s*\d{4}-\d{0,4}$"#,with:"",options:.regularExpression).replacingOccurrences(of:", ",with:"")
+            fields["作者"]=[fields["作者"],author].compactMap{$0}.joined(separator:"；")
+        case "dc:publisher":fields["出版社"]=text
+        case "dc:identifier" where kind=="dcndl:ISBN":
+            if let num=CatalogRecord.isbn(text) {fields["ISBN"]=num}
+        case "dc:subject" where kind.isEmpty:
+            fields["主题词"]=[fields["主题词"],text].compactMap{$0}.joined(separator:"；")
+        case "dcndl:edition":
+            if let e=BookMetadata.numericEdition(text) {fields["数字版次"]=e}
+            else {fields["版本说明"]=text}
+        case "dcndl:seriesTitle":fields["丛书名"]=text
+        case "dc:extent":fields["页数"]=BookMetadata.captures(#"^(\d+)p\b"#,text).first?.first
+        case "dcterms:issued","dc:date":
+            if let year=BookMetadata.captures(#"^((?:18|19|20)\d\d)(?:[-.](\d\d?))?"#,text).first {
+                fields["出版日期"]=year[0]+(year[1].isEmpty ? "":String(format:".%02d",Int(year[1]) ?? 0))
+            }
+        default:break
+        }
+    }
+    static func decode(_ data:Data)throws->CatalogHits {
+        guard data.count<5_000_000,data.range(of:Data("<!DOCTYPE".utf8))==nil else {throw ReaderFailure("题录数据不符合预期。")}
+        let feed=NDLFeed(),xml=XMLParser(data:data)
+        xml.shouldResolveExternalEntities=false;xml.delegate=feed
+        guard xml.parse() else {throw ReaderFailure("未能解析日本国会图书馆题录。")}
+        var unique=[CatalogRecord]()
+        for row in feed.rows where !unique.contains(where:{$0.values==row.values}) {
+            var record=row;record.source=CatalogSource.ndl.rawValue;unique.append(record)
+        }
+        return CatalogHits(records:unique,partial:feed.total>feed.rows.count)
+    }
+    @MainActor static var last=Date.distantPast
+    @MainActor static func search(_ term:String) async throws ->CatalogHits {
+        let delay=1.5+last.timeIntervalSinceNow
+        if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
+        last=Date()
+        var u=URLComponents(string:"https://ndlsearch.ndl.go.jp/api/opensearch")!
+        u.queryItems=[URLQueryItem(name:CatalogRecord.isbn(term)==nil ? "title":"isbn",value:term),URLQueryItem(name:"cnt",value:"80")]
+        let (data,response)=try await URLSession.shared.data(for:URLRequest(url:u.url!,timeoutInterval:30))
+        guard let http=response as? HTTPURLResponse,http.url?.host=="ndlsearch.ndl.go.jp",http.statusCode==200 else {
+            throw SiteBrowser.AccessIssue.unavailable
+        }
+        return try decode(data)
     }
 }

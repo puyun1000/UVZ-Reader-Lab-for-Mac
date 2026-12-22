@@ -308,7 +308,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         skip.target=self;skip.action = #selector(skipProvider);skip.isHidden=true
         stop.target=self;stop.action = #selector(close)
         let controls=NamingFormLayout.row([NSButton(title:"后退",target:self,action:#selector(back)),
-            homeButton,NSView(),read,skip,stop])
+            homeButton,NSButton(title:"浙图快捷登录…",target:self,action:#selector(loginOptions)),NSView(),read,skip,stop])
         let footer=NamingFormLayout.row([status,NSView(),keepLogin,NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
         CatalogWindow.embed(NamingFormLayout.column([controls,webHost,footer],spacing:10),in:window)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -575,7 +575,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                 // Wait for the website's own restoration on the first top-level visit.
                 if route == .zhejiang,restoring,!entered,web.url?.host=="www.zjlib.cn",!waitingForLogin {
                     if resourceTime==nil {resourceTime=Date()}
-                    if let since=resourceTime,Date().timeIntervalSince(since)<2.0 {
+                    if let since=resourceTime,Date().timeIntervalSince(since)<5.0 {
                         try await Task.sleep(nanoseconds:250_000_000);continue
                     }
                 }
@@ -646,5 +646,112 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
             }
             try await Task.sleep(nanoseconds:waiting ? 650_000_000 : 250_000_000)
         }
+    }
+}
+
+import Security
+
+/// Only credentials typed explicitly in this panel. Never read a site's password inputs.
+private enum LibraryLogin {
+    struct Item:Codable {let username:String,password:String}
+    static let query:[String:Any]=[
+        kSecClass as String:kSecClassGenericPassword,
+        kSecAttrService as String:"UVZReaderLab.www.zjlib.cn",
+        kSecAttrAccount as String:"ZhejiangLibrary",
+        kSecAttrSynchronizable as String:false
+    ]
+    static func read()throws->Item? {
+        var q=query;q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne
+        var v:CFTypeRef?
+        let code=SecItemCopyMatching(q as CFDictionary,&v)
+        if code==errSecItemNotFound {return nil}
+        guard code==errSecSuccess,let data=v as? Data else {throw ReaderFailure("无法读取钥匙串，请检查系统授权。")}
+        return try JSONDecoder().decode(Item.self,from:data)
+    }
+    static func write(_ item:Item?)throws {
+        let code:OSStatus
+        if let item {
+            let data=try JSONEncoder().encode(item)
+            let attributes=[kSecValueData as String:data]
+            let updated=SecItemUpdate(query as CFDictionary,attributes as CFDictionary)
+            if updated==errSecItemNotFound {
+                var q=query;q[kSecValueData as String]=data
+                q[kSecAttrLabel as String]="Reader Lab · 浙江图书馆"
+                q[kSecAttrAccessible as String]=kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                code=SecItemAdd(q as CFDictionary,nil)
+            } else {code=updated}
+        } else {
+            code=SecItemDelete(query as CFDictionary)
+            if code==errSecItemNotFound {return}
+        }
+        guard code==errSecSuccess else {throw ReaderFailure("钥匙串操作未完成，请检查系统授权。")}
+    }
+}
+
+extension CatalogBrowser {
+    static let fillLibraryLogin = #"""
+    if(location.origin!=='https://www.zjlib.cn'||window!==window.top||location.port)return false;
+    const visible=e=>e.getClientRects().length&&!e.disabled&&!e.readOnly&&getComputedStyle(e).visibility!=='hidden';
+    const pw=Array.from(document.querySelectorAll('input[type=password]')).filter(visible);
+    if(pw.length!==1)return false;
+    const scope=pw[0].closest('form')||pw[0].closest('[role=dialog]')||document;
+    if(scope.tagName==='FORM' && scope.action && new URL(scope.action,location.href).origin!==location.origin)return false;
+    const fields=Array.from(scope.querySelectorAll('input')).filter(e=>visible(e)&&['text','tel','email'].includes(e.type)
+      && e.compareDocumentPosition(pw[0]) & Node.DOCUMENT_POSITION_FOLLOWING
+      && !/验证码|搜索|检索|captcha|verify/i.test(e.placeholder+' '+e.name));
+    if(fields.length!==1 || pw[0].form!==fields[0].form)return false;
+    if(pw[0].form && new URL(pw[0].form.action,location.href).origin!==location.origin)return false;
+    const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+    for(const [el,value] of [[fields[0],username],[pw[0],secret]]) {
+      set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    return true;
+    """#
+    @objc private func loginOptions(){
+        let sheet=NSAlert()
+        let currentPage=committed
+        sheet.messageText="浙图快捷登录"
+        sheet.informativeText="留空两栏可填入已保存的账号和密码。仅勾选时保存，更新应用后系统可能再次要求授权。清除网站登录不会删除钥匙串项目。"
+        let name=NSTextField(),password=NSSecureTextField()
+        name.placeholderString="读者证号或账号";password.placeholderString="密码"
+        let store=NSButton(checkboxWithTitle:"保存到本机钥匙串",target:nil,action:nil)
+        let panel=NSStackView(views:[name,password,store]);panel.orientation = .vertical;panel.alignment = .leading
+        panel.spacing=10
+        for control in [name,password] {control.widthAnchor.constraint(equalToConstant:320).isActive=true}
+        panel.frame=CGRect(origin:.zero,size:panel.fittingSize)
+        sheet.accessoryView=panel
+        sheet.addButton(withTitle:"填入登录页");sheet.addButton(withTitle:"取消")
+        sheet.addButton(withTitle:"删除已保存信息").hasDestructiveAction=true
+        defer {password.stringValue=""}
+        let action=sheet.runModal()
+        do {
+            if action == .alertThirdButtonReturn {
+                try LibraryLogin.write(nil);status.stringValue="已清除本机保存的浙图账号和密码。";return
+            }
+            guard action == .alertFirstButtonReturn else {return}
+            guard currentPage==committed,!web.isLoading,route == .zhejiang,let url=web.url,url.scheme=="https",url.host=="www.zjlib.cn",url.port==nil else {
+                throw ReaderFailure("请先进入浙图官网的账号登录页。")
+            }
+            let item:LibraryLogin.Item
+            let account=name.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+            let existing=account.isEmpty && password.stringValue.isEmpty
+            if existing {
+                guard let saved=try LibraryLogin.read() else {throw ReaderFailure("尚未保存。请在快捷登录窗口填写账号、密码并勾选保存。")}
+                item=saved
+            } else {
+                guard !account.isEmpty,!password.stringValue.isEmpty else {throw ReaderFailure("请同时输入账号和密码。")}
+                item=LibraryLogin.Item(username:account,password:password.stringValue)
+            }
+            let save=store.state == .on && !existing,id=generation
+            guard currentPage==committed,!web.isLoading else {throw ReaderFailure("网页已切换，请重新选择快捷登录。")}
+            web.callAsyncJavaScript(Self.fillLibraryLogin,arguments:["username":item.username,"secret":item.password],in:nil,in:.defaultClient) { [weak self] result in
+                guard let self,id==self.generation else {return}
+                guard (try? result.get()) as? Bool==true else {self.status.stringValue="未找到唯一的账号登录表单，请在官网手动登录。";return}
+                do {
+                    if save {try LibraryLogin.write(item)}
+                    self.status.stringValue="已填入，请在官网完成验证并登录。"
+                }catch{self.status.stringValue=error.localizedDescription}
+            }
+        } catch {status.stringValue=error.localizedDescription}
     }
 }

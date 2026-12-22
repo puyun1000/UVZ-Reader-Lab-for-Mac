@@ -234,6 +234,27 @@ enum BibliographicExtraction {
 /// A second, enlarged reading of the small CIP block improves scan OCR without changing the image.
 /// It replaces the same region's first pass, so two OCR passes never count as two independent sources.
 enum BibliographicOCR {
+    // A fresh, opaque RGB buffer avoids reusing an unsupported page format
+    // or the same failed Vision request. Keep the original page untouched.
+    private static let bookPageSlot=NSLock()
+    static func resilientLines(_ image:CGImage,options:RecognitionOptions,
+                               read:(CGImage,RecognitionOptions)throws->[PageInspection.EvidenceLine]=lines)throws->[PageInspection.EvidenceLine] {
+        bookPageSlot.lock()
+        defer {bookPageSlot.unlock()}
+        do {return try autoreleasepool {try read(image,options)}}
+        catch {
+            Thread.sleep(forTimeInterval:0.15)
+            let ratio=min(0.85,2048/Double(max(image.width,image.height)))
+            let w=max(1,Int(Double(image.width)*ratio)),h=max(1,Int(Double(image.height)*ratio))
+            guard let buffer=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else {throw error}
+            buffer.setFillColor(gray:1,alpha:1);buffer.fill(CGRect(x:0,y:0,width:w,height:h))
+            buffer.interpolationQuality = .high
+            buffer.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+            guard let copy=buffer.makeImage() else {throw error}
+            do {return try read(copy,options)}
+            catch {throw ReaderFailure("系统识别重试后仍未成功，请单独核对本页。")}
+        }
+    }
     static func lines(_ image: CGImage, options: RecognitionOptions = .saved) throws -> [PageInspection.EvidenceLine] {
         let full = try TextRecognition.lines(image,options:options)
         let sorted = TextRecognition.ordered(full)

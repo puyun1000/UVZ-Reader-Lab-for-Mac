@@ -20,6 +20,13 @@ import AppKit
         web.loadHTMLString(html,baseURL:URL(string:"https://book.duxiu.com/bookDetail.jsp?dxNumber=000000123456")!)
     }
     func webView(_ webView:WKWebView,didFinish navigation: WKNavigation!) {
+        if index==fixtures.count {
+            web.callAsyncJavaScript(LoginPage.fillLibraryLogin,arguments:["username":"placeholder","secret":"placeholder"],in:nil,in:.defaultClient){result in
+                guard (try? result.get()) as? Bool == (self.formIndex==0) else {print("Login fixture",self.formIndex);exit(1)}
+                self.formIndex+=1;self.nextPage()
+            }
+            return
+        }
         if web.url?.host != "book.duxiu.com" {inspectSite();return}
         web.callAsyncJavaScript("return "+CatalogPage.inspect,arguments:[:],in:nil,in:.defaultClient){r in
             do {
@@ -62,8 +69,16 @@ import AppKit
         ("book.douban.com/subject/1/","<input type='password'>请登录",["state":"verify"])
     ]
     var index=0
+    var formIndex=0
     func nextPage(){
-        guard index<fixtures.count else {exit(0)}
+        guard index<fixtures.count else {
+            let controls="<input type='text'><input type='password'>"
+            let samples=[("www.zjlib.cn",controls),("example.org",controls),("www.zjlib.cn",controls+controls),("www.zjlib.cn","<form action='https://example.org/'>"+controls+"</form>")]
+            if formIndex>=samples.count {exit(0)}
+            let f=samples[formIndex]
+            web.loadHTMLString(f.1,baseURL:URL(string:"https://"+f.0+"/")!)
+            return
+        }
         let entry=fixtures[index]
         web.loadHTMLString(entry.1,baseURL:URL(string:"https://"+entry.0)!)
     }

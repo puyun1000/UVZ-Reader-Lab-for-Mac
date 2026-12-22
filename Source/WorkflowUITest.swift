@@ -5,7 +5,7 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
     let folder:URL,output:URL
     var reader:ReaderController!,editor:BookEditor?,batch:BatchNamingWindow?
     var naming: RenameSheet?
-    var stage=0,checks:[String]=[],deadline=Date().addingTimeInterval(45)
+    var stage=0,checks:[String]=[],deadline=Date().addingTimeInterval(55)
     let defaults=UserDefaults.standard
     var savedSidebar:Any?
     var pdfOutlineSaved = false
@@ -216,7 +216,56 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                 try check(!info.keys.contains("形态项") && info.metadataSnapshot["参考文献格式"]?.contains("2024.08") == true,
                           "单本表单统一正文页数，引文更新到出版月份")
                 try captureWorkflowWindow(info.window, to: output.deletingPathExtension().appendingPathExtension("single.png"))
+                try check(info.hasChanges,"已修改的图书信息会触发关闭保护")
                 info.close()
+                reader.open(folder.appendingPathComponent("pdf/parent-child.pdf"))
+                stage=11
+            case 11:
+                guard let current=reader.book,current.url.lastPathComponent=="parent-child.pdf",reader.hasRenderedImage else {tick();return}
+                reader.editInfo()
+                guard let sheet=reader.renameSheet,let idx=sheet.keys.firstIndex(of:"书名") else {throw ReaderFailure("无法从阅读窗口修改 PDF 信息")}
+                try check(!sheet.hasChanges,"打开单本窗口不产生虚假的修改提示")
+                var studio=try StudioBook(folder.appendingPathComponent("pdf/text-saved.pdf"))
+                studio.pages[0].changes.append(StudioEdit(box:CGRect(x:10,y:50,width:160,height:38),text:"测试文本"))
+                try studio.write([(folder.appendingPathComponent("pdf/text-only.pdf"),studio.pages)])
+                try check(studio.pages.count>0,"含同页不同跳转目标的 PDF 可单独添加图文")
+                sheet.fields[idx].stringValue="测试校订本"
+                sheet.controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:sheet.fields[idx]))
+                sheet.saveInformation()
+                try check(sheet.isSaving && !sheet.canSaveInformation,"仅保存信息时阻止重复提交")
+                sheet.rename()
+                stage=12
+            case 12:
+                guard reader.renameSheet==nil,let current=reader.book,current.metadata["书名"]=="测试校订本",reader.hasRenderedImage else {tick();return}
+                try check(current.url.lastPathComponent=="parent-child.pdf" && current.chapters.map(\.title)==["新父项","新子项"],"仅保存信息保留文件名和同页父子目录")
+                reader.editBook()
+                guard let controller=reader.editor else {throw ReaderFailure("信息写入后无法编辑目录")}
+                try check(!controller.hasChanges,"打开目录不误报未保存")
+                controller.textView.string="父项\t1\n\t校订子项\t1\n\t增补子项\t1"
+                try check(controller.hasChanges,"目录文本修改触发关闭保护")
+                controller.showStructureTab();controller.showContentsTab()
+                controller.saveDraft()
+                try check(controller.isSaving && !controller.canSave,"目录提交期间暂停编辑并防止重复写入")
+                controller.saveDraft()
+                stage=13
+            case 13:
+                guard reader.editor==nil,let current=reader.book,reader.hasRenderedImage else {tick();return}
+                try check(current.metadata["书名"]=="测试校订本" && current.chapters.map(\.title)==["父项","校订子项","增补子项"],"再保存目录保留图书信息和同页多个子项")
+                reader.editInfo()
+                guard let sheet=reader.renameSheet,let idx=sheet.keys.firstIndex(of:"作者") else {throw ReaderFailure("目录写入后无法修改图书信息")}
+                sheet.fields[idx].stringValue="张明著"
+                sheet.controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:sheet.fields[idx]))
+                sheet.nameField.stringValue="same-page"
+                sheet.rename()
+                stage=14
+            case 14:
+                guard let sheet=reader.renameSheet,!sheet.isSaving else {tick();return}
+                try check(sheet.metadataSnapshot["作者"]=="张明著" && sheet.canSaveInformation,"同名冲突后保留手工输入并允许改名重试")
+                sheet.nameField.stringValue="书目与目录联测"
+                sheet.rename();stage=15
+            case 15:
+                guard reader.renameSheet==nil,let current=reader.book,reader.hasRenderedImage else {tick();return}
+                try check(current.metadata["作者"]=="张明著" && current.url.lastPathComponent=="书目与目录联测.pdf" && current.chapters.map(\.level)==[0,1,1] && !FileManager.default.fileExists(atPath:current.url.path+".uvzmeta"),"改名后自动重开，保留信息及目录层级且不生成旁存文件夹")
                 guard let url = batch?.items.first?.url else { throw ReaderFailure("缺少测试用 UVZ") }
                 reader.open(url)
                 stage = 8

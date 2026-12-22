@@ -43,6 +43,16 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var onSaved: (([URL]) -> Void)?
     var onClosed: (() -> Void)?
     private var busy = false
+    var isSaving:Bool {busy || pageRepair?.isSaving==true}
+    var hasChanges:Bool {
+        if draft.chapters != BookEditDraft(book:book).chapters {return true}
+        return textActive && textView.string != ContentsTextCodec.text(selectedTextChapters(),book:book,base:basePage,localGroup:activeCategory==0 ? nil:activeCategory-1)
+    }
+    func mayDiscard()->Bool {
+        guard !isSaving else {return false}
+        finishEditing()
+        return !hasChanges || DocumentSave.discard("放弃目录修改？")
+    }
     var canSave: Bool { !busy && !window.hasDocumentDialog && !book.hasUnreadableContents }
     init(book: BookArchive, allowPageRepair: Bool = true) {
         self.book = book
@@ -77,7 +87,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         message.font = .systemFont(ofSize: 11); message.textColor = .secondaryLabelColor
         message.stringValue = book.contentsNotice ?? "文本模式支持撤销、TAB／Shift+TAB 和回车自动缩进；无页码的标题可作为分组。"
         saveButton.target = self; saveButton.action = #selector(saveDraft); saveButton.keyEquivalent = "\r"; saveButton.bezelStyle = .rounded
-        let cancel = makeButton("取消", #selector(cancel)); cancel.keyEquivalent = "\u{1b}"
+        let cancel = makeButton("取消", #selector(requestClose)); cancel.keyEquivalent = "\u{1b}"
         saveButton.isEnabled = !book.hasUnreadableContents
         saveButton.toolTip = book.editingLocation
         let footer = NSStackView(views: [message, NSView(), cancel]); footer.spacing = 10
@@ -214,7 +224,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc func showStructureTab() {
         finishEditing(); guard commitText() else { modeControl.selectedSegment = textActive ? 0 : 1; return }
         textActive = false; rebuildTree(); showPane(contentsPane); modeControl.selectedSegment = 1
-        message.stringValue = "树形显示全部页面类型。页号可直接修改；非正文使用 cov／bok／leg／fow／!／att／bac 前缀，旧目录未定位的页号可保留，新增无效页号须先修正。"
+        message.stringValue = book.usesPDGNumbering ? "树形显示全部页面类型。非正文可使用 cov／bok／leg／fow／!／att／bac 前缀。" : "双击标题或页号修改。父子目录可指向同页。用 @ 加数字可直接指定物理页。"
         message.textColor = .secondaryLabelColor
     }
     var isTextMode: Bool { textActive }
@@ -501,7 +511,11 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         message.textColor = .secondaryLabelColor; message.stringValue = "已添加\(sourceName)。可继续修正页码、TAB层级；保存前不会改写图书，Command+Z 可撤销此次添加。"
         window.makeFirstResponder(textView)
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { if !busy { cancel() }; return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { requestClose(); return false }
+    @objc private func requestClose(){
+        if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
+        if mayDiscard(){cancel()}
+    }
     @objc func cancel() { guard !busy else { return }; if window.hasDocumentDialog { window.bringDocumentDialogForward(); return }; regionOCR?.close(); NativeDialog.dismiss(window); onClosed?() }
     @objc func saveDraft() {
         if window.hasDocumentDialog { window.bringDocumentDialogForward(); return }
@@ -510,9 +524,10 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         do {
             // Text rows have been reconciled by commitText. Tree rows carry
             // their own identities; newly inserted rows must stay new.
-            _ = try draft.validated(for: book, inferPDFIdentities: false); _ = try draft.encodedInfo()
+            _ = try draft.validated(for: book, inferPDFIdentities: false)
             busy = true; saveButton.isEnabled = false; contentsTable.isEnabled = false
             message.stringValue = "正在校验并保存，请稍候…"
+            let progress=DocumentSave.begin(window,"正在写入并核对目录跳转…")
             let savingDraft = draft, savingBook = book, backup = AppSettings().backups, validate = beforeSave
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let result = Result {
@@ -520,7 +535,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                     return try savingBook.saveEdits(savingDraft, backup: backup, preserveDates: AppSettings().preserveFileDates, writeInfo: false, inferPDFIdentities: false)
                 }
                 DispatchQueue.main.async {
-                    guard let self else { return }; self.busy = false; self.saveButton.isEnabled = true; self.contentsTable.isEnabled = true
+                    guard let self else { return }; self.window.endSheet(progress); self.busy = false; self.saveButton.isEnabled = true; self.contentsTable.isEnabled = true
                     switch result {
                     case .success(let backups): NativeDialog.dismiss(self.window); self.onSaved?(backups); self.onClosed?()
                     case .failure(let error): self.message.stringValue = error.localizedDescription; self.message.textColor = .systemRed

@@ -33,3 +33,28 @@ enum NativeDialog {
         let response = alert.runModal(); alert.window.orderOut(nil); parent.makeKeyAndOrderFront(nil); completion(response)
     }
 }
+
+// A write is an immutable snapshot. Keep the originating window modal only
+// for the duration of that operation, so another draft cannot be lost.
+enum DocumentSave {
+    static func begin(_ parent:NSWindow,_ title:String)->NSPanel {
+        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:345,height:74),styleMask:[.titled],backing:.buffered,defer:false)
+        panel.isReleasedWhenClosed=false
+        let progress=NSProgressIndicator(frame:NSRect(x:18,y:26,width:22,height:22))
+        progress.style = .spinning
+        panel.contentView?.addSubview(progress);progress.startAnimation(nil)
+        let label=NSTextField(labelWithString:title)
+        label.frame=NSRect(x:54,y:25,width:284,height:22)
+        panel.contentView?.addSubview(label)
+        parent.beginSheet(panel)
+        return panel
+    }
+    static func discard(_ title:String)->Bool {
+        let prompt=NSAlert()
+        prompt.messageText=title
+        prompt.informativeText="关闭后将丢失未保存的修改。"
+        prompt.addButton(withTitle:"继续编辑")
+        prompt.addButton(withTitle:"放弃修改").hasDestructiveAction=true
+        return prompt.runModal() == .alertSecondButtonReturn
+    }
+}

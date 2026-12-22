@@ -188,20 +188,36 @@ enum CopyrightMetadata {
         }
         return pages
     }
-    static func recognize(book: BookArchive, currentPage: Int? = nil, cached: [Int: String] = [:], options: RecognitionOptions = .saved) throws -> MetadataRecognition {
+    static func recognize(book: BookArchive, currentPage: Int? = nil, cached: [Int: String] = [:], options: RecognitionOptions = .saved, read: (CGImage,RecognitionOptions)throws->[PageInspection.EvidenceLine]=BibliographicOCR.lines) throws -> MetadataRecognition {
         var pages = candidates(book, currentPage: currentPage)
         if currentPage == nil {
             for group in [0,1] { if let index = book.pages.firstIndex(where:{$0.key.group == group}),!pages.contains(index) { pages.append(index) } }
         }
         var text = "", evidence: [NamingEvidence] = [], notes: [String] = [], visited: [Int] = []
+        let source=book.url.pathExtension.lowercased()=="pdf" ? try? NamingSource(book.url):nil
         for page in pages {
             let group = book.usesPDGNumbering ? book.pages[page].key.group : nil
-            let image = try autoreleasepool { try book.pageImage(at:page) }
             var pageOptions = options
             if (group == 2 || group == 7), options.layout == "vertical" { pageOptions.layout = "auto" }
-            let lines = try BibliographicOCR.lines(image,options:pageOptions)
+            var lines=[PageInspection.EvidenceLine]()
+            // Explicit single-page recognition remains available for imperfect text layers.
+            var native=currentPage==nil && options.layout != "vertical" ? source?.nativeText(at:page):nil
+            if native==nil {
+                do {
+                    lines=try autoreleasepool {
+                        try BibliographicOCR.resilientLines(book.pageImage(at:page),options:pageOptions,read:read)
+                    }
+                } catch {
+                    native=source?.nativeText(at:page) ?? cached[page]
+                    if native?.isEmpty != false {
+                        notes.append("物理第\(page+1)页识别未完成，已跳过，请核对原页")
+                        continue
+                    }
+                    notes.append("物理第\(page+1)页已改用文字层或已有识别结果")
+                }
+            }
             if lines.contains(where:{$0.confidence<0.35}) { notes.append("物理第\(page+1)页部分文字识别不清，请核对原图") }
-            let fresh = lines.map(\.text).joined(separator:"\n")
+            let fresh = native ?? lines.map(\.text).joined(separator:"\n")
             let recognized = fresh.isEmpty ? cached[page] ?? "" : fresh
             let role = group == 0 ? "封面" : group == 1 ? "书名页" : group == 7 ? "封底"
                 : group == 2 || BibliographicExtraction.isCopyright(recognized) ? "版权页"
@@ -220,6 +236,7 @@ enum CopyrightMetadata {
                 evidence += values.map { NamingEvidence(field:$0.key,value:$0.value,source:role,page:page+1,inferred:inferred.contains($0.key)) }
             }
         }
+        guard !visited.isEmpty else {throw ReaderFailure("所选页面均未能识别，请选择其他页面或框选文字区域重试。")}
         let ranking = ["CIP著录":0,"出版信息":1,"封底":2,"书名页":3,"封面":4]
         evidence = evidence.enumerated().sorted { a,b in
             let x = ranking[a.element.source,default:4],y = ranking[b.element.source,default:4]

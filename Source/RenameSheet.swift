@@ -49,7 +49,16 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     private var uncertainKeys = Set<String>()
     var currentPage = 0
     var cachedCopyrightText: [Int: String] = [:]
-    var onRename: ((String, [String: String]?, Bool) throws -> Void)?
+    var onSaved: ((URL) -> Void)?
+    private var initialFields=[String:String]()
+    var isSaving:Bool {busy}
+    var canSaveInformation:Bool {!busy && !closed && !recognitionRunning && !window.hasDocumentDialog}
+    var hasChanges:Bool {metadataSnapshot != initialFields || nameEdited}
+    func mayDiscard()->Bool {
+        guard !busy else {return false}
+        window.makeFirstResponder(nil)
+        return !hasChanges || DocumentSave.discard("放弃图书信息与文件名修改？")
+    }
     var onClose: (() -> Void)?
     var metadataSnapshot: [String: String] {
         var values = Dictionary(uniqueKeysWithValues: zip(keys, fields.map(\.stringValue)))
@@ -178,7 +187,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         saveButton.action = #selector(rename)
         saveButton.bezelStyle = .rounded
         saveButton.keyEquivalent = "\r"
-        let cancel = button("取消", #selector(close))
+        let cancel = button("取消", #selector(requestClose))
         cancel.keyEquivalent = "\u{1b}"
         let bottom = row([preserveDates, saveMetadata, NSView(), cancel, button("仅保存信息", #selector(saveInformation)), saveButton])
         let root = column([top, NamingFormLayout.line(), infoSplit, NamingFormLayout.line(), naming, footerStatus, bottom], spacing: 10)
@@ -200,7 +209,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         configureEvidence()
         for (id,title,width) in [("field","字段",65.0),("value","来源值",250.0),("source","来源",100.0),("page","物理页",55.0)] { let c = NSTableColumn(identifier:.init(id)); c.title = title; c.width = width; sourceTable.addTableColumn(c) }
         sourceTable.delegate = self; sourceTable.dataSource = self; sourceTable.target = self; sourceTable.doubleAction = #selector(adoptSource); sourceTable.rowHeight = 28; sourceTable.usesAlternatingRowBackgroundColors = true
-        refreshName(); updateSummary(added: []); evidenceChanged()
+        refreshName(); updateSummary(added: []); evidenceChanged(); initialFields=metadataSnapshot
     }
     private func row(_ views: [NSView]) -> NSStackView { NamingFormLayout.row(views) }
     private func column(_ views: [NSView], spacing: CGFloat = 6) -> NSStackView { NamingFormLayout.column(views, spacing: spacing) }
@@ -538,6 +547,12 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
                 guard let self, !self.closed else { return }; self.recognitionRunning = false; self.recognizeButton.isEnabled = true
                 switch result {
                 case .success(let result): self.recognitionText.string = result.text; self.reviewWindow?.text.string = result.text; self.recognitionSources = result.evidence; self.recognitionNotes = result.notes; self.applyRecognition(result.values)
+                    let skipped=result.notes.filter{$0.contains("已跳过")}
+                    if !skipped.isEmpty {
+                        self.message.textColor = .systemOrange
+                        self.message.stringValue="已保留识别结果，另有 \(skipped.count) 页未完成。请在识别结果中核对页码。"
+                        self.message.toolTip=skipped.joined(separator:"\n")
+                    } else {self.message.toolTip=nil}
                 case .failure(let error): self.show(error)
                 }
             }
@@ -583,22 +598,45 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     @objc func rename() { submit(rename: true) }
     @objc func saveInformation() { submit(rename: false) }
     private func submit(rename: Bool) {
-        guard !busy, !recognitionRunning else { message.stringValue = "正在识别，请稍候或取消。"; return }; endLookup(); window.makeFirstResponder(nil)
+        guard canSaveInformation else {
+            if window.hasDocumentDialog {window.bringDocumentDialogForward()}
+            else if recognitionRunning {message.stringValue="正在识别，请稍候或取消。"}
+            return
+        }
+        endLookup();window.makeFirstResponder(nil)
         do {
             let names = BookMetadata.fields + custom.map { $0.0.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard Set(names).count == names.count else { throw ReaderFailure("自定义字段名称重复或与标准字段重名，请修改。") }
             let metadata = !rename || book.storesNativeInformation || saveMetadata.state == .on ? metadataSnapshot : nil
             if let metadata { var draft = BookEditDraft(book: book); draft.metadata = metadata; _ = try draft.encodedInfo() }
             let keep = preserveDates.state == .on
-            busy = true
-            defer { busy = false }
-            if rename && isPDF { updateVectorName() }
-            try onRename?(rename ? nameField.stringValue : book.url.deletingPathExtension().lastPathComponent, metadata, keep)
-            AppSettings().set(keep, "preserveFileDates"); busy = false; close()
+            if rename && isPDF {updateVectorName()}
+            let stem=rename ? nameField.stringValue:book.url.deletingPathExtension().lastPathComponent
+            let source=book,backup=AppSettings().backups
+            busy=true
+            let progress=DocumentSave.begin(window,rename ? "正在保存并核对文件名…":"正在保存并回读图书信息…")
+            DispatchQueue.global(qos:.userInitiated).async {
+                let result=Result {try source.updateInformation(stem:stem,metadata:metadata,backup:backup,preserveDates:keep)}
+                DispatchQueue.main.async { [self] in
+                    window.endSheet(progress)
+                    busy=false
+                    switch result {
+                    case .success(let destination):
+                        AppSettings().set(keep,"preserveFileDates")
+                        close()
+                        onSaved?(destination)
+                    case .failure(let error):show(error)
+                    }
+                }
+            }
         } catch { show(error) }
     }
     @objc func close() { guard !busy else { return }; closed = true; endLookup();catalog?.close(); evidencePopover.performClose(nil); recognitionPopover.performClose(nil); reviewWindow?.window.close(); templateWindow?.close(); NativeDialog.dismiss(window); onClose?() }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { close(); return false }
+    @objc private func requestClose() {
+        if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
+        if mayDiscard(){close()}
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { requestClose(); return false }
 }
 /// Shared layout for the editable book record in both naming windows.
 enum NamingFormLayout {

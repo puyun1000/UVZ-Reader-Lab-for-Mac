@@ -163,7 +163,7 @@ enum FolioVision {
         let rows=TextRecognition.runs(p.rows(0..<p.w,0..<p.h),threshold:3,gap:max(1,p.w/600))
         var values=Set<Int>()
         for row in rows where row.count>p.w/100 && row.count<p.w/24 {
-            let groups=TextRecognition.runs(p.cols(0..<p.w,row),threshold:2,gap:row.count)
+            let groups=TextRecognition.runs(p.cols(0..<p.w,row),threshold:2,gap:max(1,row.count/2))
             for g in groups where g.upperBound<p.w/4 || g.lowerBound>p.w*3/4 {
                 if let (digits,_)=decimal(p,g,row,minimum:0.77),let n=Int(digits),n>0 {values.insert(n)}
             }

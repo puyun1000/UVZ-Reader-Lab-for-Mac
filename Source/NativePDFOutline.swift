@@ -80,8 +80,12 @@ enum NativePDFOutline {
                     let first=s.token();if first=="trailer" {break}
                     guard let start=Int(first),let count=Int(s.token()),start>=0,start<1_000_000_000,count>=0,count<=1_000_000,result.count+count<=1_000_000 else {throw failure("交叉引用表无效或超限")}
                     for i in 0..<count {
-                        guard let offset=Int(s.token()),let generation=Int(s.token()),offset>=0,generation>=0,generation<=65535 else {throw failure("交叉引用表项无效")}
+                        guard let offset=Int(s.token()),let generation=Int(s.token()),offset>=0,generation>=0 else {throw failure("交叉引用表项无效")}
                         let flag=s.token();guard flag=="n" || flag=="f" else {throw failure("交叉引用标记无效")}
+                        // Some generators increment the reserved free-list head
+                        // past 65535. It never refers to a live indirect object.
+                        guard generation<=65535 || (start+i==0 && flag=="f" && offset==0 && generation==65536)
+                        else {throw failure("交叉引用表项无效")}
                         result[start+i]=flag=="n" ? .direct(offset,generation):.free
                     }
                 }

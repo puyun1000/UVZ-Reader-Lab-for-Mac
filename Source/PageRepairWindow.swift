@@ -205,6 +205,12 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             try [id,other].sorted().map { index in
                 let image=try book.pageImage(at:index)
                 let number=try? PageInspection.printed(book,index:index)
+                if number==nil,index>0,index+1<book.pages.count,
+                   let before=try? PageInspection.printed(book,index:index-1),
+                   let after=try? PageInspection.printed(book,index:index+1),
+                   let guess=PageInspection.implied([before,nil,after],1) {
+                    return ("原书物理第 \(index+1) 页 · 未读到印刷页码，前后推测为 \(guess)",image)
+                }
                 return ("原书物理第 \(index+1) 页 · 印刷页 "+(number.map(String.init) ?? "未识别"),image)
             }
         }
@@ -600,6 +606,7 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         grid.collectionViewLayout=tileLayout;grid.isSelectable=true;grid.allowsMultipleSelection=true
         grid.register(ProofTile.self,forItemWithIdentifier:ProofTile.reuseID)
         grid.delegate=self;grid.dataSource=self
+        grid.toolTip="方向键选页，Page Up / Page Down 按屏翻页，Home / End 到首末页，按住 Shift 连选。"
         grid.rangeSelected={ [weak self] in self?.gridSelectionChanged() }
         gridScroll.documentView=grid;gridScroll.isHidden=true
         for scroll in [listScroll,gridScroll] {
@@ -657,7 +664,7 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         grid.reloadData()
         guard showingGrid else {return}
         grid.selectionIndexes=pageTable.selectedRowIndexes
-        grid.rangeAnchor=grid.selectionIndexes.first
+        grid.resetAnchor()
         if reveal {revealGridSelection()}
     }
     private func gridSelectionChanged() {
@@ -826,11 +833,62 @@ extension PageRepairWindow {
 // Match Finder's contiguous Shift-click behavior across rows of thumbnails.
 final class ProofGrid:NSCollectionView {
     override func wantsPeriodicDraggingUpdates()->Bool {true}
-    var rangeAnchor:Int?
+    private var rangeAnchor:Int?
+    private var movingEnd:Int?
+    func resetAnchor() { rangeAnchor=selectionIndexes.first; movingEnd=rangeAnchor }
+    override var acceptsFirstResponder:Bool {true}
+
+    // Derive the actual number of columns from AppKit, including its insets
+    // and scrollbar. Only inspect the first row, even for very long books.
+    private func pageStride(_ flow:NSCollectionViewFlowLayout, count:Int) -> (columns:Int,screen:Int) {
+        layoutSubtreeIfNeeded()
+        let y=layoutAttributesForItem(at:IndexPath(item:0,section:0))?.frame.minY
+        var columns=1
+        while columns<count,let y,
+              let frame=layoutAttributesForItem(at:IndexPath(item:columns,section:0))?.frame,
+              abs(frame.minY-y)<1 { columns+=1 }
+        let pitch=max(1,flow.itemSize.height+flow.minimumLineSpacing)
+        return (columns,columns*max(1,Int((visibleRect.height+flow.minimumLineSpacing)/pitch)))
+    }
+
+    override func keyDown(with event:NSEvent) {
+        let flags=event.modifierFlags
+        guard flags.intersection([.command,.control,.option]).isEmpty,
+              [49,115,116,119,121,123,124,125,126].contains(event.keyCode),
+              numberOfSections>0,let flow=collectionViewLayout as? NSCollectionViewFlowLayout else {
+            super.keyDown(with:event);return
+        }
+        let count=numberOfItems(inSection:0)
+        guard count>0 else {return}
+        let stride=pageStride(flow,count:count)
+        let extend=flags.contains(.shift) && event.keyCode != 49
+        let current=movingEnd.flatMap{selectionIndexes.contains($0) ? $0:nil} ?? selectionIndexes.first ?? 0
+        let next:Int
+        switch event.keyCode {
+        case 115:next=0
+        case 119:next=count-1
+        case 116:next=current-stride.screen
+        case 121:next=current+stride.screen
+        case 49:next=current+(flags.contains(.shift) ? -1:1)
+        case 123:next=current-1
+        case 124:next=current+1
+        case 125:next=current+stride.columns
+        default:next=current-stride.columns
+        }
+        let target=max(0,min(next,count-1))
+        let anchor=extend ? (rangeAnchor.flatMap{selectionIndexes.contains($0) ? $0:nil} ?? current):target
+        rangeAnchor=anchor;movingEnd=target
+        selectionIndexes=IndexSet(integersIn:min(anchor,target)...max(anchor,target))
+        rangeSelected?()
+        if let frame=layoutAttributesForItem(at:IndexPath(item:target,section:0))?.frame {
+            scrollToVisible(frame)
+        }
+    }
     var rangeSelected:(()->Void)?
     override func mouseDown(with event:NSEvent) {
         let point=convert(event.locationInWindow,from:nil)
         if let item=indexPathForItem(at:point)?.item {
+            movingEnd=item
             if event.modifierFlags.contains(.shift),let anchor=rangeAnchor ?? selectionIndexes.first,
                anchor<numberOfItems(inSection:0) {
                 window?.makeFirstResponder(self)
@@ -840,7 +898,7 @@ final class ProofGrid:NSCollectionView {
                 return
             }
             rangeAnchor=item
-        } else {rangeAnchor=nil}
+        } else {rangeAnchor=nil;movingEnd=nil}
         super.mouseDown(with:event)
     }
 }

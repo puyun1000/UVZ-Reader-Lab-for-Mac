@@ -32,6 +32,8 @@ with tempfile.TemporaryDirectory(prefix='uvz-workflow017-') as td:
   return [list(node.get('/A',{}).get('/D',node.get('/Dest'))[1:]) for node in [first,last]]
  assert targets(f/'pdf/text-saved.pdf')==[['/XYZ',22,411,1.5],['/FitH',299]]
  report['checks'].append('文本全部替换分别保留 PDF 坐标、缩放和跳转样式')
+ assert targets(f/'pdf/text-only.pdf')==[['/XYZ',22,411,1.5],['/FitH',299]]
+ report['checks'].append('单独编辑图文保留同页多个书签的定位方式、坐标与缩放')
  assert targets(f/'pdf/same-page.pdf')==[['/XYZ',22,411,1.5],['/Fit']]
  report['checks'].append('树形新建项使用整页目标，不继承同页已删除书签的坐标')
  out.write_text(json.dumps(report,ensure_ascii=False,indent=2))

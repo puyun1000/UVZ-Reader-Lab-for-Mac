@@ -313,11 +313,11 @@ struct CatalogPart {
             parts.insert(marker,at:0)
             value.replaceSubrange(range,with:marker)
         }
-        if let side=BookMetadata.captures(#"(上中下|上下|上|中|下)(册|卷|篇|编|部|集)?$"#,value).first,
+        if let side=BookMetadata.captures(#"(上中下|上下|上|中|下)(册|巻|卷|篇|编|部|集)?$"#,value).first,
            !side[1].isEmpty || source.range(of:#"(?:[（(【\s]|[：:])(?:上中下|上下|上|中|下)[）)】]?\s*$"#,options:.regularExpression) != nil {
-            let key=side[0]+(side[1].isEmpty ? "册":side[1])
+            let key=side[0]+(side[1].isEmpty || side[1]=="巻" ? "册":side[1])
             parts.append(key)
-            if side[1].isEmpty {value+="册"}
+            if side[1].isEmpty {value+="册"} else if side[1]=="巻" {value=String(value.dropLast())+"册"}
         }
         title=value;volumes=parts;edition=editions.first;inconsistent=editions.count>1
     }
