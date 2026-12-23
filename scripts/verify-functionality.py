@@ -3,7 +3,7 @@
 from pathlib import Path
 import concurrent.futures,json,subprocess,sys
 r=Path(__file__).resolve().parents[1];exe=r/'UVZ Reader Lab.app/Contents/MacOS/UVZReaderLab'
-models=['pdf-studio','display-filter','text-conversion','online-model','catalog-routing','naming-model','model','editing-model','region-model']
+models=['page-type','pdf-studio','display-filter','text-conversion','online-model','catalog-routing','naming-model','model','editing-model','region-model']
 tests=['page_sequence','page_addressing','catalog_page','page_adjustment','new_formats','conversion','multilingual_ocr','native_information','metadata_rules','archive','decoder','formats_editing','contents_text','region_ocr','information','bibliographic','batch_naming','naming_workspace','decoder_extended','missing_pdf_information','native_contents','pdf_outline_streams','raster_fidelity','reader019','pdf_vector']
 jobs=[(name,[str(exe),'--'+name+'-tests']) for name in models]+[(name,[sys.executable,str(r/'Tests'/('test_'+name+'.py'))]) for name in tests]
 def run(job):

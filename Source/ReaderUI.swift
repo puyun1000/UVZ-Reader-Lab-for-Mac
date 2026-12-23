@@ -455,6 +455,12 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
             self.save()
             self.open(destination,preserving:self.state)
         }
+        sheet.onPageTypesSaved = { [weak self] updated,map in
+            guard let self else {return}
+            var saved=self.state
+            saved.page=map[saved.page] ?? min(saved.page,updated.pages.count-1)
+            self.open(updated.url,preserving:saved)
+        }
         sheet.onClose = { [weak self] in self?.renameSheet = nil; self?.updateControls() }
         NativeDialog.present(sheet.window, on: window); sheet.prepareForDisplay(); updateControls()
     }

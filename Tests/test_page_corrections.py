@@ -68,7 +68,7 @@ def main():
    assert z.read('中文书/000001.pdg')==png('blue') and z.read('中文书/000002.pdg')==png('red')
    assert '甲|01|2|0|6' in z.read('中文书/Bookcontents.dat').decode()
   checks.append('同时交换页号时保留两张原图与各自目录目标')
-  for changes in [[change(1,5,447)],[change(1,5,-1)],[change(1,14,1)],[change(1,-1,1)],[change(99,5,1)],[change(1,0,2)],[change(1,5,1),change(1,5,2)]]:
+  for changes in [[change(1,5,447)],[change(1,5,-1)],[change(1,20,1)],[change(1,-1,1)],[change(99,5,1)],[change(1,0,2)],[change(1,5,1),change(1,5,2)]]:
    before=book.read_bytes();run('--correct-pages',book,payload(f,changes),ok=False);assert book.read_bytes()==before
   checks.append('重号、非法类型页号、越界位置、重复设置和错误封面编号拒绝且原件不变')
   flaps=f/'flaps.uvz'

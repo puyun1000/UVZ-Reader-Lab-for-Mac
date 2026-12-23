@@ -133,7 +133,7 @@ struct SpreadScan {
             let p=book.pages[i],ratio=p.displayRatio
             var plan=SpreadPlan()
             if p.slice != nil || p.source==nil || !p.changes.isEmpty {plan.note="已编辑"}
-            else if let g=p.group,[0,7,8,9,10,11,12,13].contains(g) {plan.note="已标记，保留"}
+            else if let g=p.group,([0,7,8,9,14,15,16,17,18,19].contains(g) || PageKey.supplements.contains(g)) {plan.note="已标记，保留"}
             else if ratio>1.04 {
                 let outer=i<2 || i>=book.pages.count-2
                 let near=(max(0,i-3)...min(book.pages.count-1,i+3)).filter {

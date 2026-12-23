@@ -43,7 +43,7 @@ struct PageAddressing {
             if let number = Int(value.dropFirst(prefix.count)) { return (group == 0 && number >= 2 ? 7 : group, number) }
         }
         if let number = Int(value) { return (defaultGroup, number) }
-        throw ReaderFailure("页号应为数字、cov／bok／leg／fow／!／att／bac／ffl／bfl 加数字，或 @加物理页码。")
+        throw ReaderFailure("页号应为数字、页面类型名称或类型前缀加数字，或 @加物理页码。")
     }
     func resolve(_ text: String, defaultGroup: Int = 5) throws -> Int {
         let address = try Self.address(text, defaultGroup: defaultGroup)

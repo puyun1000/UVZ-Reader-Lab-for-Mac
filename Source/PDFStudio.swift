@@ -173,7 +173,9 @@ struct StudioBook {
             }
             files[url]=data
             let mapKey=PDFDocumentAttribute(rawValue:LooseBook.mapKey)
-            let map=try LooseBook.pageKeys(doc.documentAttributes?[mapKey] as? String,count:doc.pageCount,name:"")
+            let encoded=doc.documentAttributes?[mapKey] as? String
+            let map=try LooseBook.pageKeys(encoded,count:doc.pageCount,name:"") ??
+                PublisherPageLabels.keys((0..<doc.pageCount).map{doc.page(at:$0)?.label ?? ""},name:"")
             for i in 0..<doc.pageCount {
                 guard let p=doc.page(at:i) else {throw ReaderFailure("无法读取第 \(i+1) 页。")}
                 added.append(StudioPage(source:url,number:i,bounds:p.bounds(for:.mediaBox),angle:p.rotation,visible:p.bounds(for:.cropBox),group:map?[i].group,folio:map?[i].number))

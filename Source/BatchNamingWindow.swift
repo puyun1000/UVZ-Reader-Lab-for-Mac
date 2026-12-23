@@ -211,11 +211,13 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
     private let resetVector = NSButton(title: "恢复自动", target: nil, action: nil)
     private(set) var referenceWindow: OnlineReferences?
     private(set) var bookmarkEditor: BookEditor?
+    private var typeReview:PageRepairWindow?
+    private let typeButton=NSButton(title:"识别页面类型…",target:nil,action:nil)
     private var loadingBookmarks = false
     private var vectorOverrides: [URL: Bool] = [:]
     private var lastPages: [URL:Int] = [:]
     private var sourceField: String?
-    private var bookmarkFlowActive: Bool { loadingBookmarks || referenceWindow != nil || bookmarkEditor != nil }
+    private var bookmarkFlowActive: Bool { loadingBookmarks || referenceWindow != nil || bookmarkEditor != nil || typeReview != nil }
     private let applyButton = NSButton(title:"保存信息并改名",target:nil,action:nil)
     private let detailNote = CenteredTextField(wrappingLabelWithString:"")
     private let queue = OperationQueue()
@@ -302,7 +304,8 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         supplementButton.bezelStyle = .rounded
         let heading = CenteredTextField(labelWithString: "图书信息")
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        let detailHeading = NSStackView(views: [heading, NSView(), supplementButton, reviewed])
+        typeButton.target=self;typeButton.action=#selector(recognizePageTypes);typeButton.bezelStyle = .rounded
+        let detailHeading = NSStackView(views: [heading, NSView(), typeButton, supplementButton, reviewed])
         detailHeading.spacing = 7
         originalName.font = .systemFont(ofSize: 11)
         originalName.textColor = .secondaryLabelColor
@@ -611,6 +614,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         let ext = item?.url.pathExtension ?? ""
         nameExtension.stringValue = isFolder || ext.isEmpty ? "" : "." + ext
         supplementButton.isEnabled = onlineTask==nil && item != nil && !isAnalysing && !isApplying && !bookmarkFlowActive
+        typeButton.isEnabled=supplementButton.isEnabled
         let editable = proposal != nil && item?.outcome == nil && !isApplying
         for (index, key) in fieldKeys.enumerated() {
             fields[index].stringValue = proposal?.metadata[key] ?? ""
@@ -1010,6 +1014,45 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         catalog=controller;controller.show(on:window)
         if !item.catalogRows.isEmpty {controller.load(item.catalogRows)}
     }
+    @objc func recognizePageTypes() {
+        guard !isApplying,!isAnalysing,!bookmarkFlowActive,onlineTask==nil,!window.hasDocumentDialog,
+              let index=selectedIndex,items.indices.contains(index) else {return}
+        let item=items[index],url=item.url,expected=item.proposal?.fingerprint,current=bookPreview.page
+        if let problem=blockedReason?(url) {note.stringValue=problem;return}
+        loadingBookmarks=true;updateControls()
+        queue.addOperation { [weak self] in
+            let result=Result { () throws -> BookArchive in
+                let fingerprint=try BatchNaming.fingerprint(url)
+                guard expected==nil || fingerprint==expected else {throw ReaderFailure("图书已经变化，请重新扫描。")}
+                let book=try BookArchive(url:url)
+                guard book.canCorrectPages,book.storesNativeInformation || book.isZip && !book.pages.contains(where:{$0.pdfPage != nil}) else {
+                    throw ReaderFailure("该文件格式暂不支持自动标记页面类型。")
+                }
+                guard try BatchNaming.fingerprint(url)==fingerprint else {throw ReaderFailure("图书已经变化，请重试。")}
+                return book
+            }
+            DispatchQueue.main.async {
+                guard let self,!self.closed else {return}
+                self.loadingBookmarks=false
+                switch result {
+                case .failure(let error):self.note.stringValue=error.localizedDescription
+                case .success(let book):
+                    let controller=PageRepairWindow(book:book,current:current)
+                    self.typeReview=controller
+                    controller.onApplied={ [weak self] updated,_ in
+                        if let count=updated.indexedBodyPageCount,var proposal=item.proposal,
+                           proposal.metadata["页数",default:""].isEmpty {
+                            proposal.metadata["页数"]=String(count);item.proposal=proposal
+                        }
+                        self?.bookmarksSaved(for:item,message:"页面类型已保存")
+                    }
+                    controller.onClosed={ [weak self] in self?.typeReview=nil;self?.loadDetails();self?.updateControls() }
+                    controller.show(on:self.window,automaticallyRecognize:true)
+                }
+                self.updateControls()
+            }
+        }
+    }
     @objc func supplementBookmarks() {
         guard !isApplying, !isAnalysing, !bookmarkFlowActive, !window.hasDocumentDialog,
               let index = selectedIndex, items.indices.contains(index) else { return }
@@ -1076,7 +1119,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         }
     }
 
-    private func bookmarksSaved(for item: BatchNamingItem) {
+    private func bookmarksSaved(for item: BatchNamingItem,message:String="书签已保存") {
         loadingBookmarks = true
         updateControls()
         let url = item.url
@@ -1088,13 +1131,13 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                 switch result {
                 case .success(let fingerprint):
                     item.proposal?.fingerprint = fingerprint
-                    self.note.stringValue = "书签已保存 · " + url.lastPathComponent
+                    self.note.stringValue = message+" · " + url.lastPathComponent
                     if self.bookPreview.url == url {
                         self.bookPreview.load(url, page: self.bookPreview.page, refresh: true)
                     }
                     self.onRenamed?(url, url)
                 case .failure(let error):
-                    self.note.stringValue = "书签已保存，请重新扫描后再改名。" + error.localizedDescription
+                    self.note.stringValue = message+"，请重新扫描后再改名。"+error.localizedDescription
                     item.included = false
                 }
                 self.table.reloadData()
@@ -1158,6 +1201,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
         onlineButton.isEnabled = loginTask==nil && !isAnalysing && !isApplying && !bookmarkFlowActive && !items.isEmpty
         applyButton.isEnabled = loginTask==nil && onlineTask==nil && !isAnalysing && !isApplying && !bookmarkFlowActive && count > 0
         supplementButton.isEnabled = onlineTask==nil && selectedIndex != nil && !isAnalysing && !isApplying && !bookmarkFlowActive
+        typeButton.isEnabled=supplementButton.isEnabled
         scanButton.isEnabled = onlineTask==nil && !isAnalysing && !isApplying && !items.isEmpty; stopButton.isEnabled = isAnalysing || isApplying
         recognitionControls.language.isEnabled = !isAnalysing && !isApplying; recognitionControls.layout.isEnabled = !isAnalysing && !isApplying
         uniformStyle.isEnabled = !isApplying; useOCR.isEnabled = !isAnalysing && !isApplying; recursive.isEnabled = !isAnalysing && !isApplying

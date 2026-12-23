@@ -9,6 +9,44 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+if args.count==2,args[1]=="--page-type-tests" {
+    do {
+        var checks=[String]()
+        func check(_ ok:Bool,_ name:String)throws {
+            guard ok else {throw ReaderFailure(name)}
+            checks.append(name)
+        }
+        let labels=["cov1","ffl1","文前辅文一","bok1","leg1","文前彩插一","ftp1","!1","1","2","pst1","彩版一","彩版二","图版一","bfl1","bac2"]
+        let parsed=PublisherPageLabels.keys(labels,name:"fixture.pdf")
+        try check(parsed?.map(\.group)==[0,8,14,1,2,18,19,4,5,5,15,16,16,17,9,7],"出版方标签与独立类别")
+        try check(PublisherPageLabels.keys(["1","2"],name:"fixture.pdf")==nil,"纯数字物理页保持原模式")
+        try check(PublisherPageLabels.keys(["cov1","彩版一","1","彩版一","2","彩版一","bac2"],name:"fixture.pdf")?.map(\.group)==[0,18,5,10,5,16,7],"通用彩版标签按正文前中后独立归类")
+        try check(!CatalogHits.optionalSubjects(["出版地":"台北","出版日期":"2026"],mainlandSource:true),"读秀其他地区书目保留主题词")
+        try check(PublisherPageLabels.keys(["cov1","i","1"],name:"fixture.pdf")==nil,"混合未知标签须核对")
+        try check(PublisherPageLabels.keys(["cov1","cov1","1"],name:"fixture.pdf")==nil,"重复标签不直接导入")
+        try check(PageTypeRecognition.plate("彩版一〇〇\n说明")?.1==100 && PageTypeRecognition.plate("图版九一\n说明")?.0==17,"文后图版汉字序号识别")
+        try check(PageTypeRecognition.plate("本文参见图版一百") == nil,"正文引用不判为图版")
+        try check(PageTypeRecognition.heading("目 录\n第一章")==4 && PageTypeRecognition.heading("图书在版编目（CIP）数据")==2,"目录和版权页首")
+        let aligned=PageTypeRecognition.alignBody(count:8,observations:[0:1,1:2,3:3,4:4,5:5,6:6,7:7])
+        try check(aligned.inserts==[2] && aligned.numbered[3]==3 && aligned.numbered[7]==7,"插页不使后续正文编号偏移")
+        try check(PageTypeRecognition.alignBody(count:5,observations:[0:1,4:5]).numbered.isEmpty,"缺少连续印刷页码时不猜测连续编号")
+        try check(CatalogHits.optionalSubjects(["出版地":"北京","出版日期":"2024.04"]) && !CatalogHits.optionalSubjects(["出版地":"北京","出版日期":"2024.03"]),"新版 CIP 生效月份")
+        try check(!CatalogHits.optionalSubjects(["出版地":"台北","出版日期":"2026.01"]) && CatalogHits.optionalSubjects(["出版日期":"2025"],mainlandSource:true),"地区与读秀来源限定")
+        var row=CatalogRecord(values:["书名":"测试","ISBN":"9787030606020","主题词":"无关","出版日期":"2025.01"],source:"读秀 · 浙图")
+        row.comparison=CatalogAudit(steps:[],headline:"测试",evidence:[:],conflicts:[],matched:1)
+        try check(CatalogHits(records:[row]).additions(["书名":"测试","出版日期":"2025.01"],locked:[])?.keys.contains("主题词")==false,"新版题录不自动填入主题词")
+        try emit(["passed":checks.count,"checks":checks]);exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
+if args.count==3 || args.count==4,args[1]=="--page-type-preview" {
+    do {
+        let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+        let proposal=try PageTypeRecognition.scan(book)
+        var sequence=PageSequence(book);try sequence.adoptRecognition(proposal)
+        if args.count==4,args[3]=="--apply",sequence.changed {_=try sequence.save(backup:false,preserveDates:true)}
+        try emit(["count":book.pages.count,"changed":proposal.changed,"groups":book.pages.indices.map{proposal.keys[$0]!.group},"numbers":book.pages.indices.map{proposal.keys[$0]!.number},"originalGroups":book.pages.map{$0.key.group},"originalChapters":book.chapters.count,"review":proposal.findings.map{$0.text}]);exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
 if args.count==2,args[1]=="--pdf-studio-tests" {
     do {
         _=NSApplication.shared

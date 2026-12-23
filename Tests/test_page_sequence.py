@@ -178,6 +178,17 @@ with TemporaryDirectory() as tmp:
         check(result['pages'][6]=='插图 · 1' and result['chapters'][1]==7 and result['pages'][7]=='正文 · 5',ext+' 移动插图带走类别与书签')
         result=edit(supplementPath,[[8,1,1],[9,1]])
         check(result['pages'][:4]==['书名 · 1','拉页 · 1','正文 · 1','跨页 · 1'],ext+' 编号并排序保留插页与前一张的相对位置')
+        extendedPath=d/('extended-types.'+ext)
+        extendedPath.write_bytes(path.read_bytes())
+        result=edit(extendedPath,marked([(1,0),(2,8),(3,14),(4,1),(5,5),(8,16),(9,17),(10,15),(11,9),(12,7)],10))
+        check(result['pages'][:12]==['封面 · 1','前折页 · 1','文前辅文 · 1','书名 · 1','正文 · 1','正文 · 2','正文 · 3','文后彩插 · 1','文后图版 · 1','文后辅文 · 1','后折页 · 1','封底 · 2'] and result['chapters']==list(range(1,13)),ext+' 新增四类独立编号及目录回读')
+        check([resolve(extendedPath,x) for x in ('pre1','cpl1','tpl1','pst1')]==[3,8,9,10],ext+' 新类型前缀定位')
+        # The end-matter types keep their original relative order even in sorting mode.
+        result=edit(extendedPath,[[9,1]])
+        positions=[next(i for i,label in enumerate(result['pages']) if label.startswith(x)) for x in ('文后彩插','文后图版','文后辅文')]
+        check(positions==sorted(positions),ext+' 文后彩插、图版与辅文原顺序不变')
+        result=edit(extendedPath,marked([(1,0),(2,18),(3,19),(4,5)],10))
+        check(result['pages'][:5]==['封面 · 1','文前彩插 · 1','文前图版 · 1','正文 · 1','正文 · 2'] and [resolve(extendedPath,x) for x in ('fcp1','ftp1')]==[2,3],ext+' 文前彩插及图版独立编号')
         dragged=d/('dragged.'+ext)
         dragged.write_bytes(path.read_bytes())
         # Drop original pages 4 and 2 (reverse click order) after original page 6.

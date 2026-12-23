@@ -29,7 +29,8 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     let recognitionControls = RecognitionControls()
     private let recognizeButton = NSButton(title: "识别并交叉核对", target: nil, action: nil)
     private let saveButton = NSButton(title: "保存并重命名", target: nil, action: nil)
-    private let book: BookArchive
+    private var book: BookArchive
+    private var typeReview: PageRepairWindow?
     private(set) var recognitionRunning = false
     private(set) var reviewWindow: OCRTextReview?
     private var closed = false, busy = false
@@ -50,8 +51,9 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     var currentPage = 0
     var cachedCopyrightText: [Int: String] = [:]
     var onSaved: ((URL) -> Void)?
+    var onPageTypesSaved: ((BookArchive,[Int:Int]) -> Void)?
     private var initialFields=[String:String]()
-    var isSaving:Bool {busy}
+    var isSaving:Bool {busy || typeReview?.isSaving==true}
     var canSaveInformation:Bool {!busy && !closed && !recognitionRunning && !window.hasDocumentDialog}
     var hasChanges:Bool {metadataSnapshot != initialFields || nameEdited}
     func mayDiscard()->Bool {
@@ -189,7 +191,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         saveButton.keyEquivalent = "\r"
         let cancel = button("取消", #selector(requestClose))
         cancel.keyEquivalent = "\u{1b}"
-        let bottom = row([preserveDates, saveMetadata, NSView(), cancel, button("仅保存信息", #selector(saveInformation)), saveButton])
+        let bottom = row([preserveDates, saveMetadata, button("识别页面类型…", #selector(recognizePageTypes)), NSView(), cancel, button("仅保存信息", #selector(saveInformation)), saveButton])
         let root = column([top, NamingFormLayout.line(), infoSplit, NamingFormLayout.line(), naming, footerStatus, bottom], spacing: 10)
         root.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(root)
@@ -595,6 +597,29 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         if !usefulNotes.isEmpty { extractionText.string += "\n\n核对提示：\n"+Array(Set(usefulNotes)).sorted().joined(separator:"\n") }
     }
     private func show(_ error: Error) { footerStatus.isHidden = false; message.stringValue = error.localizedDescription; message.textColor = .systemRed }
+    @objc func recognizePageTypes() {
+        guard !busy,!recognitionRunning,!window.hasDocumentDialog else {return}
+        guard book.canCorrectPages,book.storesNativeInformation || book.isZip && !book.pages.contains(where:{$0.pdfPage != nil}) else {
+            show(ReaderFailure("该文件格式暂不支持自动标记页面类型。"));return
+        }
+        endLookup();window.makeFirstResponder(nil)
+        let controller=PageRepairWindow(book:book,current:currentPage)
+        typeReview=controller
+        controller.onApplied={ [weak self] updated,map in
+            guard let self else {return}
+            self.book=updated
+            self.cachedCopyrightText.removeAll()
+            self.currentPage=map[self.currentPage] ?? min(self.currentPage,updated.pages.count-1)
+            if let index=self.keys.firstIndex(of:"页数"),self.fields[index].stringValue.isEmpty,
+               let count=updated.indexedBodyPageCount {
+                self.fields[index].stringValue=String(count)
+                self.controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:self.fields[index]))
+            }
+            self.onPageTypesSaved?(updated,map)
+        }
+        controller.onClosed={ [weak self] in self?.typeReview=nil }
+        controller.show(on:window,automaticallyRecognize:true)
+    }
     @objc func rename() { submit(rename: true) }
     @objc func saveInformation() { submit(rename: false) }
     private func submit(rename: Bool) {
@@ -631,7 +656,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
             }
         } catch { show(error) }
     }
-    @objc func close() { guard !busy else { return }; closed = true; endLookup();catalog?.close(); evidencePopover.performClose(nil); recognitionPopover.performClose(nil); reviewWindow?.window.close(); templateWindow?.close(); NativeDialog.dismiss(window); onClose?() }
+    @objc func close() { guard !busy,typeReview==nil else {window.bringDocumentDialogForward();return}; closed = true; endLookup();catalog?.close(); evidencePopover.performClose(nil); recognitionPopover.performClose(nil); reviewWindow?.window.close(); templateWindow?.close(); NativeDialog.dismiss(window); onClose?() }
     @objc private func requestClose() {
         if window.hasDocumentDialog {window.bringDocumentDialogForward();return}
         if mayDiscard(){close()}

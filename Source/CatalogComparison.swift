@@ -44,7 +44,8 @@ struct CatalogComparison {
     func complete(_ local:Fields)->Bool {
         guard sources.count>=2,conflicts.isEmpty else {return false}
         let available=local.filter{!$0.value.isEmpty}.merging(values){a,_ in a}
-        let required=["书名","ISBN","作者","出版地","出版社","页数","原书定价","出版日期","中图法分类号","主题词","摘要"]
+        var required=["书名","ISBN","作者","出版地","出版社","页数","原书定价","出版日期","中图法分类号","摘要"]
+        if !CatalogHits.optionalSubjects(local,candidate:values,mainlandSource:sources.contains(where:{$0.contains("读秀")})) {required.append("主题词")}
         return required.allSatisfy{!available[$0,default:""].isEmpty} && available["出版日期",default:""].count>=7
     }
     private static func place(_ raw:String)->String {
@@ -295,6 +296,9 @@ struct CatalogComparison {
             }
         }
         if record.inferredSS {record.values["SS号"]=nil}
+        if CatalogHits.optionalSubjects(local,candidate:record.values,mainlandSource:site.duxiu) {
+            record.values["主题词"]=nil // Original title record remains available for manual adoption.
+        }
         let matched=record.values
         var different=[String]()
         for (field,value) in matched where !value.isEmpty {

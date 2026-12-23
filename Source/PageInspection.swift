@@ -287,7 +287,7 @@ enum PageInspection {
         for i in book.pages.indices {
             if cancelled() {return result}
             progress(i,book.pages.count)
-            if book.pages[i].key.isSupplement {numbers.append(nil);continue}
+            if book.pages[i].key.isSupplement || (book.usesPDGNumbering && book.pages[i].key.group != 5) {numbers.append(nil);continue}
             do {numbers.append(try autoreleasepool {try printed(book,index:i)})}
             catch {
                 numbers.append(nil)
@@ -299,7 +299,7 @@ enum PageInspection {
             result.append(PageFinding(id:"readings",text:numbers.map{$0.map(String.init) ?? "-"}.joined(separator:","),page:nil,suggestedGroup:nil,suggestedNumber:nil))
         }
         let found=numbers.compactMap{$0}.count
-        let physical=numbers.indices.filter{!book.pages[$0].key.isSupplement}
+        let physical=numbers.indices.filter{!book.pages[$0].key.isSupplement && (!book.usesPDGNumbering || book.pages[$0].key.group==5)}
         let logical=physical.map{numbers[$0]}
         if found*2<logical.count {
             result.insert(PageFinding(id:"low-coverage",text:"页码证据不足 · 不足半数页面有读数，未提示缺页也不能认定完整。",page:nil,suggestedGroup:nil,suggestedNumber:nil),at:0)

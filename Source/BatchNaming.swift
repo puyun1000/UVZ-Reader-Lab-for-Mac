@@ -344,7 +344,7 @@ enum BatchNaming {
         if cancelled() { throw ReaderFailure("已停止分析。") }
         if original["页数", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !evidence.contains(where: { $0.field == "页数" && MetadataResolver.usable("页数", $0.value) }),
-           let count = source.book?.indexedBodyPageCount {
+           let count = source.indexedBodyPageCount {
             evidence.append(NamingEvidence(field: "页数", value: String(count), source: "正文页面统计", page: nil, inferred: false))
         }
         var proposal = merge(original:original,evidence:evidence,pages:pages,notes:notes,fingerprint:before)
@@ -534,6 +534,16 @@ struct NamingSource {
     let pdf: PDFDocument?
     let metadata: [String:String]
     var pageCount: Int { pdf?.pageCount ?? book?.pages.count ?? 0 }
+    var indexedBodyPageCount: Int? {
+        if let book {return book.indexedBodyPageCount}
+        guard let pdf else {return nil}
+        let encoded=pdf.documentAttributes?[PDFDocumentAttribute(rawValue:LooseBook.mapKey)] as? String
+        let mapping: [PageKey]?
+        if let encoded {mapping=try? LooseBook.pageKeys(encoded,count:pdf.pageCount,name:"")}
+        else {mapping=PublisherPageLabels.keys((0..<pdf.pageCount).map{pdf.page(at:$0)?.label ?? ""},name:"")}
+        let count=mapping?.filter{$0.group==5}.count ?? 0
+        return count>0 ? count:nil
+    }
 
     init(_ url: URL) throws {
         self.url = url

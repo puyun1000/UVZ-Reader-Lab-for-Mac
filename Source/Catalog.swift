@@ -353,7 +353,7 @@ struct CatalogHits {
         let eligible = records.indices.filter { i in
             let row = records[i], r = row.values
             guard row.warning.isEmpty, !r["书名",default:""].isEmpty,
-                  row.conflicts(fields).allSatisfy({$0=="书名"}),
+                  row.conflicts(fields).allSatisfy({$0=="书名" || ($0=="主题词" && Self.optionalSubjects(fields,candidate:r,mainlandSource:row.source.contains("读秀")))}),
                   local.compatible(with:CatalogPart(r)),title.isEmpty || title==CatalogPart(r).title else {return false}
             for key in ["页数","丛书名"] {
                 if let a=fields[key],!a.isEmpty,let b=r[key],!b.isEmpty,!BatchNaming.equivalent(key,a,b) {return false}
@@ -371,6 +371,16 @@ struct CatalogHits {
         }
         return eligible.count == 1 ? eligible.first : nil
     }
+    static func optionalSubjects(_ local:Fields, candidate:Fields = [:], mainlandSource:Bool = false) -> Bool {
+        let merged=local.filter{!$0.value.isEmpty}.merging(candidate){a,_ in a}
+        let region=PublicationRegion.infer(merged).0
+        let mainland=region == .mainland || (region==nil && mainlandSource)
+        guard mainland else {return false}
+        let date=BookMetadata.date(merged["出版日期"] ?? "")
+        let parts=date.split(separator:".").compactMap{Int($0)}
+        guard let year=parts.first else {return false}
+        return year>2024 || (year==2024 && (parts.count==1 || parts[1]>=4))
+    }
     func additions(_ fields:Fields, locked:Set<String>) -> Fields? {
         let record:CatalogRecord
         if let audit=records.first?.comparison {
@@ -381,6 +391,7 @@ struct CatalogHits {
             record=records[i]
         }
         var keys=record.missing(fields).subtracting(locked)
+        if Self.optionalSubjects(fields,candidate:record.values,mainlandSource:record.source.contains("读秀")) {keys.remove("主题词")}
         // Do not mix an existing price with an unrelated currency.
         if !keys.contains("原书定价") {keys.remove("币种")}
         if let local=fields["币种"],!local.isEmpty,let currency=record.values["币种"],local != currency {keys.remove("原书定价")}

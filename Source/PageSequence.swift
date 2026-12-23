@@ -29,6 +29,11 @@ struct PageSequence {
         }
         unnumbered.removeAll()
     }
+    mutating func adoptRecognition(_ proposal:PageTypeRecognition) throws {
+        guard order.elementsEqual(book.pages.indices),!changed,!needsNumbering else {throw ReaderFailure("已有页面调整，请先撤销或保存后再自动识别。")}
+        keys=proposal.keys
+        useCurrentTypes()
+    }
     mutating func mark(_ ids:[Int],group:Int?) {
         for id in ids where keys[id] != nil {marks[id]=group}
         unnumbered.formUnion(ids)
@@ -66,7 +71,14 @@ struct PageSequence {
                 else {leading.append(id)}
             } else {normal.append(id)}
         }
-        normal.sort {keys[$0]! < keys[$1]!}
+        let positions=Dictionary(uniqueKeysWithValues:old.enumerated().map{($1,$0)})
+        normal.sort { a,b in
+            let x=keys[a]!,y=keys[b]!
+            // End matter may be printed before or after independent plate sections.
+            // Keep their actual relative positions while sorting all other types.
+            if (15...17).contains(x.group) && (15...17).contains(y.group) {return positions[a]!<positions[b]!}
+            return x<y
+        }
         order=leading
         for id in normal {order.append(id);if let run=extras[id] {order+=run}}
         refreshSupplements()

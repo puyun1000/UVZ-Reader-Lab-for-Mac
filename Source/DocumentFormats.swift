@@ -122,8 +122,11 @@ final class LooseBook {
                 count = CGImageSourceGetCount(source)
             }
             guard count > 0, count <= 100_000 else { throw ReaderFailure("文档为空或页数超过限制。") }
-            let mapping=try? Self.pageKeys(encodedMap,count:count,name:url.lastPathComponent)
+            var mapping=try? Self.pageKeys(encodedMap,count:count,name:url.lastPathComponent)
             stalePageMap=encodedMap != nil && mapping==nil
+            if encodedMap==nil,let pdf {
+                mapping=PublisherPageLabels.keys((0..<count).map{pdf.page(at:$0)?.label ?? ""},name:url.lastPathComponent)
+            }
             typedPages=mapping != nil
             for i in 0..<count {
                 pages.append(BookPage(entry: 0, name: url.lastPathComponent, key: mapping?[i] ?? PageKey(group: 5, number: i + 1, name: url.lastPathComponent), pdfPage: nil))

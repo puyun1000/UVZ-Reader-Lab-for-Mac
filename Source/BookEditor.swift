@@ -208,7 +208,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                 if self.draft.chapters[index].page > 0 { self.draft.chapters[index].page = (map[self.draft.chapters[index].page-1] ?? 0)+1 }
                 if let target = self.draft.chapters[index].unresolvedTarget,let physical = try? PageAddressing(updated,base:self.basePage).resolve(target) { self.draft.chapters[index].page = physical; self.draft.chapters[index].unresolvedTarget = nil }
             }
-            self.book = updated;self.categoryControl.isHidden = !updated.usesPDGNumbering;self.baseField.superview?.isHidden=updated.usesPDGNumbering; self.previewAddressing = PageAddressing(updated, base: self.basePage)
+            self.book = updated;self.categoryPopup.isHidden = !updated.usesPDGNumbering;self.baseField.superview?.isHidden=updated.usesPDGNumbering; self.previewAddressing = PageAddressing(updated, base: self.basePage)
             self.pagePreview.setSource(updated, origin: self.currentPage); self.structuralUndo.removeAllActions(); self.renderText(); self.rebuildTree()
             self.message.stringValue = "页面编码已纠正；目录草稿与阅读位置已同步。目录草稿仍需单独保存。"
             self.onPageRepaired?(updated,map)
@@ -251,7 +251,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         categoryPopup.target = self; categoryPopup.action = #selector(categoryChanged)
         categoryControl.segmentCount = PageKey.prefixes.count+1; categoryControl.trackingMode = .selectOne; categoryControl.selectedSegment = 0
         for (index,title) in (["全部"] + PageKey.titles.dropLast()).enumerated() { categoryControl.setLabel(title,forSegment:index); categoryControl.setWidth(index>=9 ? 60:48,forSegment:index) }
-        categoryControl.target = self; categoryControl.action = #selector(categorySelected); categoryControl.isHidden = !book.usesPDGNumbering
+        categoryControl.target = self; categoryControl.action = #selector(categorySelected); categoryControl.isHidden = true; categoryPopup.isHidden = !book.usesPDGNumbering
         pageSummary.font = .systemFont(ofSize: 11); pageSummary.textColor = .secondaryLabelColor
         baseField.widthAnchor.constraint(equalToConstant: 56).isActive = true; baseField.delegate = self
         let base = NSStackView(views: [CenteredTextField(labelWithString: "正文第 1 页所在物理页"), baseField]); base.spacing = 6; base.isHidden = book.usesPDGNumbering
@@ -272,8 +272,8 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let hint = CenteredTextField(wrappingLabelWithString: book.usesPDGNumbering ? "每行：标题 ⇥ 页号；行首 TAB 定层级。分区内直接填该类型数字页号；全部类型时非正文加 cov／bok／leg／fow／!／att／bac 前缀。@15 表示物理第 15 页。" : "每行：标题 ⇥ 页码；行首 TAB 定层级。先设置正文基准页再录入；基准页之前用 -1、-2 等，@15 表示物理第 15 页。")
         hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor
         let extra = NSStackView(views: [makeButton("查找与替换…", #selector(findReplace)), makeButton("批量增减页码…", #selector(offsetPages))]); extra.spacing = 8
-        let stack = NSStackView(views: [categoryControl, pageSummary, tools, extra, scroll, hint]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
-        for view in [categoryControl, pageSummary, tools, extra, scroll, hint] { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        let stack = NSStackView(views: [categoryPopup, pageSummary, tools, extra, scroll, hint]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
+        for view in [categoryPopup, pageSummary, tools, extra, scroll, hint] { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         return stack
     }
     private func selectedTextChapters() -> [BookEditDraft.Chapter] {
@@ -326,6 +326,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let title = index == 0 ? "全部" : PageAddressing.titles[index - 1]
             let count = index == 0 ? draft.chapters.count : draft.chapters.filter { ContentsTextCodec.category($0,book:book) == index - 1 }.count
             categoryControl.setLabel(title + (count > 0 ? " +\(count)" : ""),forSegment:index)
+            categoryPopup.item(at:index)?.title=title+(count>0 ? "（\(count)）":"")
         }
         let map = PageAddressing(book,base:basePage)
         if activeCategory == 0 { pageSummary.stringValue = "全部类型：裸数字表示正文页号，前置页面请加类型前缀；树形可显示全部条目及层级。" }

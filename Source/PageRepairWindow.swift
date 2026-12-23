@@ -28,6 +28,9 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     private let evidenceLabel = CenteredTextField(wrappingLabelWithString:"点选检查结果可查看原图和核对依据。")
     private let saveButton = NSButton(title:"应用页面修改",target:nil,action:nil)
     private let scanButton = NSButton(title:"检查缺页与错编",target:nil,action:nil)
+    private let typeScanButton = NSButton(title:"自动识别类型",target:nil,action:nil)
+    private var typeScanning=false
+    private var typeReview=Set<Int>()
     private let side=NSSegmentedControl(labels:["页前","页后"],trackingMode:.selectOne,target:nil,action:nil)
     let bodyStart=CenteredTextField(string:"1")
     private(set) var typeButtons=[Int:NSButton]()
@@ -37,7 +40,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     private(set) var sequence:PageSequence
     private let folio=NSTextField(labelWithString:"")
     private var folios=[Int:Int]()
-    private var history=[(PageSequence,[Int:PageCorrection],[Int])]()
+    private var history=[(PageSequence,[Int:PageCorrection],[Int],Set<Int>,[PageFinding],String)]()
     private let book: BookArchive
     private let extra: [InspectionTarget]
     private var rows: [Int] = []
@@ -102,6 +105,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         tools.isHidden = !extended;tools.spacing=7
         let types=NSStackView();types.spacing=5
         let extras=NSStackView();extras.spacing=5;extras.isHidden = !extended
+        let sections=NSStackView(views:[CenteredTextField(labelWithString:"独立编号")]);sections.spacing=5
         extras.addArrangedSubview(CenteredTextField(labelWithString:"不占页码"))
         for g in PageKey.readingOrder {
             let b=button(PageKey.titles[g],#selector(setType(_:)))
@@ -111,7 +115,8 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             if PageKey.supplements.contains(g) {
                 b.toolTip="仅标记所选图像，另行计数。重排时紧跟前一张原页，不占用正文页号。"
                 extras.addArrangedSubview(b)
-            } else {types.addArrangedSubview(b)}
+            } else if g>=14 {sections.addArrangedSubview(b)}
+            else {types.addArrangedSubview(b)}
         }
         types.addArrangedSubview(NSView())
         let clear=button("留空",#selector(setType(_:)));clear.tag = -1;clear.toolTip="清除选中行的类型标记"
@@ -131,17 +136,19 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         configure(findingTable,columns:[("finding","检查结果（疑似问题须核对原图）",1120)])
         let issues = NSScrollView(); issues.documentView = findingTable; issues.hasVerticalScroller = true; issues.hasHorizontalScroller = true; issues.borderType = .bezelBorder; issues.heightAnchor.constraint(equalToConstant:102).isActive = true
         scanButton.target = self; scanButton.action = #selector(startScan); scanButton.bezelStyle = .rounded
-        let checking = NSStackView(views:[scanButton,button("采用所选建议",#selector(useFinding)),NSView(),extras]); checking.spacing = 8
+        typeScanButton.target=self;typeScanButton.action=#selector(startTypeScan);typeScanButton.isHidden = !extended
+        let checking = NSStackView(views:[scanButton,typeScanButton,button("采用所选建议",#selector(useFinding)),NSView()]); checking.spacing = 8
+        let secondaryTypes=NSStackView(views:[sections,NSView(),extras]);secondaryTypes.spacing=10
         backup.state = AppSettings().backups ? .on : .off; preserveDates.state = AppSettings().preserveFileDates ? .on : .off
         saveButton.target = self; saveButton.action = #selector(applyChanges); saveButton.bezelStyle = .rounded
         let close = button("关闭",#selector(closeWindow)); close.keyEquivalent = "\u{1b}"
         let footer = NSStackView(views:[backup,preserveDates,NSView(),close,saveButton]); footer.spacing = 12
         message.font = .systemFont(ofSize:11); message.textColor = .secondaryLabelColor
         evidenceLabel.font = .systemFont(ofSize:12); evidenceLabel.textColor = .secondaryLabelColor
-        let root = NSStackView(views:[tools,types,intro,main,edits,checking,issues,evidenceLabel,message,footer]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
+        let root = NSStackView(views:[tools,types,secondaryTypes,intro,main,edits,checking,issues,evidenceLabel,message,footer]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
         let host = NSView(); window.contentView = host; root.translatesAutoresizingMaskIntoConstraints = false; host.addSubview(root)
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:16),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-16),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16),main.heightAnchor.constraint(greaterThanOrEqualToConstant:210)])
-        for view in [tools,types,intro,main,edits,checking,issues,evidenceLabel,message,footer] where !view.isHidden { view.widthAnchor.constraint(equalTo:root.widthAnchor).isActive = true }
+        for view in [tools,types,secondaryTypes,intro,main,edits,checking,issues,evidenceLabel,message,footer] where !view.isHidden { view.widthAnchor.constraint(equalTo:root.widthAnchor).isActive = true }
         main.setContentHuggingPriority(.defaultLow,for:.vertical)
         window.contentView?.layoutSubtreeIfNeeded(); main.setPosition(620,ofDividerAt:0)
         pageTable.selectRowIndexes(IndexSet(integer:min(max(0,current),rows.count-1)),byExtendingSelection:false)
@@ -152,7 +159,10 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         for (id,title,width) in columns { let column = NSTableColumn(identifier:.init(id)); column.title = title; column.width = width; table.addTableColumn(column) }
         table.dataSource = self; table.delegate = self; table.rowHeight = 29; table.usesAlternatingRowBackgroundColors = true; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
     }
-    func show(on parent: NSWindow) { NativeDialog.present(window,on:parent); window.contentView?.layoutSubtreeIfNeeded(); selectPreview(); startScan() }
+    func show(on parent: NSWindow,automaticallyRecognize:Bool=false) {
+        NativeDialog.present(window,on:parent);window.contentView?.layoutSubtreeIfNeeded();selectPreview()
+        if automaticallyRecognize {startTypeScan()} else {startScan()}
+    }
     func numberOfRows(in tableView: NSTableView) -> Int { tableView === pageTable ? rows.count : findings.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let field = CenteredTextField(labelWithString:""); field.lineBreakMode = .byTruncatingMiddle; field.font = .systemFont(ofSize:12)
@@ -161,7 +171,8 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let page=id>=0 ? book.pages[id]:nil
         switch tableColumn?.identifier.rawValue {
         case "type":
-            field.stringValue=sequence.marks[id].map{PageKey.titles[$0]} ?? ""
+            field.stringValue=(typeReview.contains(id) ? "？ ":"")+(sequence.marks[id].map{PageKey.titles[$0]} ?? "")
+            if typeReview.contains(id) {field.textColor = .systemOrange;field.toolTip="自动识别待核对"}
             field.font = .systemFont(ofSize:12,weight:.medium)
             if sequence.unnumbered.contains(id) {field.textColor = .controlAccentColor}
         case "number":field.stringValue=page?.label ?? "新增"
@@ -261,7 +272,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
     }
     private func remember(){
-        history.append((sequence,pending,selected))
+        history.append((sequence,pending,selected,typeReview,findings,evidenceLabel.stringValue))
         if history.count>12 {history.removeFirst()}
     }
     private func refreshTypes() {
@@ -282,6 +293,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard !isSaving,!ids.isEmpty else {refreshTypes();return}
         remember()
         sequence.mark(ids,group:sender.tag<0 ? nil:sender.tag)
+        if sender.tag>=0 {typeReview.subtract(ids)}
         if sender.tag==7 {numberField.integerValue=2}
         else if sender.tag==0 {numberField.integerValue=1}
         refreshMarks()
@@ -318,16 +330,18 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         remember()
         for (offset,id) in ids.enumerated() where id>=0 {pending[id]=PageCorrection(page:id+1,group:group,number:n+offset)}
         sequence.recode(ids,group:group,number:n)
-        focus(ids);updateMessage()
+        typeReview.subtract(ids);focus(ids);updateMessage()
     }
     @objc func removeSelection(){
         guard !isSaving,let last=history.popLast() else {return}
-        sequence=last.0;pending=last.1
+        sequence=last.0;pending=last.1;typeReview=last.3;findings=last.4;findingTable.reloadData();evidenceLabel.stringValue=last.5
         focus(last.2);updateMessage()
     }
     @objc func clearChanges(){
         guard !isSaving else {return}
-        bodyStart.integerValue=1;sequence=PageSequence(book);pending.removeAll();history.removeAll()
+        if typeScanning {scanGeneration=UUID();scanQueue.cancelAllOperations();typeScanning=false;typeScanButton.title="自动识别类型"}
+        bodyStart.integerValue=1;sequence=PageSequence(book);pending.removeAll();history.removeAll();typeReview.removeAll();findings=PageInspection.structural(book);findingTable.reloadData()
+        evidenceLabel.stringValue="已恢复原有页面类型。"
         focus([min(book.pages.count-1,max(0,physicalField.integerValue-1))]);updateMessage()
     }
     @objc func useFinding(){
@@ -416,8 +430,44 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             message.stringValue="调整后共 \(sequence.order.count) 页 · 新增 \(sequence.inserts.count) 页 · 删除 \(sequence.removed.count) 页。目录及阅读位置跟随原图。"
         } catch {message.stringValue=error.localizedDescription;message.textColor = .systemRed;saveButton.isEnabled=false}
     }
+    @objc func startTypeScan() {
+        guard extended,!isSaving else {return}
+        if typeScanning {
+            scanGeneration=UUID();scanQueue.cancelAllOperations();typeScanning=false
+            typeScanButton.title="自动识别类型";updateMessage();return
+        }
+        guard !sequence.changed,!sequence.needsNumbering else {
+            message.stringValue="请先保存或重置现有页面草稿，再自动识别。";return
+        }
+        scanQueue.cancelAllOperations();scanButton.title="检查缺页与错编"
+        let generation=UUID();scanGeneration=generation;typeScanning=true
+        typeScanButton.title="停止类型识别";message.stringValue="正在识别原有标签、目录及首尾页面文字…"
+        let operation=BlockOperation()
+        operation.addExecutionBlock { [weak self,weak operation,book] in
+            let result=Result {try PageTypeRecognition.scan(book,cancelled:{operation?.isCancelled != false},progress:{ page in
+                DispatchQueue.main.async {
+                    guard let self,!self.closed,self.scanGeneration==generation else {return}
+                    self.message.stringValue="正在识别物理第 \(page) 页，可随时停止。"
+                }
+            })}
+            DispatchQueue.main.async {
+                guard let self,!self.closed,self.scanGeneration==generation else {return}
+                self.typeScanning=false;self.typeScanButton.title="自动识别类型"
+                do {
+                    let proposal=try result.get()
+                    var next=self.sequence;try next.adoptRecognition(proposal)
+                    self.remember();self.sequence=next
+                    self.typeReview=Set(proposal.findings.compactMap{$0.page.map{$0-1}})
+                    self.findings=proposal.findings;self.findingTable.reloadData()
+                    self.focus(self.selected);self.updateMessage()
+                    self.evidenceLabel.stringValue="自动标记 \(proposal.changed) 页 · \(proposal.findings.count) 页待核对。可修改、撤销或重置，应用后才保存。"
+                } catch {self.message.stringValue=error.localizedDescription}
+            }
+        }
+        scanQueue.addOperation(operation)
+    }
     @objc func startScan() {
-        guard !isSaving else {return}
+        guard !isSaving,!typeScanning else {return}
         if scanButton.title=="停止检查" {
             scanGeneration=UUID();scanQueue.cancelAllOperations();scanButton.title="检查缺页与错编";updateMessage();return
         }
@@ -435,8 +485,14 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }; scanQueue.addOperation(operation)
     }
     @objc func applyChanges() {
-        guard !isSaving,saveButton.isEnabled else {return}
+        guard !isSaving,!typeScanning,saveButton.isEnabled else {return}
         let draft=sequence,useSequence=extended
+        if !typeReview.isEmpty {
+            let alert=NSAlert();alert.messageText="仍有 \(typeReview.count) 页自动分类待核对"
+            alert.informativeText="可继续核对原图或按当前草稿应用。页面类型和页号将按当前目标列保存。"
+            alert.addButton(withTitle:"继续核对");alert.addButton(withTitle:"按当前草稿应用")
+            guard alert.runModal() == .alertSecondButtonReturn else {return}
+        }
         let redirected=useSequence ? book.chapters.indices.filter{book.chapters[$0].pageIndex>=0 && draft.anchors[$0] != book.chapters[$0].pageIndex}:[]
         if useSequence && (!draft.removed.isEmpty || !redirected.isEmpty) {
             let alert=NSAlert(),chapters=draft.chapters()
@@ -691,8 +747,8 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         let target=unnumbered ? (sequence.marks[id].map{PageKey.titles[$0]} ?? "留空") : "\(PageKey.titles[key.group]) \(key.number)"
         cell.caption.stringValue="\((positions[id] ?? indexPath.item)+1) · "+target
         let source=insert.map{$0.marked ? "本页缺":"空白页"} ?? "原第 \(id+1) 页"
-        cell.detail.stringValue=source+(unnumbered ? " · 待编号":"")
-        cell.detail.textColor=unnumbered ? .controlAccentColor:.secondaryLabelColor
+        cell.detail.stringValue=source+(unnumbered ? " · 待编号":typeReview.contains(id) ? " · 待核对":"")
+        cell.detail.textColor=typeReview.contains(id) ? .systemOrange:unnumbered ? .controlAccentColor:.secondaryLabelColor
         cell.view.toolTip=(id>=0 ? book.pages[id].name:source)+" → "+(unnumbered ? "待编号":key.name)
         cell.task?.cancel();cell.task=nil
         cell.page.image=thumbnails.object(forKey:NSNumber(value:id))

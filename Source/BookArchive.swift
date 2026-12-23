@@ -32,9 +32,9 @@ struct ReaderFailure: LocalizedError {
 struct PageKey: Comparable {
     // Persisted group IDs are independent of the reading order. Keep the
     // original eight IDs stable in both DAT targets and native page maps.
-    static let titles = ["封面","书名","版权","前言","目录","正文","附录","封底","前折页","后折页","插图","拉页","跨页","书脊","其他"]
-    static let prefixes = ["cov","bok","leg","fow","!","","att","bac","ffl","bfl","plt","fld","spr","spn"]
-    static let readingOrder = [0,8,1,2,3,4,5,6,9,7,10,11,12,13]
+    static let titles = ["封面","书名","版权","前言","目录","正文","附录","封底","前折页","后折页","插图","拉页","跨页","书脊","文前辅文","文后辅文","文后彩插","文后图版","文前彩插","文前图版","其他"]
+    static let prefixes = ["cov","bok","leg","fow","!","","att","bac","ffl","bfl","plt","fld","spr","spn","pre","pst","cpl","tpl","fcp","ftp"]
+    static let readingOrder = [0,8,14,1,2,18,19,3,4,5,6,15,16,17,9,7,10,11,12,13]
     static let supplements = 10...13
     var isSupplement:Bool {Self.supplements.contains(group)}
     static let rank = Dictionary(uniqueKeysWithValues:readingOrder.enumerated().map{($1,$0)})
@@ -71,9 +71,118 @@ func pageKey(_ filename: String) -> PageKey {
     case "fld": group = 11
     case "spr": group = 12
     case "spn": group = 13
+    case "pre": group = 14
+    case "pst": group = 15
+    case "cpl": group = 16
+    case "tpl": group = 17
+    case "fcp": group = 18
+    case "ftp": group = 19
     default: group = PageKey.prefixes.count
     }
     return PageKey(group: group, number: number, name: name)
+}
+
+/// Original publisher labels are preferred to inferred page types.
+enum PublisherPageLabels {
+    static let aliases: [(String,Int)] = [
+        ("文前彩插",18),("文前彩版",18),("文前图版",19),("文前圖版",19),("文前辅文",14),("文前輔文",14),("文前辅助文字",14),("文后辅文",15),("文後輔文",15),
+        ("文后彩插",16),("文後彩插",16),("彩色图版",16),("彩色圖版",16),("彩插",16),("彩版",16),
+        ("文后图版",17),("文後圖版",17),("图版",17),("圖版",17),
+        ("前折页",8),("前折頁",8),("后折页",9),("後折頁",9),("书名页",1),("書名頁",1),
+        ("扉页",1),("扉頁",1),("版权页",2),("版權頁",2),("封面",0),("封底",7),
+        ("序言",3),("译序",3),("譯序",3),("序",3),("凡例",3),("出版说明",3),("出版說明",3),
+        ("前言页",3),("前言頁",3),("目录页",4),("目錄頁",4),("目次",4),("正文页",5),("正文頁",5),("附录页",6),("附錄頁",6),
+        ("书名",1),("書名",1),("版权",2),("版權",2),("前言",3),("目录",4),("目錄",4),
+        ("正文",5),("附录",6),("附錄",6),("插图",10),("插圖",10),("拉页",11),("跨页",12),("书脊",13)]
+    static func parse(_ raw:String) -> (Int,Int?)? {
+        let normalized=raw.precomposedStringWithCompatibilityMapping
+        let label=String(normalized.unicodeScalars.filter{!CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)}).lowercased()
+        if let n=Int(label),n>=0,n<1_000_000 {return (5,n)}
+        let pairs=aliases+PageKey.prefixes.enumerated().filter{!$0.element.isEmpty}.map{($0.element,$0.offset)}
+        for (prefix,g) in pairs where label.hasPrefix(prefix) {
+            let suffix=String(label.dropFirst(prefix.count)).trimmingCharacters(in:CharacterSet(charactersIn:"·:-："))
+            if suffix.isEmpty {return (g,nil)}
+            if let n=Int(suffix) ?? ChinesePageNumber.parse(suffix).flatMap(Int.init),n>=0,n<1_000_000 {
+                return (g==0 && prefix=="cov" && n>=2 ? 7:g,n)
+            }
+        }
+        return nil
+    }
+    /// Import only a complete, unambiguous map with typed labels. Ordinary numbered PDFs
+    /// and Roman or alphabetic front matter remain available for review.
+    static func classified(_ labels:[String])->[(Int,Int?)?] {
+        var parsed=labels.map(parse)
+        let body=parsed.indices.filter{parsed[$0]?.0==5}
+        for i in labels.indices {
+            guard let (g,n)=parsed[i],[16,17].contains(g) else {continue}
+            let raw=labels[i].trimmingCharacters(in:.whitespacesAndNewlines)
+            // Generic plate labels require position to establish the series.
+            // Explicit cpl/tpl and 文后 labels already identify the series.
+            guard ["彩色","彩版","彩插","图版","圖版"].contains(where:raw.hasPrefix) else {continue}
+            if let first=body.first,i<first {parsed[i]=(g==16 ? 18:19,n)}
+            else if let first=body.first,let last=body.last,i>first,i<last {parsed[i]=(10,n)}
+        }
+        return parsed
+    }
+    static func keys(_ labels:[String],name:String)->[PageKey]? {
+        var counters=[Int:Int](),seen=Set<Int>(),result=[PageKey]()
+        for label in classified(labels) {
+            guard let (group,number)=label else {return nil}
+            let n=number ?? (counters[group] ?? 0)+1
+            guard seen.insert(group*1_000_000+n).inserted else {return nil}
+            counters[group]=n
+            result.append(PageKey(group:group,number:n,name:name))
+        }
+        return result.contains{$0.group != 5} ? result:nil
+    }
+}
+
+enum ChinesePageNumber {
+    static let characters = "〇零○一二兩两三四五六七八九十百千万萬壹貳贰參叁肆伍陸陆柒捌玖拾佰仟廿卅卌"
+
+    static func parse(_ text: String) -> String? {
+        let value = text.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+        guard (1...12).contains(value.count) else { return nil }
+        let groups = ["〇零○", "一壹", "二兩两貳贰", "三參叁", "四肆", "五伍", "六陸陆", "七柒", "八捌", "九玖"]
+        func digit(_ character: Character) -> Int? {
+            if character.isASCII { return character.wholeNumberValue }
+            return groups.firstIndex { $0.contains(character) }
+        }
+        let decimal = value.compactMap(digit)
+        if decimal.count == value.count, decimal.count <= 6 {
+            let number = Int(decimal.map(String.init).joined()) ?? 0
+            return number > 0 ? String(number) : nil
+        }
+        let units: [Character: Int] = ["十":10,"拾":10,"百":100,"佰":100,"千":1000,"仟":1000,"万":10000,"萬":10000]
+        let tens: [Character: Int] = ["廿":20,"卅":30,"卌":40]
+        var result = 0, section = 0, lastUnit = 10_000, pending: Int?, hasZero = false
+        for (index, character) in value.enumerated() {
+            if let digit = digit(character) {
+                guard pending == nil, digit != 0 || ((section > 0 || result > 0) && !hasZero) else { return nil }
+                if digit == 0 { hasZero = true }
+                else { pending = digit }
+            } else if let ten = tens[character], index == 0 {
+                section = ten
+                lastUnit = 10
+            } else if let unit = units[character] {
+                if unit == 10_000 {
+                    guard result == 0, section > 0 || pending != nil else { return nil }
+                    result = (section + (pending ?? 0)) * unit
+                    section = 0
+                    lastUnit = unit
+                } else {
+                    guard unit < lastUnit, pending != nil || (unit == 10 && index == 0) else { return nil }
+                    section += (pending ?? 1) * unit
+                    lastUnit = unit
+                }
+                pending = nil
+                hasZero = false
+            } else { return nil }
+        }
+        if pending != nil, lastUnit > 10, !hasZero { return nil }
+        let number = result + section + (pending ?? 0)
+        return (1...999_999).contains(number) ? String(number) : nil
+    }
 }
 
 struct ArchiveEntry {
