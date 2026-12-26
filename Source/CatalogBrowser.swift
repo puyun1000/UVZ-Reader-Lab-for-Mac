@@ -791,3 +791,90 @@ extension CatalogBrowser {
             }
     }
 }
+
+extension CatalogBrowser {
+    /// Locates the book through the library's own catalog search, then reads the
+    /// visible directory entries from its detail page inside the same authorized
+    /// session. No third-party bookmark service is contacted and no in-app quota
+    /// is applied. Login and verification challenges are surfaced to the reader.
+    @MainActor func fetchDirectory(ssid:String,fields:CatalogRecord.Fields,on parent:NSWindow,progress:@escaping(String)->Void) async throws -> ZhejiangDirectoryResult {
+        try Task.checkCancellation()
+        let target=try ZhejiangBookmarkCodec.ssid(ssid)
+        guard !CatalogHits.terms(fields).isEmpty else {
+            throw ReaderFailure("缺少 ISBN 或书名，无法在浙图定位图书。请先补全图书信息，或在浙图检索中采用题录后再试。")
+        }
+        progress("正在通过浙图检索定位该书…")
+        let hits=try await search(fields,on:parent,source:.zhejiang,progress:progress)
+        try Task.checkCancellation()
+        let matched=hits.records.filter { $0.values["SS号"] == target && RecordIDs.digits($0.values["DX号"] ?? "",6...20) }
+        guard matched.count==1 else {
+            if matched.isEmpty {throw ReaderFailure("未在浙图检索结果中核对到 SS 号 \(target)，未获取目录。请确认图书信息后重试。")}
+            throw ReaderFailure("浙图检索到多条 SS 号 \(target) 的记录，无法确定详情页，未获取目录。")
+        }
+        let dx=matched[0].values["DX号"] ?? ""
+        try Task.checkCancellation()
+        progress("正在核对浙图图书详情页…")
+        let id=try reserve(parent,source:.zhejiang)
+        var keepWindow=false
+        defer {
+            if id==generation {
+                if !keepWindow {hide();owner=nil}
+                web.configuration.preferences.inactiveSchedulingPolicy = .throttle
+            }
+        }
+        skip.isHidden=true;read.isHidden=true;stop.title="关闭"
+        let onDetail=await runScript("return /\\/bookDetail\\.jsp$/i.test(location.pathname)",[:]) as? Bool == true
+        try validate(id)
+        if onDetail {
+            _=try await waitPage("",id:id,after:committed-1,mode:"detail",progress:progress)
+        } else {
+            let prior=committed
+            let opened=await runScript(CatalogPage.openDetail,["dx":dx])
+            try validate(id)
+            if opened as? Bool == true || committed != prior {
+                _=try await waitPage("",id:id,after:prior,mode:"detail",progress:progress)
+            }
+        }
+        try validate(id)
+        let inspected=await runScript("return "+CatalogPage.inspect,[:])
+        try validate(id)
+        guard let page=inspected as? [String:Any],page["state"] as? String == "detail",
+              let detailRows=page["rows"] as? [[String:Any]],let row=detailRows.first else {
+            throw ReaderFailure("未能核实浙图图书详情页，未获取目录。请稍后重试。")
+        }
+        let pageDX=Set((row["dx"] as? [String]) ?? [])
+        guard pageDX.contains(dx) else {throw ReaderFailure("详情页编号与所选图书不一致，未获取目录。")}
+        let pageSS=Set((row["ss"] as? [String]) ?? [])
+        if !pageSS.isEmpty,!pageSS.contains(target) {throw ReaderFailure("详情页试读编号与 SS 号 \(target) 不一致，未获取目录。")}
+        progress("正在读取目录…")
+        let deadline=Date().addingTimeInterval(15)
+        var state="none"
+        var rows:[ZhejiangDirectoryRow]=[]
+        while true {
+            try Task.checkCancellation()
+            try validate(id)
+            let raw=await runScript("return "+CatalogPage.directory,[:])
+            try validate(id)
+            state=(raw as? [String:Any])?["state"] as? String ?? "none"
+            if state=="directory" {
+                rows=try ZhejiangBookmarkCodec.rows(from:raw)
+                if !rows.isEmpty {break}
+                state="none"
+            }
+            if state=="login" || state=="verify" || state=="notdetail" {break}
+            if Date()>deadline {break}
+            try await Task.sleep(nanoseconds:500_000_000)
+        }
+        if state=="login" || state=="verify" || state=="notdetail" {
+            let message = state=="login" ? "浙图登录已失效：请在打开的网页窗口重新登录并关闭窗口，再点击查询。"
+                : state=="verify" ? "浙图要求完成验证：请在网页窗口完成验证并关闭窗口，再点击查询。"
+                : "当前页面不是图书详情页，未获取目录。请稍后重试。"
+            keepWindow=state != "notdetail"
+            if keepWindow {present(message);owner=nil}
+            throw ReaderFailure(message)
+        }
+        guard !rows.isEmpty else {throw ReaderFailure("未在该书详情页识别到目录；该书可能暂无目录，或页面结构已变化。可稍后重试并核对。")}
+        let text=ZhejiangBookmarkCodec.directoryText(rows)
+        return ZhejiangDirectoryResult(ssid:target,rows:rows,text:text)
+    }
+}

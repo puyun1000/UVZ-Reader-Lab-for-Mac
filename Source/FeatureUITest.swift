@@ -165,7 +165,7 @@ final class FeatureUITest:NSObject,NSApplicationDelegate {
             stage = 7
         case 7:
             guard let query = batch.referenceWindow else { return }
-            try check(query.mode == .bookmarks && query.coverButton.superview == nil, "批量补书签窗口仅显示书签查询")
+            try check(query.mode == .bookmarks && query.bookmarkButton.title == "查询书签" && query.text.enclosingScrollView != nil, "批量补书签窗口仅提供目录查询")
             try check(query.ssid.stringValue == "22222222", "补书签自动带入选中书目的 SS 号")
             let book = batch.items[1].url
             original = try Data(contentsOf: book)
@@ -208,7 +208,7 @@ final class FeatureUITest:NSObject,NSApplicationDelegate {
             }
             try check((bar.arrangedSubviews[i+1] as? NSButton)?.title == "图书信息…", "在线查询入口紧邻图书信息")
             query.performClick(nil)
-            try check(reader.onlineReferences?.mode == .bookmarks && reader.onlineReferences?.coverButton.superview == nil, "阅读按钮打开仅查询书签的窗口")
+            try check(reader.onlineReferences?.mode == .bookmarks && reader.onlineReferences?.bookmarkButton.title == "查询书签", "阅读按钮打开仅查询书签的窗口")
             reader.onlineReferences?.close()
             button("调整页面…", in: view)?.performClick(nil)
             try check(reader.adjustmentWindow != nil, "工具栏打开页面调整")

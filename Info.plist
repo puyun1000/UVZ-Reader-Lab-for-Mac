@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
 	<key>CFBundleDisplayName</key>
 	<string>UVZ Reader Lab</string>
 	<key>CFBundleDocumentTypes</key>
@@ -109,12 +111,16 @@
 	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.uvzreaderlab.rebuild</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>UVZ Reader Lab</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.41.1</string>
+	<string>0.42.0</string>
 	<key>CFBundleVersion</key>
 	<string>56</string>
 	<key>LSMinimumSystemVersion</key>
@@ -181,14 +187,14 @@
 			</dict>
 		</dict>
 		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>local.uvzreader.pdz</string>
-			<key>UTTypeDescription</key>
-			<string>PDZ电子书</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
 			</array>
+			<key>UTTypeDescription</key>
+			<string>PDZ电子书</string>
+			<key>UTTypeIdentifier</key>
+			<string>local.uvzreader.pdz</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -197,12 +203,6 @@
 				</array>
 			</dict>
 		</dict>
-	</array>
-	<key>CFBundleDevelopmentRegion</key>
-	<string>zh-Hans</string>
-	<key>CFBundleLocalizations</key>
-	<array>
-		<string>zh-Hans</string>
 	</array>
 </dict>
 </plist>
