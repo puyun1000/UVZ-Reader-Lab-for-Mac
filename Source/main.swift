@@ -312,26 +312,40 @@ if args.count == 2,args[1] == "--text-conversion-tests" {
 if args.count == 2,args[1] == "--online-model-tests" {
     var checks:[String]=[]
     func check(_ yes:Bool,_ label:String) throws {guard yes else {throw ReaderFailure(label)};checks.append(label)}
-    func rejected(_ data:String)->Bool {do {_ = try OnlineReferenceClient.parse(Data(data.utf8),ssid:"12345678");return false} catch {return true}}
     do {
-        let request=try OnlineReferenceClient.request(ssid:"12345678",cover:false)
-        try check(request.httpMethod == "POST" && request.url?.absoluteString == "https://wbfan.site/duxiu/bookmark/api/bookmark","目录接口固定为HTTPS查询")
-        let body=try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:String]
-        try check(body == ["ssid":"12345678"],"目录请求仅发送SS号")
-        let cover=try OnlineReferenceClient.request(ssid:"12345678",cover:true)
-        let coverBody=try JSONSerialization.jsonObject(with:cover.httpBody!) as! [String:String]
-        try check(coverBody == ["ssid":"12345678","size":"lg","channel":"duxiu"],"封面仅使用普通读秀渠道")
-        do {_ = try OnlineReferenceClient.request(ssid:"bad",cover:false);throw ReaderFailure("accepted ssid")} catch let e as ReaderFailure where e.message != "accepted ssid" {checks.append("SS号格式校验")}
-        let reply=try OnlineReferenceClient.parse(Data(#"{"result":{"ssid":"12345678","text":"Title\t1"},"quota":{"remaining":90,"limit":100}}"#.utf8),ssid:"12345678")
-        try check(reply.text == "Title\t1" && reply.remaining == 90 && reply.limit == 100,"目录文本与配额读取")
-        try check(rejected(#"{"result":{"ssid":"87654321","text":"Other book"}}"#),"拒绝串书的SS号")
-        try check(rejected(#"{"result":{"text":"Missing identity"}}"#),"拒绝缺少身份的结果")
-        try check(rejected(#"{"result":{"ssid":"12345678","url":"https://example.com/cover.png"}}"#),"拒绝外站封面地址")
-        let error=try OnlineReferenceClient.parse(Data(#"{"error":"未找到这本书的书签","quota":{"remaining":0,"limit":100}}"#.utf8),ssid:"12345678")
-        try check(error.error != nil && error.text == nil && error.remaining == 0,"无结果与额度耗尽不伪造目录")
+        // Bookmark record conversion (原书签记录格式保持不变)
         let parsed=OnlineReferenceClient.directoryText("分组|01|0|0|0\n正文|0101|2|0|6\n版权|02|1|0|3")
-        try check(parsed == "分组\n\t正文\t2\n版权\tleg1","DAT分组、层级、类型页号转换")
+        try check(parsed == "分组\n\t正文\t2\n版权\tleg1","DAT分组、层级与类型页号转换")
         try check(OnlineReferenceClient.directoryText("章一\t10") == "章一\t10","普通文本保持可编辑格式")
+        try check(OnlineReferenceClient.directoryText("坏行|01|1|0|99").contains("坏行"),"类型越界行保留标题供人工核对")
+        try check(OnlineReferenceClient.directoryText("深|01" + String(repeating:"01",count:40) + "|0|0|0") == String(repeating:"\t",count:32) + "深","层级缩进封顶32级")
+        // SS 号校验
+        try check((try? ZhejiangBookmarkCodec.ssid(" 12345678 ")) == "12345678","SS号去空白后接受8位数字")
+        for bad in ["bad","1234567","123456789","1234abcd"] {
+            do {_ = try ZhejiangBookmarkCodec.ssid(bad);throw ReaderFailure("accepted ssid")} catch let e as ReaderFailure where e.message != "accepted ssid" {checks.append("拒绝无效SS号 \(bad)")}
+        }
+        // 读取详情页脚本返回的目录条目
+        let payload:[String:Any] = ["state":"directory","rows":[
+            ["title":" 第一章  绪论\t","depth":0,"page":1],
+            ["title":"第一章  绪论","depth":0,"page":1],
+            ["title":"第一节 背景","depth":1,"page":"2"],
+            ["title":"","depth":0,"page":3],
+            ["title":"附录|资料","depth":99,"page":-4],
+            ["title":String(repeating:"长",count:240),"depth":0,"page":1]
+        ]]
+        let rows=try ZhejiangBookmarkCodec.rows(from:payload)
+        try check(rows.count == 3 && rows[0] == ZhejiangDirectoryRow(title:"第一章 绪论",depth:0,page:1),"清洗空白并合并连续重复条目")
+        try check(rows[1] == ZhejiangDirectoryRow(title:"第一节 背景",depth:1,page:2),"字符串页码与层级解析")
+        try check(rows[2] == ZhejiangDirectoryRow(title:"附录｜资料",depth:32,page:0),"竖线转全角、层级封顶、负页码归零")
+        try check(try ZhejiangBookmarkCodec.rows(from:["rows":"not-an-array"]).isEmpty,"结构不符返回空目录")
+        // 重新编码为五段记录并复用书签转换
+        let lines=ZhejiangBookmarkCodec.archiveLines(rows)
+        try check(lines == "第一章 绪论|01|1|0|6\n第一节 背景|0101|2|0|6\n附录｜资料|\(String(repeating:"01",count:33))|0|0|0","五段记录保留层级、页码与类型")
+        let text=ZhejiangBookmarkCodec.directoryText(rows)
+        try check(text == "第一章 绪论\t1\n\t第一节 背景\t2\n" + String(repeating:"\t",count:32) + "附录｜资料","目录文本复用TAB层级与页号")
+        try check(rows.allSatisfy { $0.title.count <= 200 && $0.depth <= 32 && $0.page >= 0 },"条目清洗结果满足边界约束")
+        try check(try ZhejiangBookmarkCodec.rows(from:["state":"none"]).isEmpty,"无目录结果返回空条目")
+        try check(!CatalogPage.directory.isEmpty && CatalogPage.directory.contains("bookDetail"),"详情页目录脚本已内置")
         try emit(["passed":checks.count,"checks":checks]);exit(0)
     } catch {fputs("\(error.localizedDescription)\n",stderr);exit(1)}
 }

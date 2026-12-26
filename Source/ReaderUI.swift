@@ -60,7 +60,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
     private let defaults = UserDefaults.standard
     private var stateKey = ""
     private(set) var onlineReferences: OnlineReferences?
-    @objc func showOnlineReferences() { showReferenceWindow(.both) }
+    @objc func showOnlineReferences() { showReferenceWindow(.directory) }
     @objc func supplementBookmarks() { showReferenceWindow(.bookmarks) }
 
     private func showReferenceWindow(_ mode: OnlineReferences.Mode) {
@@ -70,7 +70,8 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
         }
         guard !window.hasDocumentDialog else { return }
         let source=book
-        let controller=OnlineReferences(ssid:book.map {FilenameDraft(book:$0).ss} ?? "", mode: mode)
+        let draft=book.map {FilenameDraft(book:$0)}
+        let controller=OnlineReferences(ssid:draft?.ss ?? "",fields:draft?.metadata ?? [:],mode: mode)
         onlineReferences=controller
         if let source, !source.isPDZ {
             controller.window.title=mode.title+" — "+source.title

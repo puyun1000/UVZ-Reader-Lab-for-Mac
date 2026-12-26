@@ -1085,6 +1085,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                 case .success(let (book, fingerprint)):
                     self.note.stringValue = "正在核对「" + url.lastPathComponent + "」的书签"
                     let controller = OnlineReferences(ssid: selectedSSID.isEmpty ? FilenameDraft(book: book).ss : selectedSSID,
+                                                      fields: item.proposal?.metadata ?? FilenameDraft(book: book).metadata,
                                                       mode: .bookmarks)
                     self.referenceWindow = controller
                     controller.window.title = "补书签 — " + url.lastPathComponent

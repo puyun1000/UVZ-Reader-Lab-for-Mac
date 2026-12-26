@@ -77,7 +77,7 @@ Apple 参考：https://developer.apple.com/documentation/quicklookui/qlpreviewpr
 
 转换工作台参考用户指定PDG2PDF for Mac的多任务组织，以本项目原有解析器、原生AppKit及独立PDF写入代码实现。阅读器按常用导航、页面布局与缩放、低频显示选项分层。未复制原应用的代码、图标或布局资源。
 
-Wenbin Fan读秀工具（https://wbfan.site/duxiu/）的公开前端提供按SS号查询目录和封面的服务器接口。采用独立HTTP客户端，显式查询、注明来源及配额；不自动下载或替换原书内容。服务器取数过程不公开，本项目未声称复现后端。相关IID解码项目为CC BY4.0（https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS），本版没有复制或内置其码本或代码。
+0.42.0 起，在线目录改为应用独立实现：通过浙江图书馆读者授权会话检索并读取详情页可见目录，按原书签记录规则转换为 TAB 层级文本；不再请求 wbfan.site 的目录或封面接口，应用内不设次数配额。相关 IID 解码项目为 CC BY4.0（https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS），本版保留其离线码本署名，没有复制或内置该站点的服务端代码。
 
 ## 0.17.0 文档内目录
 

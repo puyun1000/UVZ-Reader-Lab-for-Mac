@@ -63,7 +63,7 @@ final class ConversionUITest {
                 try check(controller.pageProgress.doubleValue == 1 && controller.totalProgress.doubleValue == 1,"任务结束单书与总体进度一致")
                 try check(controller.jobs.allSatisfy {$0.result.map {FileManager.default.fileExists(atPath:$0.output)} ?? false},"结果路径指向实际PDF")
                 controller.logScroll.isHidden=false;try capture(controller.window,"complete")
-                let online=OnlineReferences(ssid:"12345678");online.show();try check((online.text.enclosingScrollView?.frame.height ?? 0)>250 && online.image.frame.width>120,"在线查询窗口保留可核对的目录文本区与封面区");try capture(online.window,"online");app.closeContext(online.window);try check(!online.window.isVisible,"关闭在线参考窗口按当前窗口处理")
+                let online=OnlineReferences(ssid:"12345678");online.show();try check((online.text.enclosingScrollView?.frame.height ?? 0)>250 && online.adopt.isHidden,"在线目录窗口保留可核对的目录文本区并在无导入回调时隐藏添加按钮");try capture(online.window,"online");app.closeContext(online.window);try check(!online.window.isVisible,"关闭在线参考窗口按当前窗口处理")
                 try check(OnlineReferenceClient.directoryText("父项|01|1|0|6\n子项|0101|2|0|6")=="父项\t1\n\t子项\t2","在线DAT目录转为可编辑层级与页号")
                 let book=try BookArchive(url:controller.jobs[0].source),before=try BatchNaming.fingerprint(controller.jobs[0].source),editor=BookEditor(book:book)
                 editor.categoryPopup.selectItem(at:3);editor.categoryChanged()
