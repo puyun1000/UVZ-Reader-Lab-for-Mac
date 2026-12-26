@@ -157,9 +157,9 @@ enum FolioVision {
         }
         return nil
     }
-    static func header(_ image:CGImage)->Int? {
+    static func header(_ image:CGImage,bottom:Bool=false)->Int? {
         let w=image.width,h=image.height
-        guard let clip=image.cropping(to:CGRect(x:0,y:0,width:w,height:h*13/100)),let p=Plane(clip) else {return nil}
+        guard let clip=image.cropping(to:CGRect(x:0,y:bottom ? h*87/100:0,width:w,height:h*13/100)),let p=Plane(clip) else {return nil}
         let rows=TextRecognition.runs(p.rows(0..<p.w,0..<p.h),threshold:3,gap:max(1,p.w/600))
         var values=Set<Int>()
         for row in rows where row.count>p.w/100 && row.count<p.w/24 {

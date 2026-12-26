@@ -441,13 +441,13 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         scanQueue.cancelAllOperations();scanButton.title="检查缺页与错编"
         let generation=UUID();scanGeneration=generation;typeScanning=true
-        typeScanButton.title="停止类型识别";message.stringValue="正在识别原有标签、目录及首尾页面文字…"
+        typeScanButton.title="停止类型识别";message.stringValue="正在核对标签、目录、页面版式及印刷页码…"
         let operation=BlockOperation()
         operation.addExecutionBlock { [weak self,weak operation,book] in
             let result=Result {try PageTypeRecognition.scan(book,cancelled:{operation?.isCancelled != false},progress:{ page in
                 DispatchQueue.main.async {
                     guard let self,!self.closed,self.scanGeneration==generation else {return}
-                    self.message.stringValue="正在识别物理第 \(page) 页，可随时停止。"
+                    self.message.stringValue="正在抽查物理第 \(page) 页（全书 \(book.pages.count) 页），可随时停止。"
                 }
             })}
             DispatchQueue.main.async {

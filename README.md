@@ -1,8 +1,8 @@
-# UVZ Reader Lab 0.41.0
+# UVZ Reader Lab 0.41.1
 
 独立实现的原生macOS扫描图书阅读与整理应用。支持UVZ／ZIP、PDZ、EPUB、PDG及PDG文件夹、PDF、DjVu和多页TIFF。适用于Apple芯片Mac、macOS14及以上；当前使用临时签名，未经Apple公证。
 
-0.41.0 新增文前辅文、文后辅文、文前与文后独立彩插及图版类型，支持在命名和页面校对窗口自动识别类型并核对。支持扫描拼页切分、书衣分区和不占正文页码的附页校对，支持反复修改 PDF 草稿中的图文，完善台湾题录核对和浙图快捷登录。支持列表和缩略图拖动排序、边缘自动滚动、按类型重排、按行编号以及前后折页校对。提供 PDF 与 DjVu 印刷页码检查，支持在四种格式中重排、删除、插入空白页或缺页提示。支持按出版地逐站检索并比对题录，补齐单本和书单草稿。封面编号推算采用 [Wenbin Fan 的 DuXiu iid v3 Decoder 代码本](https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS)（CC BY 4.0），保留原始表格，用 Swift 实现离线候选查找。
+0.41.1 改进无标签扫描书的页型识别，结合页边印刷数字、版幅和图像核对折页、辅文与不占号插图。支持文前辅文、文后辅文、文前与文后独立彩插及图版类型，支持在命名和页面校对窗口自动识别类型并核对。支持扫描拼页切分、书衣分区和不占正文页码的附页校对，支持反复修改 PDF 草稿中的图文，完善台湾题录核对和浙图快捷登录。支持列表和缩略图拖动排序、边缘自动滚动、按类型重排、按行编号以及前后折页校对。提供 PDF 与 DjVu 印刷页码检查，支持在四种格式中重排、删除、插入空白页或缺页提示。支持按出版地逐站检索并比对题录，补齐单本和书单草稿。封面编号推算采用 [Wenbin Fan 的 DuXiu iid v3 Decoder 代码本](https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS)（CC BY 4.0），保留原始表格，用 Swift 实现离线候选查找。
 
 **历史版本：[版本历史与下载](Docs/VersionHistory.md) · [每次更新记录](CHANGELOG.md) · [全部发行版](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)**。原包、仅源码和仅文字记录分别标明；历史附件长期保留。
 
@@ -36,7 +36,7 @@
 
 使用macOS自带命令行开发工具运行 `./build.sh`，输出应用包及应用ZIP；运行时无需Python或Homebrew。DjVuLibre许可与对应源码随包提供。
 
-`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.41.0.md)。
+`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.41.1.md)。
 
 图书信息推荐依赖本机OCR和规则，不能替代人工书目核对。单一冲突来源、书法竖排、模糊扫描、多个丛书／ISBN及多卷合订仍可能无法准确分解。批量执行逐本完成，尚不提供执行后整批撤销。
 

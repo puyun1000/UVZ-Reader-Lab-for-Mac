@@ -70,7 +70,7 @@ enum PageInspection {
         if label==nil {label=BookMetadata.captures("^"+token+"$",simple).first?.first}
         if label==nil && !isolated {
             // A running title may sit to the left or right of a folio.
-            let split=text.components(separatedBy:CharacterSet(charactersIn:"|｜·•—–"))
+            let split=text.components(separatedBy:CharacterSet(charactersIn:"|｜·•—–/\\"))
             if split.count==2 {
                 let tokens=split.compactMap{BookMetadata.captures("^"+token+"$",$0.trimmingCharacters(in:.whitespaces)).first?.first}
                 if tokens.count==1 {label=tokens[0]}
@@ -204,12 +204,12 @@ enum PageInspection {
         let image=try book.pageImage(at:index)
         return try printedImage(image)
     }
-    static func printedImage(_ image:CGImage) throws ->Int? {
+    static func printedImage(_ image:CGImage,quick:Bool=false) throws ->Int? {
         // Very long digit strings on covers are commonly accession codes.
-        guard let n=try marginReading(image),n>0,n<10000 else {return nil}
+        guard let n=try marginReading(image,quick:quick),n>0,n<10000 else {return nil}
         return n
     }
-    private static func marginReading(_ image:CGImage) throws ->Int? {
+    private static func marginReading(_ image:CGImage,quick:Bool) throws ->Int? {
         if let number=FolioVision.vertical(image) {return number}
         let footer=FolioVision.footer(image)
         let h=max(1,Int(Double(image.height)*0.14))
@@ -248,6 +248,9 @@ enum PageInspection {
             return EvidenceLine(text:value.string,box:CGRect(x:b.minX,y:y,width:b.width,height:b.height*0.29),confidence:value.confidence)
         }
         let read=printedNumber(text)
+        // Type recognition samples many non-numbered leaves. Avoid the
+        // three additional OCR retries used by the dedicated missing-page audit.
+        if quick {return read ?? footer}
         if read != footer || read==nil {
             // Re-read an isolated, contrast stretched bottom strip before
             // choosing between conflicting interpretations of a light serif.

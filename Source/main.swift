@@ -30,6 +30,50 @@ if args.count==2,args[1]=="--page-type-tests" {
         let aligned=PageTypeRecognition.alignBody(count:8,observations:[0:1,1:2,3:3,4:4,5:5,6:6,7:7])
         try check(aligned.inserts==[2] && aligned.numbered[3]==3 && aligned.numbered[7]==7,"插页不使后续正文编号偏移")
         try check(PageTypeRecognition.alignBody(count:5,observations:[0:1,4:5]).numbered.isEmpty,"缺少连续印刷页码时不猜测连续编号")
+        let body=Array(0..<36)
+        let printed=Dictionary(uniqueKeysWithValues:body.map{($0,$0+1)})
+        var evidence=ScannedPageEvidence()
+        for i in body {evidence.layout[i] = .init(aspect:0.65)}
+        evidence.layout[7] = .init(aspect:0.65,picture:true)
+        var hidden=printed;hidden[7]=nil
+        let occupied=evidence.align(body:body,observations:hidden)
+        try check(occupied.inserts.isEmpty && occupied.numbered[7]==8,"章首页或通栏图未印数字仍占正文号")
+        try check(evidence.align(body:body,observations:printed).inserts.isEmpty,"有连续页码的图片保留在正文")
+        var extra=hidden
+        for i in 8..<36 {extra[i]=i}
+        let inserted=evidence.align(body:body,observations:extra)
+        try check(inserted.inserts==[7] && inserted.numbered[8]==8 && inserted.numbered[35]==35,"插图后较长的正文段不导致起页偏移")
+        try check(ScannedPageEvidence.bodyStart(extra,after:-1,count:36)==0,"由夹页两侧读数恢复早段起点")
+        var faded=extra
+        faded[8]=nil
+        try check(ScannedPageEvidence.bodyStart(faded,after:-1,count:36)==0,"夹页前一个页码模糊仍保留正文起页")
+        evidence.folios=[30:17,31:18,35:22,36:23]
+        try check(evidence.continuousBody(at:34,start:14) && !evidence.continuousBody(at:34,start:12),"原目录中的前言可在正文中连续编号")
+        evidence.folios=[:]
+        evidence.layout[7] = .init(aspect:0.65)
+        try check(evidence.align(body:body,observations:extra).inserts.isEmpty,"无图像证据的页号错位不直接判断为插图")
+        var transient=printed
+        for i in 13...19 {transient[i]=i-7}
+        let recovered=evidence.align(body:body,observations:transient)
+        try check(recovered.inserts.isEmpty && recovered.numbered==printed,"短段数字误读后原序列恢复")
+        evidence.layout[1] = .init(aspect:0.32)
+        try check(evidence.narrow(1) && !evidence.narrow(2),"比较正文版幅区分折页候选")
+        try check(ScannedPageEvidence.matter("編輯委員會",front:true) && ScannedPageEvidence.matter("本叢書已出版",front:false),"繁体文前与文后辅文")
+        try check(!ScannedPageEvidence.matter("附录一",front:false) && !ScannedPageEvidence.matter("参考文献",front:false),"附录和文献不视为宣传页")
+        try check(ScannedPageEvidence.imprint("出版社  责任编辑  印刷  定价") && !ScannedPageEvidence.imprint("定价 50元"),"版权组合证据")
+        try check(PageTypeRecognition.heading("目\n錄\n第一章")==4 && PageTypeRecognition.heading("前\n言")==3,"拆开的页首标题")
+        try check(PageTypeRecognition.heading("日录\n篇一……...\n篇二……...")==4 && PageTypeRecognition.heading("日录")==nil,"模糊目录需点线或数字列佐证")
+        try check(ScannedPageEvidence.bodyStart([3:1,4:2,5:3,6:4,7:5,8:6,14:1,15:2,16:3,17:4,18:5,19:6,20:7],after:8,count:46)==14,"目录之前重新起号的前言不影响正文")
+        let missing=Dictionary(uniqueKeysWithValues:(0..<36).map{($0,$0<13 ? $0+1:$0+2)})
+        try check(ScannedPageEvidence.bodyStart(missing,after:-1,count:36)==0,"正文早段缺页不前移正文起点")
+        var noisy=Dictionary(uniqueKeysWithValues:(5..<36).map{($0,$0<18 ? $0-4:$0-3)})
+        noisy[16]=13
+        try check(ScannedPageEvidence.bodyStart(noisy,after:-1,count:36)==5,"跳号前的单次误读不改变起点")
+        let gap=evidence.align(body:body,observations:missing)
+        try check(gap.numbered[13]==15 && gap.review.contains(13) && gap.inserts.isEmpty,"正文跳号位置提示核对且不虚构夹页")
+        let sparse=Dictionary(uniqueKeysWithValues:stride(from:0,to:36,by:5).map{($0,$0+1)})
+        try check(evidence.align(body:body,observations:sparse).numbered==printed,"多处稀疏印刷数字共同支持连续页号")
+        try check(PageInspection.folio("4＼ 书眉")==4 && PageInspection.folio("书眉 ／105")==105,"书眉斜线两侧的页码")
         try check(CatalogHits.optionalSubjects(["出版地":"北京","出版日期":"2024.04"]) && !CatalogHits.optionalSubjects(["出版地":"北京","出版日期":"2024.03"]),"新版 CIP 生效月份")
         try check(!CatalogHits.optionalSubjects(["出版地":"台北","出版日期":"2026.01"]) && CatalogHits.optionalSubjects(["出版日期":"2025"],mainlandSource:true),"地区与读秀来源限定")
         var row=CatalogRecord(values:["书名":"测试","ISBN":"9787030606020","主题词":"无关","出版日期":"2025.01"],source:"读秀 · 浙图")
