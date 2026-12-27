@@ -1,6 +1,6 @@
 # 版本历史与下载
 
-核查日期：2026-12-23。此页将历史入口集中列出；每次变化见[完整更新记录](../CHANGELOG.md)，原始发行文件位于[GitHub Releases](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)。
+核查日期：2026-12-27。此页将历史入口集中列出；每次变化见[完整更新记录](../CHANGELOG.md)，原始发行文件位于[GitHub Releases](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)。
 
 ## 1. 版本清单
 
@@ -8,6 +8,9 @@
 
 | 版本／开发阶段 | 归档状态 | 下载与记录 |
 | --- | --- | --- |
+| 0.42.1 · 2026.12.27 | 安装包、源码及验证记录 | [发行说明](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.1) · [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/tree/v0.42.1) |
+| 0.42.0 · 2026.12.26 | WorkBuddy 分支，合入 0.42.1 | [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/commit/9c533428785008a9379ff56f1bf16bc5957baa41) · [原验证记录](Validation-0.42.0.md) |
+| 0.41.1 · 2026.12.23 | 扫描书识别开发记录，合入 0.42.1 | [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/commit/366ef55224bef4350107ffe3b4974501ec7ac615) |
 | 0.41.0 · 2026.12.23 | 安装包、源码及验证记录 | [发行说明](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.41.0) · [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/tree/v0.41.0) |
 | 0.40.0 · 2026.12.22 | 安装包、源码及验证记录 | [发行说明](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.40.0) · [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/tree/v0.40.0) |
 | 0.39.0 · 2026.12.22 | 安装包、源码及验证记录 | [发行说明](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.39.0) · [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/tree/v0.39.0) |
@@ -74,4 +77,4 @@
 
 本地旧包只在远端已公开、逐个文件大小与SHA-256核对一致、源码标签匹配且历史索引已记录后清理。未上传的版本、草稿或唯一副本先保留并补档。不得删除或覆盖旧Release附件、旧标签或Git历史。清理缓存不等于清理版本历史。
 
-历史发行文件与标签保持原样；最新应用为0.28.5。
+历史发行文件与标签保持原样。最新发行版见清单首行。
