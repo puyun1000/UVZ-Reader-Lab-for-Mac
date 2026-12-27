@@ -306,7 +306,7 @@ enum BatchNaming {
                         var pageOptions = options
                         if ["版权页", "封底"].contains(declaredRole), options.layout == "vertical" { pageOptions.layout = "auto" }
                         let lines = try BibliographicOCR.resilientLines(source.image(at:index),options:pageOptions)
-                        return (TextRecognition.ordered(lines).map(\.text).joined(separator:"\n"),lines,false)
+                        return (lines.map(\.text).joined(separator:"\n"),lines,false)
                     }
                     let (text,lines,textLayer) = page
                     let copyrightLike = BibliographicExtraction.isCopyright(text)

@@ -58,4 +58,13 @@ with TemporaryDirectory() as td:
         check(len(r['review'])>0,ext+' 推定结果需要复核')
         run('--apply')
         check(run()['originalGroups']==g,ext+' 应用后重开类型及顺序保持')
+    # A single unnumbered picture after copyright, with no contents page.
+    extra=Path(td)/'文前夹图.uvz'
+    with zipfile.ZipFile(extra,'w') as z:
+        leaves=[page('测试图书',picture=True), page('测试图书'),page('图书在版编目（CIP）数据'),
+                page('学术委员会'),page(picture=True),page('前言')]+[page(number=i) for i in range(1,22)]
+        for i,im in enumerate(leaves,1):
+            data=io.BytesIO();im.save(data,'PNG');z.writestr('%06d.pdg'%i,data.getvalue())
+    draft=json.loads(subprocess.check_output([exe,'--page-type-preview',extra],timeout=120))
+    check(draft['groups'][2:6]==[2,14,10,3],'版权后辅文和独立插图，无目录页 '+str(draft['groups'][:7]))
 print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))

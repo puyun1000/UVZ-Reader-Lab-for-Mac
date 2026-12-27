@@ -189,6 +189,13 @@ with TemporaryDirectory() as tmp:
         check(positions==sorted(positions),ext+' 文后彩插、图版与辅文原顺序不变')
         result=edit(extendedPath,marked([(1,0),(2,18),(3,19),(4,5)],10))
         check(result['pages'][:5]==['封面 · 1','文前彩插 · 1','文前图版 · 1','正文 · 1','正文 · 2'] and [resolve(extendedPath,x) for x in ('fcp1','ftp1')]==[2,3],ext+' 文前彩插及图版独立编号')
+        front=d/('flexible-front.'+ext)
+        front.write_bytes(path.read_bytes())
+        order=[0,14,1,2,14,10,18,14,3,4,5,7]
+        result=edit(front,marked(list(enumerate(order,1)),9))
+        check(result['pages'][:10]==['封面 · 1','文前辅文 · 1','书名 · 1','版权 · 1','文前辅文 · 2','插图 · 1','文前彩插 · 1','文前辅文 · 3','前言 · 1','目录 · 1'] and result['chapters']==list(range(1,12))+[len(result['pages'])],ext+' 书名前和版权后辅文与夹图保留实际位置')
+        again=edit(front,[[9,1]])
+        check(again['pages']==result['pages'] and resolve(front,'pre2')==5,ext+' 重开后再次排序位置稳定')
         dragged=d/('dragged.'+ext)
         dragged.write_bytes(path.read_bytes())
         # Drop original pages 4 and 2 (reverse click order) after original page 6.

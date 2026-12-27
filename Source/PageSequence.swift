@@ -66,7 +66,11 @@ struct PageSequence {
         // physical page. Leading leaves stay at the beginning.
         var normal=[Int](),extras=[Int:[Int]](),leading=[Int]()
         for id in order {
-            if keys[id]?.isSupplement==true {
+            // Front matter can interrupt any front section. Keep its physical
+            // anchor without changing numbering or the on-disk group codes.
+            let anchored = [14,18,19].contains(keys[id]!.group) &&
+                normal.last.map { [0,8,1,2,3,4,5].contains(keys[$0]!.group) } == true
+            if keys[id]?.isSupplement==true || anchored {
                 if let prior=normal.last {extras[prior,default:[]].append(id)}
                 else {leading.append(id)}
             } else {normal.append(id)}

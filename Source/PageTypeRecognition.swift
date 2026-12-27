@@ -159,7 +159,8 @@ struct PageTypeRecognition {
             let label=String(chapter.title.unicodeScalars.filter{!CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0)})
             let known: Int? = {
                 if ["插图目录","插圖目錄","图版目录","圖版目錄","彩版目录","彩版目錄","表格目录","表格目錄","Contents","CONTENTS"].contains(label) {return 4}
-                if ["本书获誉","本書獲譽","作者简介","作者簡介","译者简介","譯者簡介"].contains(label) {return 14}
+                if ["本书获誉","本書獲譽","作者简介","作者簡介","译者简介","譯者簡介"].contains(label) {return chapter.pageIndex>count/2 ? 15:14}
+                if ["插图","插圖","插页","插頁","卷首插图","卷首插圖"].contains(label),chapter.pageIndex<min(count/2,22),!scan.protected(chapter.pageIndex) {return 10}
                 if chapter.pageIndex>count/2 && (["出版社简介","出版社簡介","新书推荐","新書推薦","丛书书目","叢書書目"].contains(label) ||
                     label.hasSuffix("已出版书目") || label.hasSuffix("已出版書目")) {return 15}
                 if label.hasSuffix("编辑委员会") || label.hasSuffix("編輯委員會") {return 14}
@@ -214,7 +215,7 @@ struct PageTypeRecognition {
         }
         let front=Array(0..<min(22,count))
         for i in front {
-            let readFront = i<min(provisional ?? 18,18) || (originallyTyped && groups[i] != 5)
+            let readFront = i<min(provisional ?? 22,22) || (originallyTyped && groups[i] != 5)
             let value=try autoreleasepool {try read(i,ocr:needsEvidence ? readFront : i<12)}
             if needsEvidence,groups[i]==5 {
                 if originallyTyped,scan.protected(i),scan.folios[i]==numbers[i] {continue}
@@ -225,12 +226,18 @@ struct PageTypeRecognition {
                 assign(i,g,"页首文字识别",g != 2)
             }
         }
-        if needsEvidence,explicit.isEmpty {
-            for i in front where [3,5].contains(groups[i]) && !scan.protected(i) && i<(provisional ?? count) {
+        let firstBody=book.chapters.filter{reasons[$0.pageIndex]=="原目录正文" || reasons[$0.pageIndex]=="正文篇章候选"}.map(\.pageIndex).min()
+        let limit=min(provisional ?? count,firstBody ?? count,count/2+1)
+        func printed(_ i:Int)->Bool {
+            scan.protected(i) || (book.loose?.kind=="pdf" && (try? book.vectorPage(at:i)).flatMap{nativeFolio($0)} != nil)
+        }
+        for i in front where i<limit && [3,5].contains(groups[i]) && !explicit.contains(i) && reasons[i]==nil {
+                guard !printed(i) else {continue}
                 let value=text[i] ?? ""
                 if groups[i]==5,i<10,ScannedPageEvidence.imprint(value) {assign(i,2,"出版印刷信息",true)}
-                else if i<12,ScannedPageEvidence.matter(value,front:true) {assign(i,14,"作者介绍、编委或资助信息",true)}
-            }
+                else if ScannedPageEvidence.matter(value,front:true) {assign(i,14,"作者介绍、编委或资助信息",true)}
+        }
+        if needsEvidence,explicit.isEmpty {
             for i in [1,count-1,count-2] where groups[i]==5 && scan.layout[i]?.barcode==true && !scan.protected(i) {
                 if !groups.contains(7) {assign(i,7,"识别到图书条码，疑似封底",true)}
             }
@@ -268,7 +275,7 @@ struct PageTypeRecognition {
                     assign(1,7,"封面后紧邻的整幅彩色书衣，疑似封底",true)
                 }
             }
-            if !originallyTyped,copyright==1,groups[2]==5,!groups.contains(1),let t=text[2],t.count<150,t.count>2 {
+            if !originallyTyped,copyright==1,groups[2]==5,!groups.contains(1),scan.layout[2]?.picture != true,let t=text[2],t.count<150,t.count>2 {
                 assign(2,1,"版权页后的短题名，疑似书名页",true)
             }
             if !originallyTyped,!groups.contains(1),groups[1]==7,groups[2]==5,let t=text[2],t.count<180,t.count>4,!scan.protected(2) {
@@ -319,24 +326,47 @@ struct PageTypeRecognition {
                 }
             }
         }
-        // An illustrated section before the contents often carries a
-        // generic preface prefix. Require a run with short captions.
-        if needsEvidence,let contents=groups.firstIndex(of:4),contents>3,contents<=22 {
-            var run=[Int]()
-            for i in 2...contents {
-                let value=text[i] ?? ""
-                if [3,5,14].contains(groups[i]),!explicit.contains(i),!scan.protected(i),
-                   value.count<95,scan.layout[i]?.illustrated==true || (scan.layout[i]?.colorFraction ?? 0)>0.08 || value.contains("画像") || value.contains("畫像") {
-                    run.append(i)
-                } else {
-                    let color=run.filter{(scan.layout[$0]?.colorFraction ?? 0)>0.08}.count
-                    if run.count>=2,color>=2 || run.contains(where:{scan.layout[$0]?.picture==true}) {
-                        let colored=color*2>=run.count
-                        for j in run {assign(j,colored ? 18:19,"目录前连续图像和短题注，疑似文前彩插或图版",true)}
-                    }
-                    run=[]
+        // A short front illustration may stand alone, with or without a
+        // contents page. Bound visual inference by a known front section and
+        // inspect only the opening pages. Never classify from sparse text alone.
+        let boundary=front.first { [3,4].contains(groups[$0]) && reasons[$0] != nil && $0>1 }
+        let stop=min(22,limit,groups.firstIndex(of:4) ?? count)
+        var run=[Int]()
+        func finishRun() {
+            defer {run.removeAll()}
+            guard !run.isEmpty else {return}
+            let color=run.filter{(scan.layout[$0]?.colorFraction ?? 0)>0.08}.count
+            let section=run.count>=2 && (color>=2 || run.contains{scan.layout[$0]?.picture==true})
+            for j in run {
+                let caption=(text[j] ?? "").filter{!$0.isWhitespace}
+                if let (g,_)=plate(text[j] ?? "") {
+                    assign(j,g==16 ? 18:19,"文前独立图版题注，请核对编号",true)
+                } else if section {
+                    assign(j,color*2>=run.count ? 18:19,"文前连续图像和短题注，疑似彩插或图版",true)
+                } else if scan.layout[j]?.picture==true || caption.range(of:#"^(插[图圖页頁]|卷首[图圖]|[图圖][一二三四五六七八九十0-9])|[画畫肖]像$|复原图|復原圖"#,options:.regularExpression) != nil {
+                    assign(j,10,"文前单幅插图，须核对是否占页号",true)
                 }
             }
+        }
+        if stop>1 {
+            for i in 1..<stop {
+                let value=text[i] ?? ""
+                let artCaption=value.range(of:#"复原图|復原圖|复原绘图|复原示意图|卷首[图圖]|肖像|[画畫]像|插[图圖]|[圖图]版"#,options:.regularExpression) != nil
+                guard [3,5,14].contains(groups[i]),!explicit.contains(i),
+                      reasons[i]==nil || reasons[i]=="前折页或封面与扉页之间",
+                      value.count<(artCaption ? 210:95),!scan.narrow(i),(!printed(i) || (artCaption && !scan.protected(i) && groups.prefix(i).contains(2))),
+                      boundary.map({i<$0})==true || provisional != nil || firstBody != nil ||
+                      (originallyTyped && groups[i] != 5) || plate(value) != nil else {finishRun();continue}
+                if scan.layout[i]==nil,let image=try? book.pageImage(at:i,thumbnailLimit:480) {
+                    scan.layout[i] = .init(image,checkCover:false)
+                }
+                if scan.layout[i]?.illustrated==true || (scan.layout[i]?.colorFraction ?? 0)>0.08 ||
+                    artCaption || plate(value) != nil ||
+                    value.range(of:#"^\s*(?:卷首插[图圖]|插[图圖页頁])\s*$"#,options:.regularExpression) != nil {
+                    run.append(i)
+                } else {finishRun()}
+            }
+            finishRun()
         }
         // Locate a consecutive run of independent plate captions at the end.
         // For scanned books read the end first, then continue backwards only
@@ -352,7 +382,9 @@ struct PageTypeRecognition {
             if let entry=plate(value),!printedBody {plates[i]=entry;found=true;misses=0}
             else {
                 misses+=1
-                if i>=count/2,!printedBody,let g=heading(value),g==15,(!originallyTyped || groups[i]==5),!explicit.contains(i) {assign(i,g,"文后书目或出版社介绍",true)}
+                if i>=count/2,!printedBody,groups[i]==5,!explicit.contains(i),reasons[i]==nil,
+                   heading(value)==15 || ScannedPageEvidence.matter(value,front:false),
+                   heading(value) != 2,!printed(i) {assign(i,15,"文后书目、广告或作者及出版社介绍",true)}
                 if found && misses>=4 {break}
                 if !found && count-i>=24 {break}
             }

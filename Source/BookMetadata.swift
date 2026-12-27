@@ -6,6 +6,12 @@ enum BookMetadata {
     static let fields = ["ISBN", "书名", "作者", "版本说明", "丛书名", "出版地", "出版社", "出版日期", "数字版次", "页数", "形态项", "原书定价", "币种", "中图法分类号", "主题词", "SS号", "DX号", "参考文献格式", "摘要"]
     static let formFields = fields.filter { $0 != "形态项" }
     static let aliases = ["正文页数":"页数", "正文頁數":"页数", "形態項":"形态项", "原書定價":"原书定价", "參考文獻格式":"参考文献格式", "形态":"形态项", "定价":"原书定价", "中图分类号":"中图法分类号", "版次":"数字版次", "書名":"书名", "叢書名":"丛书名", "出版年月":"出版日期", "頁數":"页数", "總頁數":"页数", "內容簡介":"摘要", "年份": "出版日期", "出版时间": "出版日期", "丛书": "丛书名", "总页数": "页数", "内容提要": "摘要", "内容简介": "摘要", "ISBN号": "ISBN", "DXID": "DX号", "SSID": "SS号"]
+    static func publicationPlace(_ raw:String)->String {
+        let city=raw.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"—–―−－─━﹘﹣‐‑‒ー⸺⸻-·.。​﻿")))
+        // Only treat OCR's 一 as a dash before a known place.
+        if city.hasPrefix("一"),let place=captures("^(?:一\\s*){1,2}("+PublicationRegion.mainland.places+"|[臺台]北市?|新北市|[臺台]中市?|高雄市?|香港)$",city).first?.first {return place}
+        return city
+    }
     static func canonical(_ input: [String: String]) -> [String: String] {
         var output = input
         for (old, key) in aliases.sorted(by: { $0.key < $1.key }) where output[key, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -28,7 +34,7 @@ enum BookMetadata {
             output["版本说明"] = captures(#"^[（(](.+)[）)]$"#, clean).first?.first ?? clean
         }
         if let place = output["出版地"] {
-            output["出版地"] = place.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "—–―−－─-")))
+            output["出版地"] = publicationPlace(place)
         }
         if output["页数", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let statement = output["形态项"],

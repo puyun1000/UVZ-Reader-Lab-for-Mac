@@ -95,7 +95,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let modify=#selector(modifyPages(_:))
         let sorted=tool("编号并排序","list.number",#selector(renumber(_:)),0)
         let inPlace=tool("按行编号","text.line.first.and.arrowtriangle.forward",#selector(renumber(_:)),1)
-        sorted.toolTip="全书按行累计后依阅读次序排列。未标记行按正文处理，第二张 cov 自动成为封底。"
+        sorted.toolTip="全书按行累计后依阅读次序排列。文前辅文、彩插及图版跟随其前的文前页面。未标记行按正文处理，第二张 cov 自动成为封底。"
         inPlace.toolTip="保留行序。只须指定每段第一页，空白行沿用上一个类型。"
         numberingButtons=[sorted,inPlace]
         let tools=NSStackView(views:[tool("上移","arrow.up",modify,4),tool("下移","arrow.down",modify,5),sorted,inPlace,

@@ -11,7 +11,7 @@ struct BibliographicAnalysis {
     var evidence: [BibliographicValue]
     var notes: [String]
 }
-/// Parse description punctuation, not subject access entries or the CIP registration number.
+/// Keep description, subject access and registration separate.
 /// GB/T 12451-2001 §§4–7; GB/T 12451-2023 §§5,7,8 and Appendix A.
 /// Unknown layouts stay unresolved. No character or date is silently invented.
 enum BibliographicExtraction {
@@ -20,7 +20,12 @@ enum BibliographicExtraction {
     }
     static func clean(_ text: String) -> String { text.trimmingCharacters(in:CharacterSet(charactersIn:" \t\n.。—–―−－─-、,，;；")) }
     static func normalize(_ text: String) -> String {
-        var value = text.precomposedStringWithCompatibilityMapping.replacingOccurrences(of:"\r",with:"\n")
+        var value = text.components(separatedBy:"\r").map { line in
+            guard line.range(of:#"[①-⑩]"#,options:.regularExpression) != nil else {return line.precomposedStringWithCompatibilityMapping}
+            return line.map { ch in
+                "①②③④⑤⑥⑦⑧⑨⑩".contains(ch) ? String(ch):String(ch).precomposedStringWithCompatibilityMapping
+            }.joined()
+        }.joined(separator:"\n")
         // Normalize labels only; retain traditional characters in bibliographic values.
         for (a,b) in [("圖書在版編目","图书在版编目"),("國家圖書館出版品預行編目","图书在版编目"),("出版品預行編目","图书在版编目")] { value = value.replacingOccurrences(of:a,with:b) }
         for (a,b) in [("出版機構","出版社"),("出版單位","出版社"),("出版機关","出版社"),("出版日期","出版日期"),("初版日期","出版日期"),("初版年月","出版日期"),("出版年月","出版年月"),("總經銷","总经销"),("書名","书名"),("叢書名","丛书名"),("叢書","丛书"),("出版時間","出版时间"),("出版發行","出版发行"),("總頁數","总页数"),("頁數","页数"),("責任編輯","责任编辑"),("內容提要","内容提要"),("內容簡介","内容简介"),("編著","编著"),("著譯者","著译者")] {
@@ -70,7 +75,7 @@ enum BibliographicExtraction {
             ("丛书名","(?:(?:丛|从)\\s*书\\s*名|丛\\s*书|叢書名|シリーズ(?:名)?|Series)"),("出版社","(?:出\\s*版\\s*社|出版发行|出版者|[発發]行(?:所|者)|Publisher|Published by)"),
             ("出版日期","(?:出版日期|出版时间|出版年月|初版日期|初版年月|初版|[発發]行(?:年月日|日)|Publication date|Date of publication|Published)"),("页数","(?:总页数|页数|ページ数|Pages|Page count)"),
             ("出版地","(?:出版地|出版地点)"),("形态项","(?:形态项|形态|形態項|形態)"),
-            ("中图法分类号","(?:中图法分类号|中图分类号|中圖分類號)"),("主题词","(?:主题词|主題詞)"),
+            ("中图法分类号","(?:中图法分类号|中图分类号|中圖分類號|中圖法分類號|分类号|分類號)"),("主题词","(?:主题词|主題詞)"),
             ("参考文献格式","(?:参考文献格式|引文格式)"),("版本说明","(?:版本说明|版本)"),("数字版次","版次"),
             ("SS号","(?:SS\\s*号|SSID)"),("DX号","(?:DX\\s*号|DXID)"),
             ("摘要","(?:摘要|内容提要|内容简介|Abstract|Summary)")]
@@ -116,10 +121,50 @@ enum BibliographicExtraction {
         return fields
     }
 
+    // Match access points only within the CIP block. The modern single I.
+    // carries a classification, while the older III. and IV. are distinct.
+    private static func accessFields(_ block:String,notes:inout [String])->[String:String] {
+        let source=block.replacingOccurrences(of:#"\s+"#,with:"",options:.regularExpression)
+        let last=#"(?:IV|W|(?<![0-9.])4)[.、:]"#
+        var result=[String:String]()
+        let explicit=first(#"(?:III|(?<![0-9.])3)[.、:](.+?)(?="#+last+")",source)
+        // OCR sometimes loses a stroke in III. Require all three access
+        // positions and a compound subject, never just an author fragment.
+        let repaired=first(#"^I[.、:].*?II[.、:].*?(?<!I)I{1,2}[.、:]①([^.…⋯•]+[-—][^.…⋯•]+)(?="#+last+")",source)
+        if let subjects=explicit ?? repaired {
+            let values=subjects.components(separatedBy:CharacterSet(charactersIn:"①②③④⑤⑥⑦⑧⑨⑩;；"))
+                .map {clean($0).replacingOccurrences(of:#"^[1-9](?=\p{Han})"#,with:"",options:.regularExpression)}
+                .filter{!$0.isEmpty}
+            if !values.isEmpty,values.allSatisfy({ $0.count<=90 && $0.range(of:#"\p{Han}"#,options:.regularExpression) != nil &&
+                $0.range(of:#"ISBN|版本馆|版本图书馆|核字|责任编辑|\.\.\.|⋯|•"#,options:.regularExpression)==nil }) {
+                result["主题词"]=values.joined(separator:"；")
+                if explicit==nil {notes.append("主题项序号识别不清，请核对主题词")}
+            }
+        }
+        let code=#"[A-Z]{1,2}[0-9]+(?:[.+=:/-][0-9]+)*(?:\([0-9]+\))?"#
+        let section=first(last+"(.+)$",source) ?? first(#"^[I1][.、:]([^…⋯•\p{Han}]+)$"#,source)
+        if let section {
+            var raw=section.replacingOccurrences(of:#"[—–−]"#,with:"-",options:.regularExpression)
+            // A circled item number may become a stray D before a D class
+            // followed by another item introduced by an OCR'd circled number.
+            if raw.range(of:#"^DD[0-9].*[@②][A-Z][0-9]"#,options:.regularExpression) != nil {raw.removeFirst()}
+            let parts=raw.components(separatedBy:CharacterSet(charactersIn:"①②③④⑤⑥⑦⑧⑨⑩;；,，、@")).filter{!$0.isEmpty}
+            let classes=parts.compactMap {first("^[)]?[1-9]?("+code+")[.]?$",$0)}
+            if !classes.isEmpty,classes.count==parts.count {
+                result["中图法分类号"]=classes.joined(separator:"；")
+                if section.contains("@") || section.contains("②)") || source.contains("W.") || section.hasPrefix("DD") {
+                    notes.append("分类号的分项符号识别不清，请核对原页")
+                }
+            }
+        }
+        return result
+    }
+
     static func analyse(_ text: String) -> BibliographicAnalysis {
-        let normalized = normalize(text)
+        // Preserve circled item delimiters across NFKC normalization.
+        let normalized=normalize(text).replacingOccurrences(of:#"(?<=[IV])\p{Co}"#,with:".",options:.regularExpression)
         let lines = normalized.components(separatedBy:.newlines).map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
-        var cipLines: [String] = [], outside: [String] = [], notes: [String] = []
+        var accessLines=[String](), cipLines: [String] = [], outside: [String] = [], notes: [String] = []
         var inside = false, sawHeader = false, sawISBN = false, access = false, hasEnd = false
         for line in lines {
             let compact = line.replacingOccurrences(of:"\\s+",with:"",options:.regularExpression)
@@ -132,9 +177,19 @@ enum BibliographicExtraction {
                 if (compact.contains("核字") || compact.contains("核學") || compact.contains("核学")) && (compact.contains("CIP") || compact.contains("版本")) {
                     inside = false; hasEnd = true; continue
                 }
-                if compact.range(of:"^(?:[ⅠⅡⅢⅣIVX]+|[1-4])[.、．]",options:.regularExpression) != nil && sawISBN { access = true; continue }
+                if sawISBN || compact.contains("ISBN") {
+                    if let start=line.range(of:#"(?<![A-Za-z])(?:III|II|IV|I|W|^[1-4])\s*[.、:]"#,options:.regularExpression) {
+                        let preceding=String(line[..<start.lowerBound])
+                        if !preceding.isEmpty {
+                            if access {accessLines.append(preceding)} else {cipLines.append(preceding)}
+                        }
+                        accessLines.append(String(line[start.lowerBound...]))
+                        sawISBN=true;access=true;continue
+                    }
+                }
                 let imprintStart = line.range(of:"^(?:书\\s*名|作\\s*者|著\\s*者|出版发行|出版者|责任编辑|责任校对|装帧设计|封面设计|版式设计|开本|字数|印刷|出版日期|出版时间|SS号|SSID|DX号|DXID|内容提要|摘要)(?:[ \\t:：=]|$)",options:.regularExpression) != nil || line.range(of:"[12][0-9]{3}年.*第.*[版印]",options:.regularExpression) != nil
                 if sawISBN && imprintStart { inside = false; outside.append(line); continue }
+                if access {accessLines.append(line)}
                 if !access { cipLines.append(line); if compact.range(of:"(?:ISBN|ISEN|ISBV|TSBN)",options:.regularExpression) != nil { sawISBN = true } }
             } else { outside.append(line) }
         }
@@ -149,13 +204,20 @@ enum BibliographicExtraction {
         // Remove only OCR line-wrap spaces, preserving Latin word boundaries.
         var cv: [String:String] = [:]
         if sawHeader {
+            if !notes.contains(where:{$0.contains("多段CIP")}) {
+                cv=accessFields(accessLines.joined(separator:" "),notes:&notes)
+                let labeled=labels(cipLines+accessLines)
+                for field in ["中图法分类号","主题词","丛书名"] {
+                    if let value=labeled[field] {cv[field]=value}
+                }
+            }
             let description = (cip.components(separatedBy:"ISBN").first ?? cip)
                 .replacingOccurrences(of: #"([.。])\s*一(?=[\p{Han}]{2,16}\s*[:：])"#,
                                       with: "$1—", options: .regularExpression)
             let publication = try? NSRegularExpression(pattern:"([\\p{Han}A-Za-z·]{2,20})\\s*[:：]\\s*([^,，/／—－=]{2,100})\\s*[,，]\\s*([12][0-9]{3})(?:\\s*[.年/-]\\s*(0?[1-9]|1[0-2])(?=[^0-9]|$)月?)?")
             if let match = publication?.firstMatch(in:description,range:NSRange(description.startIndex...,in:description)) {
                 let src = description as NSString, placeStart = match.range.location
-                cv["出版地"] = clean(src.substring(with:match.range(at:1)))
+                cv["出版地"] = BookMetadata.publicationPlace(clean(src.substring(with:match.range(at:1))))
                 let pub = clean(src.substring(with:match.range(at:2))).replacingOccurrences(of:"\\s+(?=[\\p{Han}])",with:"",options:.regularExpression)
                 if !pub.isEmpty { cv["出版社"] = pub }
                 let year = src.substring(with:match.range(at:3)), month = match.range(at:4).location == NSNotFound ? nil : Int(src.substring(with:match.range(at:4)))
@@ -169,7 +231,11 @@ enum BibliographicExtraction {
                 else if pieces.count>2 { notes.append("CIP含多个责任说明或合订作品，需逐项核对书名与作者") }
                 let afterIndex = match.range.location+match.range.length
                 let after = src.substring(from:afterIndex)
-                let series = BookMetadata.captures("[（(]([^()（）]+)[)）]",after).compactMap(\.first).filter { !$0.contains("重印") && !$0.contains("ISBN") && !$0.contains("精装") && !$0.contains("平装") }
+                let area=(cip as NSString).substring(from:afterIndex)
+                let series = BookMetadata.captures("[（(]([^()（）]+)[)）]",area).compactMap(\.first).filter {
+                    $0.range(of:#"重印|ISBN|精装|平装|装帧|套装|全[0-9一二三四五六七八九十]+[册卷]|^[0-9]|^第?.{1,4}版$|原价|定价|印次"#,options:.regularExpression)==nil &&
+                    $0.range(of:#"[\p{Han}A-Za-z]{2}"#,options:.regularExpression) != nil
+                }
                 if let firstSeries = series.first {
                     let name = firstSeries.components(separatedBy:CharacterSet(charactersIn:"/／;；")).first ?? firstSeries
                     cv["丛书名"] = clean(name)
@@ -177,6 +243,15 @@ enum BibliographicExtraction {
                 }
                 if let pages = first("(?:^|[.。—－ -])([1-9][0-9]{0,4})\\s*页(?:[ :：;；.。]|$)",after) { cv["页数"] = pages }
             } else { notes.append("CIP出版项未完整解析，书名与责任说明未自动截取") }
+            if cv["丛书名"]==nil {
+                let wrapped=BookMetadata.captures(#"[(]([^();/]{2,60}(?:丛书|叢書|文库|文庫|书系|書系|论丛|論叢|文丛|文叢|大系|系列|丛刊|叢刊))\s*[);/]"#,cip)
+                if let value=wrapped.first?.first {cv["丛书名"]=clean(value)}
+                for line in cipLines where cv["丛书名"]==nil {
+                    if let name=first(#"^[. —-]*[(]?\s*([^()/;:]{2,50}(?:丛书|叢書|文库|文庫|书系|書系|论丛|論叢|文丛|文叢|大系|系列|丛刊|叢刊))\s*(?:[)/;]|$)"#,line) {
+                        cv["丛书名"]=clean(name);break
+                    }
+                }
+            }
             if let isbn = isbns(cipLines.joined(separator:"\n")).first { cv["ISBN"] = isbn }
             if isbns(cipLines.joined(separator:"\n")).count>1 { notes.append("CIP有多个ISBN，请核对分册与套装关系") }
         }
@@ -255,6 +330,17 @@ enum BibliographicOCR {
             catch {throw ReaderFailure("系统识别重试后仍未成功，请单独核对本页。")}
         }
     }
+    // Vision frequently separates the Roman markers and the access
+    // entries. Sort fragments within a physical row using its actual height.
+    private static func orderedRows(_ lines:[PageInspection.EvidenceLine])->[PageInspection.EvidenceLine] {
+        var rows=[[PageInspection.EvidenceLine]]()
+        for line in lines.sorted(by:{$0.box.midY>$1.box.midY}) {
+            if let first=rows.last?.first,abs(first.box.midY-line.box.midY)<min(first.box.height,line.box.height)*0.55 {
+                rows[rows.count-1].append(line)
+            } else {rows.append([line])}
+        }
+        return rows.flatMap{$0.sorted{$0.box.minX<$1.box.minX}}
+    }
     static func lines(_ image: CGImage, options: RecognitionOptions = .saved) throws -> [PageInspection.EvidenceLine] {
         let full = try TextRecognition.lines(image,options:options)
         let sorted = TextRecognition.ordered(full)
@@ -268,11 +354,11 @@ enum BibliographicOCR {
         guard let context = CGContext(data:nil,width:Int(CGFloat(crop.width)*scale),height:Int(CGFloat(crop.height)*scale),bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { return sorted }
         context.interpolationQuality = .high; context.draw(crop,in:CGRect(x:0,y:0,width:context.width,height:context.height))
         guard let enlarged = context.makeImage(),let focus = try? TextRecognition.lines(enlarged,options:options),!focus.isEmpty else { return sorted }
-        let mapped = focus.map { line in PageInspection.EvidenceLine(text:line.text,box:CGRect(x:line.box.minX,y:bottom+line.box.minY*(top-bottom),width:line.box.width,height:line.box.height*(top-bottom)),confidence:line.confidence) }
+        let mapped = orderedRows(focus).map { line in PageInspection.EvidenceLine(text:line.text,box:CGRect(x:line.box.minX,y:bottom+line.box.minY*(top-bottom),width:line.box.width,height:line.box.height*(top-bottom)),confidence:line.confidence) }
         // Keep the original if the focused pass lost the block header or a previously valid ISBN.
         let before = sorted.filter { $0.box.midY>=bottom && $0.box.midY<=top }.map(\.text).joined(separator:"\n")
         let after = mapped.map(\.text).joined(separator:"\n")
         guard BibliographicExtraction.normalize(after).contains("图书在版编目"),BibliographicExtraction.isbns(before).isEmpty || !BibliographicExtraction.isbns(after).isEmpty else { return sorted }
-        return (sorted.filter {$0.box.midY<bottom || $0.box.midY>top}+mapped).sorted {$0.box.midY>$1.box.midY}
+        return sorted.filter {$0.box.midY>top} + mapped + sorted.filter {$0.box.midY<bottom}
     }
 }
