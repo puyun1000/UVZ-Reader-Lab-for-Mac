@@ -1,10 +1,17 @@
-# UVZ Reader Lab 0.42.2
+# UVZ Reader Lab 0.42.3
 
 独立实现的原生macOS扫描图书阅读与整理应用。支持UVZ／ZIP、PDZ、EPUB、PDG及PDG文件夹、PDF、DjVu和多页TIFF。适用于Apple芯片Mac、macOS14及以上；当前使用临时签名，未经Apple公证。
 
-补书签支持在浙图核对同册后尝试读取原生 XML 或文字目录，也能按物理页范围识别本书目录。自动识别结果先进入可核对的编辑草稿。
+补书签可以[按 SS 或 DX 号联动本机工具](Tools/BookmarkBridge/README.md)，也支持在浙图核对同册后尝试读取原生 XML 或文字目录，也能按物理页范围识别本书目录。自动识别结果先进入可核对的编辑草稿。
 
 **历史版本：[版本历史与下载](Docs/VersionHistory.md) · [每次更新记录](CHANGELOG.md) · [全部发行版](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)**。原包、仅源码和仅文字记录分别标明；历史附件长期保留。
+
+## 0.42.3 · 2026.12.27
+
+- “按号取书签”可选联动本机《自动解压合成PDF》5.3.2。输入 SS 或 DX 号，确认后由原工具联网。支持核对层级和正文页码后添加到目录草稿。
+- 该实验功能需自备原工具、Wine、.NET Framework 与本机连接程序，安装包不含这些组件。部分请求使用明文 HTTP。原工具更新、退出或无结果时可改用原生目录文件导入。
+- 从“补书签”和“在线目录”移除超星 DX 专题、独立登录窗口及其联网请求。
+- 保留图书信息中的 DX 号、同册校验、原生目录文件导入以及本机目录页识别。
 
 ## 0.42.2 · 2026.12.27
 
@@ -41,7 +48,7 @@
 
 使用macOS自带命令行开发工具运行 `./build.sh`，输出应用包及应用ZIP；运行时无需Python或Homebrew。DjVuLibre许可与对应源码随包提供。
 
-`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.42.2.md)。
+`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.42.3.md)。
 
 图书信息推荐依赖本机OCR和规则，不能替代人工书目核对。单一冲突来源、书法竖排、模糊扫描、多个丛书／ISBN及多卷合订仍可能无法准确分解。批量执行逐本完成，尚不提供执行后整批撤销。
 

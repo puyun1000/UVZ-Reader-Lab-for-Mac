@@ -9,6 +9,34 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+// Explicit online integration test. Only the selected numeric identifier goes to the adapter.
+if args.count==6,args[1]=="--verify-local-bookmarks",args[5]=="--allow-external-http" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        do {
+            try NumberDirectory.validate(args[3],args[4])
+            let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+            let draft=FilenameDraft(book:book)
+            let query=OnlineReferences(ssid:draft.ss,fields:draft.metadata,mode:.bookmarks)
+            query.sourceBook=book
+            let editor=BookEditor(book:book)
+            var added=false
+            query.onDirectory={ added=editor.insertReferenceContents($0);return added }
+            query.show()
+            query.requestNumber(args[3],args[4])
+            while !query.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
+            guard query.adopt.isEnabled else {throw ReaderFailure(query.status.stringValue)}
+            query.adoptDirectory()
+            let text=query.text.string
+            guard added,editor.textView.string.hasSuffix(text) else {throw ReaderFailure("草稿与查询文本不一致")}
+            let rows=try ContentsTextCodec.chapters(text,book:book,base:1,defaultGroup:5,allowUnresolved:false)
+            try emit(["draft":true,"chapters":rows.map{["title":$0.title,"level":$0.level,"page":$0.page]}])
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    NSApp.run()
+}
 if args.count==6,args[1]=="--verify-directory-pages" {
     _=NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
@@ -409,6 +437,19 @@ if args.count == 2,args[1] == "--online-model-tests" {
     var checks:[String]=[]
     func check(_ yes:Bool,_ label:String) throws {guard yes else {throw ReaderFailure(label)};checks.append(label)}
     do {
+        let numberSample="卷一\t1\r\n\t章一\t1\r\n\t\t节一\t20\r\n"
+        func envelope(_ body:String,_ ticket:String="A",_ status:String="ok")throws->String {
+            try NumberDirectory.parse(Data("\(ticket)\nDX\n00000001\n\(status)\n\(body)".utf8),ticket:"A",kind:"DX",number:"00000001")
+        }
+        try NumberDirectory.validate("DX","00000001")
+        try check(try NumberDirectory.parseText(numberSample)==envelope(numberSample),"原工具 TXT 与联网目录解析一致")
+        try check(try envelope(numberSample)=="卷一\t1\n\t章一\t1\n\t\t节一\t20","联动保留同页父子目录和原始页码")
+        try check((try? envelope(numberSample,"B"))==nil,"拒绝上一次查询结果")
+        try check((try? envelope(numberSample,"A","empty"))==nil,"空结果不复用旧内容")
+        try check((try? envelope("卷一\t1\n\t\t节一\t2"))==nil,"拒绝跳级的目录")
+        try check((try? envelope("卷一\t1\n异常\t0"))==nil,"不丢弃错误条目后继续导入")
+        try check((try? NumberDirectory.validate("SS","1234567x"))==nil,"拒绝带字母的 SS 号")
+        try check((try? NumberDirectory.validate("DX","000001&x"))==nil,"拒绝 DX 号夹带网址参数")
         // Bookmark record conversion (原书签记录格式保持不变)
         let parsed=OnlineReferenceClient.directoryText("分组|01|0|0|0\n正文|0101|2|0|6\n版权|02|1|0|3")
         try check(parsed == "分组\n\t正文\t2\n版权\tleg1","DAT分组、层级与类型页号转换")

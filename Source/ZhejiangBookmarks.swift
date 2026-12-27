@@ -156,28 +156,6 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
 }
 
 extension CatalogPage {
-    static let chaoxingJSON = #"""
-    const current=new URL(location.href);
-    if(!['https://ss.chaoxing.com','https://ss.maliemlun.cn'].includes(current.origin)||current.pathname!=='/ebook/list'||
-       current.searchParams.getAll('dxid').length!==1||current.searchParams.get('dxid')!==dx)return null;
-    if(document.querySelector('.hasNoPermission')?.innerText.includes('已下架'))return 'unlisted';
-    const url=new URL('/ebook/searchlistbyjson',current);
-    url.searchParams.set('dxid',dx);
-    const response=await fetch(url,{credentials:'same-origin',redirect:'error',signal:AbortSignal.timeout(10000)});
-    if(!response.ok||Number(response.headers.get('Content-Length'))>2097152)return null;
-    const reader=response.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});
-    let count=0, text='';
-    while(true) {
-        const {done,value}=await reader.read();
-        if(done)break;
-        if((count+=value.length)>2097152){await reader.cancel();return null}
-        text+=decoder.decode(value,{stream:true});
-    }
-    text+=decoder.decode();
-    return /^\s*\[\s*\]\s*$/.test(text) ? 'empty':text;
-    """#
-
-
     /// Reads visible table-of-contents entries from a book detail page. The
     /// script never logs in, submits forms, or follows links; it only reports
     /// what the reader's authorized session already displays.

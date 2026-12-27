@@ -18,15 +18,17 @@ enum OnlineReferenceClient {
     }
 }
 
-/// Queries occur only on a button press. Directory entries are read inside the
-/// reader's own authorized Zhejiang Library web session; there is no third-party
-/// bookmark service and no in-app quota. Results remain reference material until
-/// explicitly imported into a directory draft and saved.
+/// Library and optional local-tool requests are separate, explicit actions.
+/// Results remain editable drafts until imported and saved.
 final class OnlineReferences: NSObject,NSWindowDelegate {
     let window=ChineseWindow(contentRect:NSRect(x:0,y:0,width:820,height:620),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
     let ssid=CenteredTextField(),text=ChineseTextView(),status=CenteredTextField(wrappingLabelWithString:"")
     let bookmarkButton=NSButton(title:"查询目录",target:nil,action:nil),adopt=NSButton(title:"添加到目录编辑…",target:nil,action:nil)
-    private var task:Task<Void,Never>?,directorySSID:String?,closed=false
+    private var task:Task<Void,Never>? { didSet { numberButton.isEnabled = task == nil } }
+    private var directorySSID:String?,closed=false
+    private lazy var numberButton=button("按号取书签…",#selector(lookupNumber))
+    private let numberField=CenteredTextField()
+    private var knownDX:String { (fields["DX号"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines) }
     enum Mode {
         case directory, bookmarks
         var title: String { self == .bookmarks ? "补书签" : "在线目录" }
@@ -68,8 +70,8 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         base.widthAnchor.constraint(equalToConstant:65).isActive=true
         let baseRow=NSStackView(views:[CenteredTextField(labelWithString:"正文第 1 页所在物理页"),base,NSView()])
         baseRow.isHidden=true
-        let controls = NSStackView(views: [CenteredTextField(labelWithString:"SS号"), ssid, query, bookmarkButton, portalButton, button("超星 DX…",#selector(openDX))]);controls.spacing=8;controls.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let explanation = CenteredTextField(wrappingLabelWithString: "联网查询只读取原生目录和网页文字目录。也可导入同册 XML 或 BookContents.dat，或在本机识别目录页。")
+        let controls = NSStackView(views: [numberButton,CenteredTextField(labelWithString:"SS号"), ssid, query, bookmarkButton, portalButton]);controls.spacing=8;controls.heightAnchor.constraint(equalToConstant:28).isActive=true
+        let explanation = CenteredTextField(wrappingLabelWithString: "按号取书签可联动本机外部工具，输入 SS 或 DX 号。书名或 ISBN 用于浙图查询。本机识别无需联网。")
         explanation.font = .systemFont(ofSize:12);explanation.textColor = .secondaryLabelColor
         let scroll=ocrTextScroll(text,editable:true,font:.monospacedSystemFont(ofSize:13,weight:.regular));scroll.borderType = .bezelBorder
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant:240).isActive=true;scroll.setContentHuggingPriority(.init(1),for:.vertical)
@@ -83,33 +85,56 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
     }
     private func button(_ title:String,_ action:Selector)->NSButton {let b=NSButton(title:title,target:self,action:action);b.bezelStyle = .rounded;return b}
     func show(on parent:NSWindow? = nil) {base.superview?.isHidden=sourceBook?.usesPDGNumbering != false;localButton.isHidden=sourceBook==nil;adopt.isHidden=onDirectory == nil;if let parent {NativeDialog.present(window,on:parent)} else {window.center();window.makeKeyAndOrderFront(nil)};window.contentView?.layoutSubtreeIfNeeded()}
-    private var dxPanel:ChaoxingDirectoryWindow?
-    @objc private func openDX(){
-        guard task==nil,dxPanel==nil else{return}
+    @objc private func selectKind(_ choice:NSSegmentedControl) {
+        numberField.placeholderString=choice.selectedSegment==0 ? "8 位 SS 号":"DX 号，保留前导零"
+        numberField.stringValue=choice.selectedSegment==0 ? ssid.stringValue:knownDX
+    }
+    @objc private func lookupNumber() {
+        guard task==nil else{return}
+        guard NumberDirectory.installed else {status.stringValue=NumberDirectory.missing;return}
         let alert=NSAlert()
-        alert.messageText="超星目录（实验）"
-        alert.informativeText="请输入本册 DX 号，保留开头的零。将打开超星目录，可能需要单独登录。仅向超星提交该编号。"
-        let field=CenteredTextField(frame:NSRect(x:0,y:0,width:280,height:26))
-        let expected=(fields["DX号"] ?? "").trimmingCharacters(in:.whitespaces)
-        field.stringValue=expected
-        alert.accessoryView=field
-        alert.addButton(withTitle:"查询")
-        alert.addButton(withTitle:"取消")
+        alert.messageText="用《自动解压合成PDF》5.3.2 查询书签"
+        alert.informativeText="将启动本机 Windows 工具。Reader Lab 仅传入所选书号，不发送图书或账号。原工具会访问第三方服务，部分通信使用明文 HTTP。请确认有权使用并核对册次。"
+            + (text.string.isEmpty ? "" : "\n成功后将替换当前预览文字，请先复制需要保留的内容。")
+        let choice=NSSegmentedControl(labels:["SS 号","DX 号"],trackingMode:.selectOne,target:self,action:#selector(selectKind(_:)))
+        choice.selectedSegment=ssid.stringValue.isEmpty && !knownDX.isEmpty ? 1:0
+        selectKind(choice)
+        let row=NSStackView(views:[choice,numberField])
+        row.frame=NSRect(x:0,y:0,width:330,height:30)
+        alert.accessoryView=row
+        alert.addButton(withTitle:"启动并查询");alert.addButton(withTitle:"取消")
         guard alert.runModal() == .alertFirstButtonReturn else{return}
-        let dx=field.stringValue.trimmingCharacters(in:.whitespaces)
-        guard RecordIDs.digits(dx,6...20),expected.isEmpty || expected==dx else {
-            status.stringValue="请核对本书 DX 号，须为 6 至 20 位数字并与已有题录一致。";return
+        let kind=choice.selectedSegment==0 ? "SS":"DX"
+        let value=numberField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        do {try NumberDirectory.validate(kind,value)} catch {status.stringValue=error.localizedDescription;return}
+        requestNumber(kind,value)
+    }
+    func requestNumber(_ kind:String,_ value:String) {
+        guard !closed,task==nil else{return}
+        let expected=kind=="SS" ? sourceSSID:knownDX
+        guard expected.isEmpty || expected==value else {
+            status.stringValue="输入的 \(kind) 号与本书不符，请先核对本书图书信息。";return
         }
-        dxPanel=ChaoxingDirectoryWindow(dx:dx,on:window){[weak self] value in
-            guard let self else{return}
-            self.dxPanel=nil
-            guard let value,!self.closed else{return}
-            self.receiveDirectory(value,ssid:self.sourceSSID)
-            self.status.stringValue="来自超星目录，DX "+dx+"。按页段起始页排列，请确认册次、页码与层级。"
+        directorySSID=nil;adopt.isEnabled=false
+        bookmarkButton.isEnabled=false;portalButton.isEnabled=false;localButton.isEnabled=false
+        text.isEditable=false;ssid.isEnabled=false;query.isEnabled=false
+        status.stringValue="正在联动原工具查询 \(kind) \(value)… 关闭本窗口可取消。"
+        task=Task { @MainActor [weak self] in
+            guard let self,!closed else{return}
+            defer {finish()}
+            let work=Task.detached(priority:.userInitiated) { try NumberDirectory.fetch(kind,value) }
+            do {
+                let result=try await withTaskCancellationHandler(operation:{try await work.value},onCancel:{work.cancel()})
+                guard !closed,!Task.isCancelled else{return}
+                receiveDirectory(result,ssid:kind=="SS" ? value:sourceSSID)
+                status.stringValue="\(kind) \(value) · 原工具返回 \(result.split(separator:"\n").count) 条。请核对同册、层级和实际跳页，再添加到草稿。"
+            } catch {
+                if !closed {status.stringValue=error.localizedDescription+(text.string.isEmpty ? "":" 原有文字仅保留供复制。")}
+            }
         }
     }
     @objc func openPortal() {
-        guard task==nil,dxPanel==nil else{return}
+        guard task==nil else{return}
         bookmarkButton.isEnabled=false;localButton.isEnabled=false;portalButton.isEnabled=false
         task=Task { @MainActor [weak self] in
             guard let self else{return}
@@ -119,10 +144,10 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         }
     }
     @objc private func importFile() {
-        guard task==nil,dxPanel==nil else{return}
+        guard task==nil else{return}
         let panel=NSOpenPanel()
         panel.title="导入同册原生目录"
-        panel.message="选择 BookContents.dat、五段式 TXT 或超星 XML、JSON，导入后请核对书名和页码。"
+        panel.message="选择 BookContents.dat、原工具 TAB 文本、五段式 TXT 或超星 XML、JSON，导入后请核对书名和页码。"
         panel.allowsMultipleSelection=false
         guard panel.runModal() == .OK,let url=panel.url else{return}
         do {
@@ -133,7 +158,12 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             let stem=url.deletingPathExtension().lastPathComponent
             if ext=="txt",stem.hasSuffix("_bookmark"),!sourceSSID.isEmpty,
                String(stem.dropLast(9)) != sourceSSID {throw ReaderFailure("书签文件名中的 SS 号与本书不符。")}
-            let value=try ext=="json" ? NativeDirectory.jsonDirectory(bytes,expectedDX:fields["DX号"].flatMap{$0.isEmpty ? nil:$0}) : NativeDirectory.parse(bytes,xml:ext=="xml")
+            let value:String
+            if ext=="json" {
+                value=try NativeDirectory.jsonDirectory(bytes,expectedDX:knownDX.isEmpty ? nil:knownDX)
+            } else if ext=="txt",let raw=String(data:bytes,encoding:.utf8),raw.contains("\t"),!raw.contains("|") {
+                value=try NumberDirectory.parseText(raw.replacingOccurrences(of:"\u{feff}",with:""))
+            } else {value=try NativeDirectory.parse(bytes,xml:ext=="xml")}
             text.string=value
             directorySSID=sourceSSID
             adopt.isEnabled=onDirectory != nil
@@ -141,7 +171,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         } catch {status.stringValue=error.localizedDescription}
     }
     @objc private func localContents() {
-        guard task==nil,dxPanel==nil,let book=sourceBook else{return}
+        guard task==nil,let book=sourceBook else{return}
         let pages=book.pages.indices.filter{book.pages[$0].key.group==4}
         let prompt=NSAlert();prompt.messageText="识别本书的目录页"
         prompt.informativeText="填写阅读器中的物理页码范围，例如 3–6。结果可在窗口中核对后添加到目录。"
@@ -186,7 +216,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let value=ssid.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         do {
             let target=try ZhejiangBookmarkCodec.ssid(value)
-            guard task==nil,dxPanel==nil else{return}
+            guard task==nil else{return}
             bookmarkButton.isEnabled=false;localButton.isEnabled=false;portalButton.isEnabled=false;adopt.isEnabled=false;ssid.isEnabled=false
             text.isEditable=false;query.isEnabled=false
             directorySSID=nil
@@ -228,7 +258,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         status.stringValue=adopt.isEnabled ? "目录已获取，点「添加到目录编辑」核对页码和层级。" : "查询号与当前图书不一致，可复制结果核对。"
     }
     @objc func adoptDirectory() {
-        guard task==nil,dxPanel==nil,let directorySSID,(sourceSSID.isEmpty || directorySSID == sourceSSID),!text.string.isEmpty else{return}
+        guard task==nil,let directorySSID,(sourceSSID.isEmpty || directorySSID == sourceSSID),!text.string.isEmpty else{return}
         if let book=sourceBook,!book.usesPDGNumbering,!base.stringValue.isEmpty,
            !(1...book.pages.count).contains(firstBodyPage ?? 0) {
             status.stringValue="请填写正文第 1 页对应的有效物理页码。"
@@ -237,6 +267,6 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         if onDirectory?(text.string) != true {status.stringValue="请先处理编辑器中的提示，再添加目录。"}
     }
     @objc func copyDirectory() {NSPasteboard.general.clearContents();NSPasteboard.general.setString(text.string,forType:.string)}
-    @objc func close() {closed=true;dxPanel?.stop();CatalogBrowser.shared.cancel(window);task?.cancel();task=nil;NativeDialog.dismiss(window);onClosed?()}
+    @objc func close() {closed=true;CatalogBrowser.shared.cancel(window);task?.cancel();task=nil;NativeDialog.dismiss(window);onClosed?()}
     func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
 }
