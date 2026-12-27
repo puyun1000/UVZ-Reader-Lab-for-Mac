@@ -37,6 +37,37 @@ import AppKit
         }
     }
     func checkSession() {
+        let directoryTest = """
+        const read=()=>\(CatalogPage.directory);
+        document.body.innerHTML='<h3>目录</h3><div><p>绪论 …… 1<br>方法 （12）<br>第三章</p></div>';
+        const rows=read().rows;
+        if(rows.length!==3 || rows[0].page!==1 || rows[1].page!==12 || rows[2].page!==0)return false;
+        document.body.innerHTML='<h3>相关推荐</h3><ul><li>甲 20</li><li>乙 30</li><li>丙 40</li><li>丁 50</li></ul>';
+        if(read().rows.length!==0)return false;
+        const getXML=async()=>{\(CatalogPage.catalogXML)};
+        document.body.innerHTML='<div id="ztree" param="https://example.org/cat/cat2xml.dll?fixture"></div>';
+        if((await getXML())!==null)return false;
+        document.getElementById('ztree').setAttribute('param','/unrelated?fixture');
+        if((await getXML())!==null)return false;
+        const getChapters=async(location,dx,fetch)=>{\(CatalogPage.chaoxingJSON)};
+        const page={href:'https://ss.chaoxing.com/ebook/list?dxid=00000001'};
+        const fixture=async(url,options)=>{
+            if(url.href!=='https://ss.chaoxing.com/ebook/searchlistbyjson?dxid=00000001'||options.redirect!=='error')throw Error('wrong request');
+            return new Response('原生目录');
+        };
+        if(await getChapters(page,'00000002',fixture)!==null)return false;
+        if(await getChapters(page,'00000001',fixture)!=='原生目录')return false;
+        const routed={href:'https://ss.maliemlun.cn/ebook/list?dxid=00000001'};
+        if(await getChapters(routed,'00000001',async()=>new Response(' [] '))!=='empty')return false;
+        document.body.innerHTML='<div class="hasNoPermission">此书已下架</div>';
+        return await getChapters(routed,'00000001',fixture)==='unlisted';
+        """
+        web.callAsyncJavaScript(directoryTest,arguments:[:],in:nil,in:.defaultClient){r in
+            guard (try? r.get()) as? Bool==true else {print("Directory fixtures failed",r);exit(1)}
+            self.checkDrive()
+        }
+    }
+    func checkDrive() {
         let js="""
         const drive=(mode)=>{\(CatalogPage.drive)};
         document.body.innerHTML='<input type="password">';

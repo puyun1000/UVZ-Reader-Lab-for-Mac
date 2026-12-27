@@ -9,6 +9,58 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+if args.count==6,args[1]=="--verify-directory-pages" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        do {
+            let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+            guard let first=Int(args[3]),let last=Int(args[4]),first>0,last>=first,last<=book.pages.count else {throw ReaderFailure("目录页范围无效")}
+            let query=OnlineReferences(ssid:FilenameDraft(book:book).ss)
+            let editor=BookEditor(book:book)
+            query.sourceBook=book
+            query.base.stringValue=args[5]
+            var imported=false
+            query.onDirectory={ [weak query] text in
+                imported=editor.insertReferenceContents(text,firstBodyPage:query?.firstBodyPage)
+                return imported
+            }
+            query.show()
+            query.recognizePages(first...last,in:book)
+            while !query.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
+            guard query.adopt.isEnabled else {throw ReaderFailure(query.status.stringValue)}
+            query.adoptDirectory()
+            let text=query.text.string
+            guard imported,editor.textView.string.contains(text.trimmingCharacters(in:.whitespacesAndNewlines)) else {throw ReaderFailure("目录草稿不一致")}
+            let rows=text.split(separator:"\n")
+            try emit(["lines":rows.count,"targets":rows.filter{$0.contains("\t")}.count,"editorBase":editor.baseField.integerValue,"draft":true])
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    NSApp.run()
+}
+if args.count>=5,(args.count-2)%3==0,args[1]=="--verify-zhejiang-directory" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.regular)
+    let parent=NSWindow(contentRect:NSRect(x:0,y:0,width:620,height:180),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    parent.title="浙图目录实测"; parent.center();parent.makeKeyAndOrderFront(nil)
+    Task { @MainActor in
+        do {
+            for i in stride(from:2,to:args.count,by:3) {
+                let result=try await CatalogBrowser.shared.fetchDirectory(ssid:args[i],fields:["书名":args[i+1],"SS号":args[i],"DX号":args[i+2]],on:parent) { fputs($0+"\n",stderr) }
+                let lines=result.text.split(separator:"\n")
+                let pages=lines.compactMap { line -> Int? in
+                    guard let tab=line.lastIndex(of:"\t") else{return nil}
+                    return Int(line[line.index(after:tab)...])
+                }
+                try emit(["count":lines.count,"targets":pages,"status":result.note])
+                if i+3<args.count {try await Task.sleep(nanoseconds:2_000_000_000)}
+            }
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    NSApp.run()
+}
 if args.count==2,args[1]=="--page-type-tests" {
     do {
         var checks=[String]()
@@ -363,6 +415,15 @@ if args.count == 2,args[1] == "--online-model-tests" {
         try check(OnlineReferenceClient.directoryText("章一\t10") == "章一\t10","普通文本保持可编辑格式")
         try check(OnlineReferenceClient.directoryText("坏行|01|1|0|99").contains("坏行"),"类型越界行保留标题供人工核对")
         try check(OnlineReferenceClient.directoryText("深|01" + String(repeating:"01",count:40) + "|0|0|0") == String(repeating:"\t",count:32) + "深","层级缩进封顶32级")
+        let xml=Data(#"<Tree><Node id="1" Caption="第1卷 2020" PageNumber="0"/><Node id="1-1" Caption="A &amp; B" PageNumber="5"/><Node id="1-2" Caption="序" PageNumber="1" PageType="4"/></Tree>"#.utf8)
+        let chapter=Data(#"[{"content":"卷 2024","page":"3-12","dxid":"00000001"},{"content":"尾声","page":"13"}]"#.utf8)
+        try check(try NativeDirectory.jsonDirectory(chapter,expectedDX:"00000001")=="卷 2024\t3\n尾声\t13","超星目录区间取起页并保留数字标题")
+        try check((try? NativeDirectory.jsonDirectory(chapter,expectedDX:"00000002"))==nil,"超星 JSON 拒绝异册")
+        try check((try? NativeDirectory.jsonDirectory(Data(#"[{"content":"合法","page":"1"},{"content":"异常","page":"9-2"}]"#.utf8)))==nil,"异常页段不静默丢行")
+        try check(try NativeDirectory.parse(xml,xml:true)=="第1卷 2020\n\tA & B\t5\n\t序\tfow1","原生 XML 标题数字、层级、类型与实体")
+        try check(try NativeDirectory.parse(Data("卷 2024|01|0|0|0|\r\n第一章|0101|1|0|6|".utf8),xml:false)=="卷 2024\n\t第一章\t1","DAT 中标题数字不改写为目标页")
+        try check((try? NativeDirectory.parse(Data("<html>error</html>".utf8),xml:true))==nil,"服务错误页面不作为书签")
+        try check((try? NativeDirectory.parse(Data("<!DOCTYPE tree><tree/>".utf8),xml:true))==nil,"拒绝 XML 文档类型定义")
         // SS 号校验
         try check((try? ZhejiangBookmarkCodec.ssid(" 12345678 ")) == "12345678","SS号去空白后接受8位数字")
         for bad in ["bad","1234567","123456789","1234abcd"] {

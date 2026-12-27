@@ -12,6 +12,7 @@ struct ZhejiangDirectoryResult {
     let ssid: String
     let rows: [ZhejiangDirectoryRow]
     let text: String
+    var note: String = ""
 }
 
 /// Validates and normalizes directory rows without inventing pages or levels.
@@ -71,7 +72,112 @@ enum ZhejiangBookmarkCodec {
     }
 }
 
+/// Read the native records as supplied. In particular, a title ending in a
+/// number must not pass through the OCR cleanup rules.
+final class NativeDirectory: NSObject, XMLParserDelegate {
+    private var lines=[String]()
+    private var invalid=false
+    private var depth=0
+    private var ids=Set<String>()
+
+    // A chapter range is a printed page interval, not a pair of physical pages.
+    static func jsonDirectory(_ bytes:Data,expectedDX:String?=nil)throws->String {
+        let invalid=ReaderFailure("没有取得完整的超星 JSON 目录，请检查登录、书号及目录格式。")
+        guard bytes.count<=2_097_152,
+              let rows=(try? JSONSerialization.jsonObject(with:bytes)) as? [[String:Any]],
+              (1...10000).contains(rows.count) else {throw invalid}
+        return try rows.map { row in
+            if let expectedDX {
+                for key in ["dxid","dxNumber","dxId"] where row[key] != nil {
+                    guard row[key] as? String == expectedDX else {throw ReaderFailure("返回的目录属于其他 DX 号。")}
+                }
+            }
+            guard let title=row["content"] as? String,let raw=row["page"] as? String else {throw invalid}
+            let range=raw.components(separatedBy:"-").map{$0.trimmingCharacters(in:.whitespaces)}
+            guard range.count<=2,range.allSatisfy({RecordIDs.digits($0,1...5)}),
+                  let start=Int(range[0]),start>0,(Int(range.last!) ?? 0)>=start else {throw invalid}
+            return try format(title,level:0,page:start,type:6)
+        }.joined(separator:"\n")
+    }
+
+    static func parse(_ bytes:Data,xml:Bool) throws -> String {
+        guard bytes.count<=2_097_152 else {throw ReaderFailure("目录超过 2 MB，请先核对来源。")}
+        if !xml {
+            let rows=try BookArchive.contentsText(bytes).replacingOccurrences(of:"\u{feff}",with:"").components(separatedBy:.newlines).filter{!$0.trimmingCharacters(in:.whitespaces).isEmpty}
+            guard !rows.isEmpty,rows.count<=10000 else {throw ReaderFailure("电子目录为空或超过一万条。")}
+            return try rows.map { line -> String in
+                let fields=line.components(separatedBy:"|")
+                guard fields.count>=5,let n=Int(fields[2]),let t=Int(fields[4]),fields[1].count%2==0,
+                      !fields[1].isEmpty,fields[1].count<=66 else {throw ReaderFailure("电子目录中存在不完整的五段记录。")}
+                return try format(fields[0],level:fields[1].count/2-1,page:n,type:t)
+            }.joined(separator:"\n")
+        }
+        guard let source=BookArchive.legacyText(bytes),!source.localizedCaseInsensitiveContains("<!DOCTYPE"),
+              !source.localizedCaseInsensitiveContains("<!ENTITY") else {throw ReaderFailure("无法读取该目录 XML 的编码或文档声明。")}
+        let utf8=source.replacingOccurrences(of:#"^\s*<\?xml[^>]*\?>"#,with:"",options:.regularExpression)
+        let reader=NativeDirectory()
+        let parser=XMLParser(data:Data(utf8.utf8))
+        parser.shouldResolveExternalEntities=false
+        parser.delegate=reader
+        guard parser.parse(),!reader.invalid,!reader.lines.isEmpty else {
+            throw ReaderFailure("未能完整解析超星 XML 目录，请核对标题、层级和页号。")
+        }
+        return reader.lines.joined(separator:"\n")
+    }
+
+    static func format(_ raw:String,level:Int,page:Int,type:Int)throws->String {
+        let title=raw.components(separatedBy:.controlCharacters).joined(separator:" ").trimmingCharacters(in:.whitespaces)
+        guard !title.isEmpty,title.count<=1000,(0...32).contains(level),(0...99999).contains(page),
+              (type==0 && page==0) || (1...PageKey.prefixes.count).contains(type) else {
+            throw ReaderFailure("目录标题、页号或类型超出支持范围。")
+        }
+        let target=type==0 ? "" : "\t"+PageKey.prefixes[type-1]+String(page)
+        return String(repeating:"\t",count:level)+title+target
+    }
+
+    func parser(_ parser:XMLParser,didStartElement elementName:String,namespaceURI:String?,
+                qualifiedName:String?,attributes fields:[String:String]) {
+        depth+=1
+        guard depth<64,lines.count<10000 else {invalid=true;parser.abortParsing();return}
+        guard fields["Caption"] != nil || fields["PageNumber"] != nil else {return}
+        guard let title=fields["Caption"],let n=Int(fields["PageNumber"] ?? ""),
+              let key=fields["id"] ?? fields["ID"],!key.isEmpty,ids.insert(key).inserted else {
+            invalid=true;parser.abortParsing();return
+        }
+        let level=key.filter{$0=="-"}.count
+        // A zero without a page type is a section heading.
+        let type=fields["PageType"].map{Int($0) ?? -1} ?? (n==0 ? 0:6)
+        guard let line=try? Self.format(title,level:level,page:n,type:type) else {
+            invalid=true;parser.abortParsing();return
+        }
+        lines.append(line)
+    }
+    func parser(_ parser:XMLParser,didEndElement elementName:String,namespaceURI:String?,qualifiedName:String?) {depth-=1}
+}
+
 extension CatalogPage {
+    static let chaoxingJSON = #"""
+    const current=new URL(location.href);
+    if(!['https://ss.chaoxing.com','https://ss.maliemlun.cn'].includes(current.origin)||current.pathname!=='/ebook/list'||
+       current.searchParams.getAll('dxid').length!==1||current.searchParams.get('dxid')!==dx)return null;
+    if(document.querySelector('.hasNoPermission')?.innerText.includes('已下架'))return 'unlisted';
+    const url=new URL('/ebook/searchlistbyjson',current);
+    url.searchParams.set('dxid',dx);
+    const response=await fetch(url,{credentials:'same-origin',redirect:'error',signal:AbortSignal.timeout(10000)});
+    if(!response.ok||Number(response.headers.get('Content-Length'))>2097152)return null;
+    const reader=response.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});
+    let count=0, text='';
+    while(true) {
+        const {done,value}=await reader.read();
+        if(done)break;
+        if((count+=value.length)>2097152){await reader.cancel();return null}
+        text+=decoder.decode(value,{stream:true});
+    }
+    text+=decoder.decode();
+    return /^\s*\[\s*\]\s*$/.test(text) ? 'empty':text;
+    """#
+
+
     /// Reads visible table-of-contents entries from a book detail page. The
     /// script never logs in, submits forms, or follows links; it only reports
     /// what the reader's authorized session already displays.
@@ -79,6 +185,7 @@ extension CatalogPage {
     (() => {
       const visible = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
       const clean = s => (s || '').replace(/\u00a0/g, ' ').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/[ \t]+/g, ' ').trim();
+      if (document.querySelector('input[type=password]') && Array.from(document.querySelectorAll('input[type=password]')).some(visible)) return {state:'login',rows:[]};
       if (!/\/bookDetail\.jsp$/i.test(location.pathname || '')) return {state: 'notdetail', rows: []};
       const bodyText = document.body ? (document.body.innerText || '') : '';
       if (/系统登录|请使用账号进行登录|会话已过期|登录已失效/.test(bodyText.slice(0, 800))) return {state: 'login', rows: []};
@@ -90,7 +197,7 @@ extension CatalogPage {
       const parseLine = (raw, allowBare) => {
         const text = clean(raw);
         if (!text || text.length > 240 || noise.test(text)) return null;
-        const m = text.match(/^(.*?)[\s.．·…⋯\-—_]*([0-9]{1,5})\s*$/);
+        const m = text.match(/^(.*?)(?:[\s.．·…⋯\-—_]+)[（(]?([0-9]{1,5})[）)]?\s*$/);
         if (m) {
           const title = clean(m[1]).replace(/[\s.．·…⋯\-—_]+$/, '');
           if (title.length >= 1 && title.length <= 200 && !/^[0-9]+$/.test(title)) return {title, page: Number(m[2])};
@@ -120,7 +227,7 @@ extension CatalogPage {
           const base = positive.length ? Math.min(...positive) : 0;
           const out = [];
           blocks.forEach((el, i) => {
-            clean(el.innerText).split(/\n+/).forEach(line => {
+            el.innerText.split(/\r?\n+/).forEach(line => {
               const parsed = parseLine(line, allowBare);
               if (!parsed) return;
               let depth = 0;
@@ -136,27 +243,25 @@ extension CatalogPage {
           });
           return out;
         };
-        const headingRe = /^(?:图书目录|本书目录|全书目录|目\s*录)$/;
-        const headings = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,dt,div,span,p,li,strong,b,td,th'))
+        const headingRe = /^(?:图书目录|圖書目錄|本书目录|本書目錄|全书目录|目\s*[录錄]|目次)$/;
+        const containers = Array.from(root.querySelectorAll('[id],[class],[role="tabpanel"]'))
+          .filter(el => isOurs(el) && /(?:^|[ _-])(?:toc|mulu|bookDirectory|bookContents|catalogList)(?:$|[ _-])/i.test(el.id+' '+el.className));
+        const headings = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,dt,div,span,p,li,strong,b,td,th,a'))
           .filter(el => isOurs(el) && el.children.length <= 2 && headingRe.test(clean(el.innerText)));
         for (const h of headings) {
-          let scope = h.parentElement;
-          for (let up = 0; up < 4 && scope && scope !== root; up += 1) {
-            if (scope.querySelectorAll('li,dd,tr,p,div').length >= 1) break;
-            scope = scope.parentElement;
-          }
-          if (!scope) continue;
-          const rows = collectFrom(scope, true).filter(r => !headingRe.test(r.title));
+          const controlled = h.getAttribute('aria-controls') || (h.getAttribute('href') || '').match(/^#([\w-]+)$/)?.[1];
+          if (controlled) containers.push(doc.getElementById(controlled));
+          containers.push(h.nextElementSibling);
+          if (h.parentElement && headingRe.test(clean(h.parentElement.innerText))) containers.push(h.parentElement.nextElementSibling);
+        }
+        for (const box of containers) {
+          if (!box || !isOurs(box) || box.closest('nav,header,footer') || box.querySelector('form') || /^(?:相关推荐|相关图书|猜你喜欢|推荐阅读)/.test(clean(box.innerText))) continue;
+          let rows = collectFrom(box,true);
+          if (!rows.length) rows = box.innerText.split(/\r?\n+/).map(t=>parseLine(t,true)).filter(Boolean)
+              .map(r=>({...r,depth:0}));
           if (rows.length) return rows;
         }
-        const lists = Array.from(root.querySelectorAll('ol,ul,dl,table,tbody')).filter(el => isOurs(el) && !el.closest('nav,header,footer'));
-        let best = [];
-        for (const list of lists) {
-          const rows = collectFrom(list, false).filter(r => r.page > 0);
-          const distinct = new Set(rows.map(r => r.title + '\t' + r.page)).size;
-          if (rows.length >= 4 && distinct >= 3 && rows.length > best.length) best = rows;
-        }
-        return best;
+        return [];
       };
       const docs = [document];
       for (const frame of document.querySelectorAll('iframe')) {
@@ -177,5 +282,57 @@ extension CatalogPage {
       }).slice(0, 3000);
       return rows.length ? {state: 'directory', rows} : {state: 'none', rows: []};
     })()
+    """#
+}
+
+extension CatalogPage {
+
+    // Use only the catalog link published by this book in its current
+    // authorized origin. Never synthesize parameters or change hosts.
+    static let catalogXML = #"""
+    const tree=document.querySelector('#ztree[param]');
+    if(!tree)return null;
+    const url=new URL(tree.getAttribute('param'),location.href);
+    if(url.origin!==location.origin||url.protocol!=='https:'||url.username||url.password||
+        !/\/cat\/cat2xml\.dll$/i.test(url.pathname)||!url.search)return null;
+    const control=new AbortController();
+    const timer=setTimeout(()=>control.abort(),8000);
+    try {
+        const response=await fetch(url,{credentials:'same-origin',redirect:'error',signal:control.signal});
+        if(!response.ok || Number(response.headers.get('Content-Length'))>2097152)return null;
+        const reader=response.body.getReader();
+        const chunks=[];
+        let total=0;
+        for(;;) {
+            const {done,value}=await reader.read();
+            if(done)break;
+            total+=value.length;
+            if(total>2097152){await reader.cancel();return null}
+            for(let i=0;i<value.length;i+=8192)chunks.push(String.fromCharCode(...value.subarray(i,i+8192)));
+        }
+        return btoa(chunks.join(''));
+    } finally {clearTimeout(timer)}
+    """#
+    static let sameLibraryBook = #"""
+    const ids=new URL(location.href).searchParams;
+    let found=false;
+    for(const [name,expected] of [['dxid',dx],['dxnumber',dx],['ssid',ss]]) {
+        const values=Array.from(ids).filter(([key])=>key.toLowerCase()===name).map(([,v])=>v);
+        for(const item of document.querySelectorAll('input[type=hidden][name],input[type=hidden][id]')) {
+            if([item.name,item.id].some(k=>k.toLowerCase()===name))values.push(item.value);
+        }
+        for(const value of values){if(value!==expected)return false;found=true}
+    }
+    return found;
+    """#
+    static let openDirectoryReader = #"""
+    const entries=Array.from(document.links).filter(a=>{
+        const href=a.getAttribute('href')||'';
+        return a.getClientRects().length && /^(目录页|目錄頁|全文阅读|在线阅读|電子全文|电子全文)$/.test(a.innerText.trim()) &&
+            /readDetail\.jsp/i.test(href) && Array.from(href.matchAll(/[?&](?:dxNumber|dxid)=([0-9]+)/ig),m=>m[1]).join()===dx;
+    });
+    const link=entries.find(e=>/全文|阅读/.test(e.innerText)) || entries[0];
+    if(!link)return false;
+    link.click();return true;
     """#
 }

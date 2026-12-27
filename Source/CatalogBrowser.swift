@@ -806,12 +806,19 @@ extension CatalogBrowser {
         progress("正在通过浙图检索定位该书…")
         let hits=try await search(fields,on:parent,source:.zhejiang,progress:progress)
         try Task.checkCancellation()
-        let matched=hits.records.filter { $0.values["SS号"] == target && RecordIDs.digits($0.values["DX号"] ?? "",6...20) }
-        guard matched.count==1 else {
-            if matched.isEmpty {throw ReaderFailure("未在浙图检索结果中核对到 SS 号 \(target)，未获取目录。请确认图书信息后重试。")}
-            throw ReaderFailure("浙图检索到多条 SS 号 \(target) 的记录，无法确定详情页，未获取目录。")
+        let localDX=(fields["DX号"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let targetIsCurrent=fields["SS号"]==target
+        let matched=hits.records.filter { record in
+            let dx=record.values["DX号"] ?? ""
+            guard RecordIDs.digits(dx,6...20),
+                  record.warning.isEmpty || record.warning=="封面编号未确定" else {return false}
+            if let ss=record.values["SS号"],ss != target {return false}
+            if targetIsCurrent,!localDX.isEmpty,dx != localDX {return false}
+            return record.values["SS号"]==target || (targetIsCurrent && dx==localDX)
         }
-        let dx=matched[0].values["DX号"] ?? ""
+        guard matched.count==1,let dx=matched.first?.values["DX号"] else {
+            throw ReaderFailure("未能以 SS 号或当前图书已知 DX 号核实唯一记录。请在题录核对中确认同册编号后再试。")
+        }
         try Task.checkCancellation()
         progress("正在核对浙图图书详情页…")
         let id=try reserve(parent,source:.zhejiang)
@@ -836,18 +843,28 @@ extension CatalogBrowser {
             }
         }
         try validate(id)
+        let detailVersion=committed
         let inspected=await runScript("return "+CatalogPage.inspect,[:])
         try validate(id)
-        guard let page=inspected as? [String:Any],page["state"] as? String == "detail",
+        guard detailVersion==committed,let page=inspected as? [String:Any],page["state"] as? String == "detail",
               let detailRows=page["rows"] as? [[String:Any]],let row=detailRows.first else {
             throw ReaderFailure("未能核实浙图图书详情页，未获取目录。请稍后重试。")
         }
         let pageDX=Set((row["dx"] as? [String]) ?? [])
-        guard pageDX.contains(dx) else {throw ReaderFailure("详情页编号与所选图书不一致，未获取目录。")}
+        guard pageDX==[dx] else {throw ReaderFailure("详情页编号与所选图书不一致，未获取目录。")}
         let pageSS=Set((row["ss"] as? [String]) ?? [])
-        if !pageSS.isEmpty,!pageSS.contains(target) {throw ReaderFailure("详情页试读编号与 SS 号 \(target) 不一致，未获取目录。")}
+        if !pageSS.isEmpty,pageSS != [target] {throw ReaderFailure("详情页试读编号与 SS 号 \(target) 不一致，未获取目录。")}
         progress("正在读取目录…")
-        let deadline=Date().addingTimeInterval(15)
+        // Only open a same-document directory control explicitly associated with a hidden panel.
+        _=await runScript(#"""
+        const control=Array.from(document.querySelectorAll('[aria-controls],a[href^="#"]')).find(el=>{
+          if(!el.getClientRects().length || !/^(图书目录|本书目录|目录|目錄|查看目录|展开目录)$/.test(el.innerText.trim()))return false;
+          const panel=document.getElementById(el.getAttribute('aria-controls') || (el.hash || '').slice(1));
+          return panel && !panel.getClientRects().length;
+        });
+        if(control)control.click();return !!control;
+        """#,[:])
+        let deadline=Date().addingTimeInterval(3)
         var state="none"
         var rows:[ZhejiangDirectoryRow]=[]
         while true {
@@ -855,6 +872,7 @@ extension CatalogBrowser {
             try validate(id)
             let raw=await runScript("return "+CatalogPage.directory,[:])
             try validate(id)
+            guard committed==detailVersion else {throw ReaderFailure("详情页面已切换，请重新核对本书。")}
             state=(raw as? [String:Any])?["state"] as? String ?? "none"
             if state=="directory" {
                 rows=try ZhejiangBookmarkCodec.rows(from:raw)
@@ -873,8 +891,160 @@ extension CatalogBrowser {
             if keepWindow {present(message);owner=nil}
             throw ReaderFailure(message)
         }
-        guard !rows.isEmpty else {throw ReaderFailure("未在该书详情页识别到目录；该书可能暂无目录，或页面结构已变化。可稍后重试并核对。")}
-        let text=ZhejiangBookmarkCodec.directoryText(rows)
-        return ZhejiangDirectoryResult(ssid:target,rows:rows,text:text)
+        let verified = !pageSS.isEmpty || (targetIsCurrent && dx==localDX) ||
+            (matched[0].values["SS号"]==target && !matched[0].inferredSS)
+        if verified {
+            if let xml=try await nativeTree(id:id) {
+                return ZhejiangDirectoryResult(ssid:target,rows:[],text:xml,note:"已读取原生 XML 目录，请核对页号和层级。")
+            }
+            try validate(id)
+            guard committed==detailVersion else {throw CancellationError()}
+            if !rows.isEmpty {
+                return ZhejiangDirectoryResult(ssid:target,rows:rows,text:ZhejiangBookmarkCodec.directoryText(rows),note:"已读取详情页文字目录，请核对目标与层级。")
+            }
+        }
+        progress("正在检查同册阅读器的原生目录树…")
+        let previous=committed
+        let clicked=await runScript(CatalogPage.openDirectoryReader,["dx":dx])
+        try validate(id)
+        guard clicked as? Bool==true else {throw ReaderFailure("该详情页没有可用的原生目录或同册阅读入口。")}
+        defer {
+            if generation==id,committed != previous,web.canGoBack {web.goBack()}
+        }
+        let until=Date().addingTimeInterval(20)
+        var recognized=false
+        while Date()<until {
+            try await Task.sleep(nanoseconds:400_000_000)
+            try validate(id)
+            guard committed != previous,isBook,let url=web.url else {continue}
+            let version=committed
+            if let identity=RecordIDs.readerPath(url) {
+                guard identity.ss==target,identity.dx==dx else {throw ReaderFailure("阅读入口的 SS 号或 DX 号不一致，已停止获取。")}
+            } else if verified,url.path.contains("/n/slib/book/slib/") {
+                let sameBook=await runScript(CatalogPage.sameLibraryBook,["dx":dx,"ss":target])
+                try validate(id)
+                guard version==committed,sameBook as? Bool==true else {continue}
+            } else {continue}
+            let state=await runScript(#"""
+            if(document.querySelector('#ztree[param]'))return 'tree';
+            if(document.readyState==='complete' && document.querySelector('#pageinfo'))return 'viewer';
+            return 'waiting';
+            """#,[:]) as? String
+            try validate(id)
+            guard version==committed else {continue}
+            recognized=true
+            if state=="tree" {
+                if let xml=try await nativeTree(id:id) {
+                    return ZhejiangDirectoryResult(ssid:target,rows:[],text:xml,note:"已核对同册 SS、DX 号并读取阅读器原生 XML 目录。")
+                }
+                throw ReaderFailure("阅读器的目录链接在本次授权会话中不可用。可导入已取得的 XML 或 BookContents.dat。")
+            }
+            if state=="viewer",until.timeIntervalSinceNow<15 {break}
+        }
+        throw ReaderFailure(recognized ? "本册阅读器未提供可读取的原生目录树。可导入目录文件，或单独识别本书目录页。" : "未能核实阅读器与当前图书的对应关系。请检查登录与书号。")
     }
+
+    @MainActor private func nativeTree(id:Int) async throws ->String? {
+        try validate(id)
+        let version=committed
+        guard isBook,let encoded=await runScript(CatalogPage.catalogXML,[:]) as? String,
+              let data=Data(base64Encoded:encoded) else {return nil}
+        try validate(id)
+        guard version==committed else {throw CancellationError()}
+        return try NativeDirectory.parse(data,xml:true)
+    }
+}
+
+extension CatalogBrowser {
+    func directoryConfiguration() -> WKWebViewConfiguration {
+        let config=WKWebViewConfiguration()
+        config.websiteDataStore=store
+        return config
+    }
+}
+
+/// Separate window so a Chaoxing sign-in cannot navigate away from the library search.
+final class ChaoxingDirectoryWindow: NSObject, WKNavigationDelegate, NSWindowDelegate {
+    private let web=WKWebView(frame:.zero,configuration:CatalogBrowser.shared.directoryConfiguration())
+    private let panel=ChineseWindow(contentRect:NSRect(x:0,y:0,width:890,height:620),
+                                    styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+    private let hint=CenteredTextField(wrappingLabelWithString:"")
+    private let dx:String
+    private var receive:((String?)->Void)?
+    private var revision=0
+    private var loading=false
+    private var attempted=false
+    init(dx:String,on parent:NSWindow,receive:@escaping(String?)->Void) {
+        self.dx=dx
+        self.receive=receive
+        super.init()
+        panel.delegate=self
+        panel.isReleasedWhenClosed=false
+        panel.minSize=NSSize(width:600,height:400)
+        web.navigationDelegate=self
+        let controls=NamingFormLayout.row([NSButton(title:"返回本册目录",target:self,action:#selector(openList)),
+              NSButton(title:"读取目录",target:self,action:#selector(readList)),NSView(),
+              NSButton(title:"取消",target:self,action:#selector(cancel))])
+        CatalogWindow.embed(NamingFormLayout.column([controls,web,hint],spacing:10),in:panel)
+        NativeDialog.present(panel,on:parent)
+        openList()
+    }
+    @objc private func openList(){
+        guard RecordIDs.digits(dx,6...20),let url=URL(string:"https://ss.chaoxing.com/ebook/list?dxid="+dx) else{return}
+        attempted=false
+        hint.stringValue="如需登录，请在超星页面验证。如未自动返回，点“返回本册目录”。"
+        web.load(URLRequest(url:url))
+    }
+    private var matches:Bool {
+        guard let url=web.url,["ss.chaoxing.com","ss.maliemlun.cn"].contains(url.host ?? ""),url.path=="/ebook/list",
+              let items=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems else{return false}
+        return items.filter{$0.name.lowercased()=="dxid"}.map{$0.value} == [dx]
+    }
+    func webView(_ w:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
+        guard action.targetFrame?.isMainFrame != false else {decisionHandler(.allow);return}
+        guard let url=action.request.url,url.scheme=="https",url.user==nil,url.password==nil,url.port==nil,
+              let host=url.host,host=="chaoxing.com" || host.hasSuffix(".chaoxing.com") || ["ss.maliemlun.cn","login.maliemlun.cn"].contains(host) else {
+            hint.stringValue="当前跳转超出超星站点范围，未获取目录。"
+            decisionHandler(.cancel);return
+        }
+        revision+=1
+        decisionHandler(.allow)
+    }
+    func webView(_ w:WKWebView,didCommit navigation:WKNavigation!){panel.title="超星目录 · "+(web.url?.host ?? "")+" · DX "+dx}
+    func webView(_ w:WKWebView,didFinish navigation:WKNavigation!){
+        if matches && !attempted {readList()}
+    }
+    func webView(_ w:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){
+        if (error as NSError).code != NSURLErrorCancelled {hint.stringValue="未能打开超星目录，请检查登录或稍后重试。"}
+    }
+    @objc private func readList(){
+        guard !loading,receive != nil else{return}
+        guard matches,!web.isLoading else {hint.stringValue="请先完成超星登录，再返回本册目录。";return}
+        let version=revision
+        attempted=true
+        loading=true
+        hint.stringValue="正在核实本册目录…"
+        web.callAsyncJavaScript(CatalogPage.chaoxingJSON,arguments:["dx":dx],in:nil,in:.defaultClient){[weak self] result in
+            guard let self, self.receive != nil else{return}
+            self.loading=false
+            guard self.matches,self.revision==version else {self.hint.stringValue="网页已切换，请返回本册目录后重试。";return}
+            guard let value=(try? result.get()) as? String else {
+                self.hint.stringValue="超星未提供可读的目录数据。请核对登录和本册访问权限。";return
+            }
+            if value=="unlisted" {self.hint.stringValue="该入口显示本书已下架。其他馆藏入口可能不同。";return}
+            if value=="empty" {self.hint.stringValue="超星返回空目录，当前会话没有可用的原生条目。";return}
+            do {self.finish(try NativeDirectory.jsonDirectory(Data(value.utf8),expectedDX:self.dx))}
+            catch {self.hint.stringValue=error.localizedDescription}
+        }
+    }
+    @objc private func cancel(){finish(nil)}
+    func windowShouldClose(_ sender:NSWindow)->Bool {cancel();return false}
+    private func finish(_ text:String?){
+        let action=receive
+        receive=nil
+        web.stopLoading()
+        NativeDialog.dismiss(panel)
+        action?(text)
+    }
+    func stop(){cancel()}
 }

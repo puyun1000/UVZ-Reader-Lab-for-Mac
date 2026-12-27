@@ -495,12 +495,18 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         controller.onImport = { [weak self] text,atEnd in self?.insertRecognizedContents(text,atEnd: atEnd) }
         controller.show(on: window)
     }
-    @discardableResult func insertReferenceContents(_ text:String)->Bool {
+    @discardableResult func insertReferenceContents(_ text:String,firstBodyPage:Int?=nil)->Bool {
         guard !busy,!window.hasDocumentDialog else{return false}
         if !textActive {showContentsTab()}
         guard commitText() else{return false}
+        if let firstBodyPage,!book.usesPDGNumbering {
+            guard (1...book.pages.count).contains(firstBodyPage) else{return false}
+            baseField.integerValue=firstBodyPage
+            basePage=firstBodyPage
+            previewAddressing=PageAddressing(book,base:firstBodyPage)
+        }
         activeCategory=0;categoryPopup.selectItem(at:0);categoryControl.selectedSegment=0;renderText()
-        insertRecognizedContents(text,atEnd:true,sourceName:"在线参考目录")
+        insertRecognizedContents(text,atEnd:true,sourceName:"参考目录")
         return true
     }
     func insertRecognizedContents(_ text: String,atEnd: Bool,sourceName:String = "框选识别结果") {

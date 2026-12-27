@@ -1087,6 +1087,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                     let controller = OnlineReferences(ssid: selectedSSID.isEmpty ? FilenameDraft(book: book).ss : selectedSSID,
                                                       fields: item.proposal?.metadata ?? FilenameDraft(book: book).metadata,
                                                       mode: .bookmarks)
+                    controller.sourceBook=book
                     self.referenceWindow = controller
                     controller.window.title = "补书签 — " + url.lastPathComponent
                     controller.onClosed = { [weak self] in
@@ -1097,7 +1098,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                         guard let self, let controller else { return false }
                         let editor = BookEditor(book: book, allowPageRepair: false)
                         editor.currentPage = currentPage
-                        guard editor.insertReferenceContents(text) else { return false }
+                        guard editor.insertReferenceContents(text,firstBodyPage:controller.firstBodyPage) else { return false }
                         self.bookmarkEditor = editor
                         editor.beforeSave = {
                             guard try BatchNaming.fingerprint(url) == fingerprint else {

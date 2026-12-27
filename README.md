@@ -1,20 +1,17 @@
-# UVZ Reader Lab 0.42.0
+# UVZ Reader Lab 0.42.1
 
 独立实现的原生macOS扫描图书阅读与整理应用。支持UVZ／ZIP、PDZ、EPUB、PDG及PDG文件夹、PDF、DjVu和多页TIFF。适用于Apple芯片Mac、macOS14及以上；当前使用临时签名，未经Apple公证。
 
-0.42.0 移除已不可用的第三方书签服务，改为在浙江图书馆读者授权会话内检索并读取图书目录，作为独立的在线书签获取功能：应用内不设次数配额，从本机图书信息定位详情页，目录先进入可核对草稿，确认保存后才改图书。此前版本的题录检索、浙图快捷登录、页面校对、批量命名、转换与 PDF 编辑功能保留。封面查询随第三方服务一并移除。
+补书签支持在浙图核对同册后尝试读取原生 XML 或文字目录，也能按物理页范围识别本书目录。自动识别结果先进入可核对的编辑草稿。
 
 **历史版本：[版本历史与下载](Docs/VersionHistory.md) · [每次更新记录](CHANGELOG.md) · [全部发行版](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)**。原包、仅源码和仅文字记录分别标明；历史附件长期保留。
 
-## 本版变化
+## 0.42.1 · 2026.12.27
 
-- 在线书签获取不再依赖 wbfan.site：删除原 HTTP 接口、配额与封面查询；改为通过浙江图书馆读者授权会话检索图书并在详情页读取可见目录，纯本地解析，不调用第三方书签接口。
-- 目录条目保留标题、层级与页码，沿用原书签记录到 TAB 层级文本的转换规则；缺失 ISBN／书名、登录失效、验证码、编号不一致或未识别到目录时均有明确提示且不改动图书。
-- 应用内不设置查询次数或频率配额，不显示额度；登录有效期、验证码和站点访问规则仍由浙江图书馆与读秀平台决定，应用不绕过。
-- 新增独立功能分支 `feature/zhejiang-bookmarks-v0.42.0`，版本号 0.42.0（build 56）。
-- 目录分区改用可展开的类型列表，新增类型支持页面定位和目录跳转。
-- 根据 GB/T 12451-2023 实施时间，对符合新版 CIP 时期的大陆图书不再要求联网题录提供主题词，也不自动补入该字段。原有值和人工采用来源值保留。
-- Apple 芯片 Mac，macOS 14 及以上，临时签名，未经 Apple 公证。
+- “补书签”与“在线目录”共用浙图登录。可修改检索书名或 ISBN，按同册编号核对详情。尝试读取页面提供的原生 XML 或文字目录，增加独立的“超星 DX…”目录入口，支持导入 XML、JSON、BookContents.dat 和五段式 TXT。
+- 单本和批量窗口可选择“识别本书目录页…”，填写物理页范围，在本机识别后送入目录草稿。无页面标签的 PDF 可同时指定正文第 1 页所在物理页。
+- 合并扫描书页面类型识别改进，根据相邻印刷页码和版式区分折页、辅文、占号图页和额外插图。冲突位置标记待核对。
+- 原生目录读取为实验功能，实测读秀试读样本未取得原生目录，超星 DX 样本均返回空列表。联网查询不执行 OCR。OCR 结果需核对页码与层级。安装包适用于 Apple 芯片 Mac、macOS 14 及以上，临时签名，未经 Apple 公证。
 
 ## 联网题录
 
@@ -38,7 +35,7 @@
 
 使用macOS自带命令行开发工具运行 `./build.sh`，输出应用包及应用ZIP；运行时无需Python或Homebrew。DjVuLibre许可与对应源码随包提供。
 
-`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.41.0.md)。
+`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.42.1.md)。
 
 图书信息推荐依赖本机OCR和规则，不能替代人工书目核对。单一冲突来源、书法竖排、模糊扫描、多个丛书／ISBN及多卷合订仍可能无法准确分解。批量执行逐本完成，尚不提供执行后整批撤销。
 
@@ -49,4 +46,4 @@
 也感谢网上读书园地的**stronghorse（老马）**开发的系列 Windows 工具：[UnicornViewer、Pdg2Pic、PdgCntEditor、PdgRenamer、PdgThumbViewer](https://www.cnblogs.com/stronghorse/) 等。它们的作者说明帮助本项目理解 PDG 页面分类、目录编辑与阅读导航；具体参考范围见[设计参考记录](ReferenceDesign.md)。本项目沿用独立原生界面，未打包参考应用的可执行程序及界面资源。0.23.0 的 PDZ 容器适配来自阿虚 0.3.11 源码，具体来源见 ThirdParty/Axu。实际改编或随包使用的第三方代码和工具另见[第三方声明](ThirdPartyNotices.txt)。
 
 
-转换工作台流程参考PDG2PDF for Mac。在线目录获取使用应用自身的叶页面解析与浙江图书馆读者授权会话，不使用或复制第三方书签服务的接口、代码及图像资源。封面编号推算采用 [Wenbin Fan 的 DuXiu iid v3 Decoder 代码本](https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS)（CC BY 4.0），保留原始表格，用 Swift 实现离线候选查找。
+转换工作台流程参考PDG2PDF for Mac。在线目录获取使用应用内网页解析与浙江图书馆读者授权会话，不使用或复制第三方书签服务的接口、代码及图像资源。封面编号推算采用 [Wenbin Fan 的 DuXiu iid v3 Decoder 代码本](https://github.com/wbfan95/Duxiu-iid-v3-Decoder-JS)（CC BY 4.0），保留原始表格，用 Swift 实现离线候选查找。

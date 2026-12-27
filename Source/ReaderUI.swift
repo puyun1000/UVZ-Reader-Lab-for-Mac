@@ -72,6 +72,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
         let source=book
         let draft=book.map {FilenameDraft(book:$0)}
         let controller=OnlineReferences(ssid:draft?.ss ?? "",fields:draft?.metadata ?? [:],mode: mode)
+        controller.sourceBook=source
         onlineReferences=controller
         if let source, !source.isPDZ {
             controller.window.title=mode.title+" — "+source.title
@@ -79,7 +80,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
                 guard let self,let controller,self.book === source else{return false}
                 NativeDialog.dismiss(controller.window)
                 if self.editor == nil {self.showBookEditor(info:false)}
-                guard let editor=self.editor,editor.insertReferenceContents(text) else {
+                guard let editor=self.editor,editor.insertReferenceContents(text,firstBodyPage:controller.firstBodyPage) else {
                     controller.show(on:self.window)
                     return false
                 }
