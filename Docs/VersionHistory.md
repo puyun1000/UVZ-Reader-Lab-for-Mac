@@ -8,6 +8,7 @@
 
 | 版本／开发阶段 | 归档状态 | 下载与记录 |
 | --- | --- | --- |
+| 0.42.2 · 2026.12.27 | 安装包、源码及验证记录 | [发行说明](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.2) · [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/tree/v0.42.2) |
 | 0.42.1 · 2026.12.27 | 安装包、源码及验证记录 | [发行说明](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.1) · [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/tree/v0.42.1) |
 | 0.42.0 · 2026.12.26 | WorkBuddy 分支，合入 0.42.1 | [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/commit/9c533428785008a9379ff56f1bf16bc5957baa41) · [原验证记录](Validation-0.42.0.md) |
 | 0.41.1 · 2026.12.23 | 扫描书识别开发记录，合入 0.42.1 | [源码](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/commit/366ef55224bef4350107ffe3b4974501ec7ac615) |

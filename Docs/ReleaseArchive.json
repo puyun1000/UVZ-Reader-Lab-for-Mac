@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.42.2",
+      "status": "original-release",
+      "sourceCommit": "73e5513404b6e1375cffc5c2bf0827a80960f3ea",
+      "releaseId": 499379564,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.2",
+      "publishedAt": "2026-12-27T09:30:58Z",
+      "releaseNotes": "- 页面校对的“编号并排序”允许文前辅文出现在扉页前、版权页后等位置。文前彩插、图版和夹页保留相邻关系，分类独立计数。\n- 自动识别增加编委、资助、献词、出版广告和文前单幅插图线索。结合题注、版面和印刷页码提出待核对建议。\n- 单本与批量命名改进 CIP 出版地、丛书名、跨行主题词和中图法分类号提取。只列分类号的记录不推测主题词。\n\n适用于 Apple 芯片 Mac，macOS 14 或更高版本。临时签名，未经 Apple 公证。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.42.2-macOS-arm64.dmg",
+          "bytes": 18471748,
+          "sha256": "19473aa394679cda22393eb0c1bc0906af52d83aee96706c492b477148606154",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.2/UVZReaderLab-0.42.2-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.42.2-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "0f9a077a1a87a156d844a6ebff5e6eeda118f2e92760101611e8689221c9b132",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.2/UVZReaderLab-0.42.2-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.42.2-verification.json",
+          "bytes": 2061,
+          "sha256": "e3a917f667de381275a3527a618a3a269ad5e73e55fe8378df09f7d417fb9405",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.2/UVZReaderLab-0.42.2-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.42.2.zip",
+          "bytes": 29558851,
+          "sha256": "176978480416ee6c11f950dbece4ac3a93c6131935157d553a80b6fff178c039",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.2/UVZReaderLab-0.42.2.zip"
+        }
+      ]
+    },
+    {
       "version": "0.42.1",
       "status": "original-release",
       "sourceCommit": "c1daf2e6c880c083aa3e6c108129a54f444fdedd",
