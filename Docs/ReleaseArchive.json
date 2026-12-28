@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.42.5",
+      "status": "original-release",
+      "sourceCommit": "55de817a207eff166831a8a5e446f4e4c3722791",
+      "releaseId": 500580580,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.5",
+      "publishedAt": "2026-12-28T08:49:41Z",
+      "releaseNotes": "## 0.42.5 · 2026.12.28\n\n- 修复部分 PdgCntEditor 目录把附录指向封底的问题。仅在没有封底、该组页号全部能唯一对应附录时采用附录目标，保留同页多级书签。\n- 导入 XML 和 JSON 时核对文件内提供的 SS、DX 号，拒绝混册数据。原生 XML 和五段目录导入时检查层级断裂。\n- 本版改进已有目录的读取与核验。按号独立联网获取仍未实现，原工具联动仍需另行配置。\n\n自动检查通过 987 项。支持 Apple 芯片 Mac，macOS 14 或更高版本。临时签名，未经 Apple 公证。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.42.5-macOS-arm64.dmg",
+          "bytes": 18564681,
+          "sha256": "684113a64ec9e9546f26a3b4fcae9c3703e1bac2179080bdba66cadf114857ac",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.5/UVZReaderLab-0.42.5-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.42.5-SHA256SUMS.txt",
+          "bytes": 296,
+          "sha256": "bdb9659a654e89e8414781d2a8874d59b50f596f1cf202562c83d92ded4406fa",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.5/UVZReaderLab-0.42.5-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.42.5-verification.json",
+          "bytes": 2095,
+          "sha256": "3b974fb7546682bf7c5d3250eb7ee94c16c566ad9cd90bf60e9e54125df12fa3",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.5/UVZReaderLab-0.42.5-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.42.5.zip",
+          "bytes": 29638782,
+          "sha256": "1f0cf73cea7021c9baf9b307cbbd8972a7a61b6fcb5efd2b6148178201fcd4f5",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.5/UVZReaderLab-0.42.5.zip"
+        }
+      ]
+    },
+    {
       "version": "0.42.4",
       "status": "original-release",
       "sourceCommit": "3256ae0b894c7f333152174e14a0a24d39dee87c",
