@@ -10,7 +10,7 @@ func emit(_ value: [String: Any]) throws {
 
 let args = CommandLine.arguments
 // Explicit online integration test. Only the selected numeric identifier goes to the adapter.
-if args.count==6,args[1]=="--verify-local-bookmarks",args[5]=="--allow-external-http" {
+if args.count==6,(args[1]=="--verify-local-bookmarks" && args[5]=="--allow-external-http") || args[1]=="--verify-library-bookmarks" {
     _=NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
     Task { @MainActor in
@@ -24,7 +24,7 @@ if args.count==6,args[1]=="--verify-local-bookmarks",args[5]=="--allow-external-
             var added=false
             query.onDirectory={ added=editor.insertReferenceContents($0);return added }
             query.show()
-            query.requestNumber(args[3],args[4])
+            query.requestNumber(args[3],args[4],library:args[1]=="--verify-library-bookmarks" ? URL(fileURLWithPath:args[5]):nil)
             while !query.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
             guard query.adopt.isEnabled else {throw ReaderFailure(query.status.stringValue)}
             query.adoptDirectory()
@@ -437,6 +437,20 @@ if args.count == 2,args[1] == "--online-model-tests" {
     var checks:[String]=[]
     func check(_ yes:Bool,_ label:String) throws {guard yes else {throw ReaderFailure(label)};checks.append(label)}
     do {
+        let sampleIDs=LibraryDirectory.IDs("SS号=12345678\r\nDX號：000000012345")
+        try check(sampleIDs?.matches("DX","000000012345",ss:"12345678",dx:"")==true,"书库保留 DX 前导零")
+        try check(sampleIDs?.matches("SS","12345678",ss:"",dx:"000000012346")==false,"书库拒绝第二书号冲突")
+        try check(LibraryDirectory.IDs("SS号=12345678\nSSID=12345679")==nil,"书库拒绝多册混用")
+        let drives=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:drives,withIntermediateDirectories:false)
+        defer {try? FileManager.default.removeItem(at:drives)}
+        for (k,v) in ["c:":"../drive_c","d:":"/Volumes/UVZ Reader Lab 1.2.3","d::":"/dev/rdisk9s1"] {
+            try FileManager.default.createSymbolicLink(atPath:drives.appendingPathComponent(k).path,withDestinationPath:v)
+        }
+        try NumberDirectory.prepareDrives(drives)
+        try check(try FileManager.default.contentsOfDirectory(atPath:drives.path)==["c:"],"仅清除专用环境安装盘映射")
+        try FileManager.default.createSymbolicLink(atPath:drives.appendingPathComponent("z:").path,withDestinationPath:"/")
+        try check((try? NumberDirectory.prepareDrives(drives))==nil,"拒绝未知盘符")
         let numberSample="卷一\t1\r\n\t章一\t1\r\n\t\t节一\t20\r\n"
         func envelope(_ body:String,_ ticket:String="A",_ status:String="ok")throws->String {
             try NumberDirectory.parse(Data("\(ticket)\nDX\n00000001\n\(status)\n\(body)".utf8),ticket:"A",kind:"DX",number:"00000001")

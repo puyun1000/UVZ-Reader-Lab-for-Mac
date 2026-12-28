@@ -67,4 +67,41 @@ with TemporaryDirectory() as td:
             data=io.BytesIO();im.save(data,'PNG');z.writestr('%06d.pdg'%i,data.getvalue())
     draft=json.loads(subprocess.check_output([exe,'--page-type-preview',extra],timeout=120))
     check(draft['groups'][2:6]==[2,14,10,3],'版权后辅文和独立插图，无目录页 '+str(draft['groups'][:7]))
+    # No publisher labels. The inner title font returns different characters.
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfbase import pdfmetrics
+    pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
+    for jacket in (True,False):
+        book=Path(td)/'示例学术著作.pdf'
+        pdf=canvas.Canvas(str(book),pagesize=(500,720))
+        def leaf(title,n=None):
+            pdf.setFont('STSong-Light',18)
+            pdf.drawCentredString(250,420,title)
+            if n:
+                pdf.setFont('Helvetica',14)
+                pdf.drawCentredString(250,22,str(n))
+            pdf.showPage()
+        if jacket:
+            leaf('示例学术著作 甲乙著')
+            leaf('示列学木著仵 甲乙著 北京')
+            leaf('图书在版编目（CIP）数据')
+        for i in range(1,25):
+            leaf('出版社联系方式 www.example.org 定价：20元' if i==24 else '这是带有连续印刷页码的正文示例',i)
+        if jacket:leaf('示例出版社 www.example.org 价：20.00元定')
+        pdf.save()
+        result=run()
+        if jacket:
+            check(result['groups'][:3]==[0,1,2],'矢量扉页文字层失真，封面仍与扉页分开')
+            check(result['groups'][-1]==7,'矢量封底定价错序，结合联系信息判断')
+            check(result['groups'][3:-1]==[5]*24 and result['numbers'][3:-1]==list(range(1,25)),'矢量正文连续编号')
+            from pypdf import PdfWriter
+            writer=PdfWriter(clone_from=book)
+            writer.add_metadata({'/ReaderLabPageMap':'5,1,28'})
+            book=Path(td)/'全书连续编号.pdf'
+            writer.write(book)
+            serial=run()
+            check(serial['groups']==result['groups'] and serial['numbers']==result['numbers'],
+                  '仅有连续物理页号的 PDF 仍能识别封面、扉页、封底及正文起页')
+        else:
+            check(result['groups']==[5]*24,'首尾均为连续正文，末页含联系方式和定价也不视为封底')
 print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))

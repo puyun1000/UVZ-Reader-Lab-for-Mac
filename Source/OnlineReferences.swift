@@ -71,7 +71,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let baseRow=NSStackView(views:[CenteredTextField(labelWithString:"正文第 1 页所在物理页"),base,NSView()])
         baseRow.isHidden=true
         let controls = NSStackView(views: [numberButton,CenteredTextField(labelWithString:"SS号"), ssid, query, bookmarkButton, portalButton]);controls.spacing=8;controls.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let explanation = CenteredTextField(wrappingLabelWithString: "按号取书签可联动本机外部工具，输入 SS 或 DX 号。书名或 ISBN 用于浙图查询。本机识别无需联网。")
+        let explanation = CenteredTextField(wrappingLabelWithString: "按 SS 或 DX 号查本机书库，或选择原工具联网。书名或 ISBN 用于浙图查询。本机识别无需联网。")
         explanation.font = .systemFont(ofSize:12);explanation.textColor = .secondaryLabelColor
         let scroll=ocrTextScroll(text,editable:true,font:.monospacedSystemFont(ofSize:13,weight:.regular));scroll.borderType = .bezelBorder
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant:240).isActive=true;scroll.setContentHuggingPriority(.init(1),for:.vertical)
@@ -91,10 +91,11 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
     }
     @objc private func lookupNumber() {
         guard task==nil else{return}
-        guard NumberDirectory.installed else {status.stringValue=NumberDirectory.missing;return}
+        let key="BookmarkLibraryFolder"
+        let saved=UserDefaults.standard.url(forKey:key)
         let alert=NSAlert()
-        alert.messageText="用《自动解压合成PDF》5.3.2 查询书签"
-        alert.informativeText="将启动本机 Windows 工具。Reader Lab 仅传入所选书号，不发送图书或账号。原工具会访问第三方服务，部分通信使用明文 HTTP。请确认有权使用并核对册次。"
+        alert.messageText="按号取书签"
+        alert.informativeText="本机查找同册其他 UVZ、ZIP 内的原生目录，包含子文件夹。查不到时不会自动联网。\n书库："+(saved?.path ?? "首次查询时选择文件夹")
             + (text.string.isEmpty ? "" : "\n成功后将替换当前预览文字，请先复制需要保留的内容。")
         let choice=NSSegmentedControl(labels:["SS 号","DX 号"],trackingMode:.selectOne,target:self,action:#selector(selectKind(_:)))
         choice.selectedSegment=ssid.stringValue.isEmpty && !knownDX.isEmpty ? 1:0
@@ -102,14 +103,61 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let row=NSStackView(views:[choice,numberField])
         row.frame=NSRect(x:0,y:0,width:330,height:30)
         alert.accessoryView=row
-        alert.addButton(withTitle:"启动并查询");alert.addButton(withTitle:"取消")
-        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        alert.addButton(withTitle:saved==nil ? "选择书库并查找…":"查本机书库")
+        alert.addButton(withTitle:"取消")
+        alert.addButton(withTitle:"原工具联网…")
+        if saved != nil {alert.addButton(withTitle:"更换书库…")}
+        let response=alert.runModal()
+        guard response != .alertSecondButtonReturn,response.rawValue>=1000 else{return}
         let kind=choice.selectedSegment==0 ? "SS":"DX"
         let value=numberField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         do {try NumberDirectory.validate(kind,value)} catch {status.stringValue=error.localizedDescription;return}
-        requestNumber(kind,value)
+        if response == .alertThirdButtonReturn {
+            guard NumberDirectory.installed else {status.stringValue=NumberDirectory.missing;return}
+            let consent=NSAlert()
+            consent.messageText="用《自动解压合成PDF》5.3.2 查询书签"
+            consent.informativeText="将启动本机 Windows 工具。Reader Lab 仅传入所选书号，不发送图书或账号。原工具会访问第三方服务，部分通信使用明文 HTTP。请确认有权使用并核对册次。"
+            consent.addButton(withTitle:"启动并查询");consent.addButton(withTitle:"取消")
+            if consent.runModal() == .alertFirstButtonReturn {requestNumber(kind,value)}
+        } else if let saved,response == .alertFirstButtonReturn {
+            requestNumber(kind,value,library:saved)
+        } else {
+            let panel=NSOpenPanel()
+            panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.directoryURL=saved
+            panel.prompt="选择并查找"
+            guard panel.runModal() == .OK,let folder=panel.url else{return}
+            UserDefaults.standard.set(folder,forKey:key)
+            requestNumber(kind,value,library:folder)
+        }
     }
-    func requestNumber(_ kind:String,_ value:String) {
+    @MainActor private func fromLibrary(_ folder:URL,kind:String,value:String) async throws {
+        let ss=sourceSSID,dx=knownDX,exclude=sourceBook?.url
+        let work=Task.detached(priority:.userInitiated) {
+            try LibraryDirectory.find(folder,kind:kind,number:value,ss:ss,dx:dx,excluding:exclude)
+        }
+        let result=try await withTaskCancellationHandler(operation:{try await work.value},onCancel:{work.cancel()})
+        guard !closed,!Task.isCancelled else{return}
+        guard var match=result.candidates.first else {
+            throw ReaderFailure("未找到同册目录。查过 \(result.scanned) 个其他压缩包，\(result.conflicts) 个书号冲突，\(result.skipped) 个读取失败。可更换书库。")
+        }
+        if result.candidates.count>1 {
+            let alert=NSAlert(),list=NSPopUpButton(frame:NSRect(x:0,y:0,width:440,height:28))
+            alert.messageText="选择同册目录来源"
+            for (i,item) in result.candidates.enumerated() {
+                let name=item.url.path.hasPrefix(folder.path) ? String(item.url.path.dropFirst(folder.path.count)):item.url.path
+                list.addItem(withTitle:"\(i+1) · "+name)
+            }
+            alert.accessoryView=list;alert.addButton(withTitle:"预览");alert.addButton(withTitle:"取消")
+            guard alert.runModal() == .alertFirstButtonReturn else {status.stringValue="已取消选择。";return}
+            match=result.candidates[list.indexOfSelectedItem]
+        }
+        let chosen=match
+        let content=try await Task.detached(priority:.userInitiated){try LibraryDirectory.load(chosen)}.value
+        guard !closed,!Task.isCancelled else{return}
+        receiveDirectory(content,ssid:kind=="SS" ? value:ss)
+        status.stringValue="本机书库 · \(content.split(separator:"\n").count) 条，请核对册次、层级和跳页。来源："+chosen.url.lastPathComponent
+    }
+    func requestNumber(_ kind:String,_ value:String,library:URL?=nil) {
         guard !closed,task==nil else{return}
         let expected=kind=="SS" ? sourceSSID:knownDX
         guard expected.isEmpty || expected==value else {
@@ -118,12 +166,13 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         directorySSID=nil;adopt.isEnabled=false
         bookmarkButton.isEnabled=false;portalButton.isEnabled=false;localButton.isEnabled=false
         text.isEditable=false;ssid.isEnabled=false;query.isEnabled=false
-        status.stringValue="正在联动原工具查询 \(kind) \(value)… 关闭本窗口可取消。"
+        status.stringValue=library != nil ? "正在查找本机同册目录… 关闭本窗口可取消。":"正在联动原工具查询 \(kind) \(value)… 关闭本窗口可取消。"
         task=Task { @MainActor [weak self] in
             guard let self,!closed else{return}
             defer {finish()}
-            let work=Task.detached(priority:.userInitiated) { try NumberDirectory.fetch(kind,value) }
             do {
+                if let library {try await fromLibrary(library,kind:kind,value:value);return}
+                let work=Task.detached(priority:.userInitiated) { try NumberDirectory.fetch(kind,value) }
                 let result=try await withTaskCancellationHandler(operation:{try await work.value},onCancel:{work.cancel()})
                 guard !closed,!Task.isCancelled else{return}
                 receiveDirectory(result,ssid:kind=="SS" ? value:sourceSSID)

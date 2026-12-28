@@ -64,6 +64,8 @@ enum NumberDirectory {
 (allow file-read* (subpath (param "ROOT")) (regex #"^/private/tmp/\.wine-"))
 (deny file-write*)
 (allow file-write* (subpath (param "PREFIX")) (subpath (param "HOME")) (subpath (param "CACHE")) (subpath "/dev") (regex #"^/private/tmp/\.wine-"))
+(deny file-write* (subpath (param "DRIVES")))
+(deny file-read* file-write* (regex #"^/dev/r?disk[0-9]"))
 (deny network*)
 (allow network* (local unix-socket) (remote unix-socket))
 (allow network-outbound (remote tcp "*:80") (remote tcp "*:443"))
@@ -71,15 +73,34 @@ enum NumberDirectory {
 (allow network-outbound (remote tcp "*:6099"))
 (allow network-outbound (remote tcp "*:8068"))
 """#
+    // Wine may recreate a drive pair while the Reader Lab installer is mounted.
+    // Only unlink that pair in our own prefix. Never follow or unmount its targets.
+    static func prepareDrives(_ folder:URL) throws {
+        let fm=FileManager.default
+        let bad=ReaderFailure("专用 Wine 环境存在未知盘符或 C 盘设置异常。请核对盘符，或改用本机书库查询。")
+        guard (try? folder.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink)==false else {throw bad}
+        func target(_ name:String)->String? {
+            try? fm.destinationOfSymbolicLink(atPath:folder.appendingPathComponent(name).path)
+        }
+        let names=Set(try fm.contentsOfDirectory(atPath:folder.path))
+        guard target("c:")=="../drive_c",names.contains("c:") else {throw bad}
+        let extra=names.subtracting(["c:"])
+        if extra.isEmpty {return}
+        guard let drive=extra.first(where:{$0.range(of:#"^[d-y]:$"#,options:.regularExpression) != nil}),
+              extra==[drive,drive+":"],
+              let volume=target(drive),volume.range(of:#"\A/Volumes/UVZ Reader Lab [0-9]+\.[0-9]+\.[0-9]+(?: [0-9]+)?\z"#,options:.regularExpression) != nil,
+              let device=target(drive+":"),device.range(of:#"\A/dev/rdisk[0-9]+(?:s[0-9]+)*\z"#,options:.regularExpression) != nil else {throw bad}
+        for name in [drive+":",drive] {
+            guard unlink(folder.appendingPathComponent(name).path)==0 else {throw bad}
+        }
+        guard try fm.contentsOfDirectory(atPath:folder.path)==["c:"],target("c:")=="../drive_c" else {throw bad}
+    }
+
     static func fetch(_ kind:String,_ number:String) throws -> String {
         try validate(kind,number)
         guard installed else {throw ReaderFailure(missing)}
         let fm=FileManager.default
         let prefix=root.appendingPathComponent("prefix")
-        guard try fm.contentsOfDirectory(atPath:prefix.appendingPathComponent("dosdevices").path)==["c:"],
-              try fm.destinationOfSymbolicLink(atPath:prefix.appendingPathComponent("dosdevices/c:").path)=="../drive_c" else {
-            throw ReaderFailure("请使用仅映射独立 C 盘的专用 Wine 环境。")
-        }
         let original=try Data(contentsOf:folder.appendingPathComponent("app/自动解压合成PDF.exe"))
         guard SHA256.hash(data:original).map({String(format:"%02x",$0)}).joined()=="97503c5142a2cdddf8d01beba853b27748b8fe5e99536bbd51868835e20ccda8" else {
             throw ReaderFailure("原工具与已验证的 5.3.2 版本不同，已停止联动。")
@@ -88,6 +109,8 @@ enum NumberDirectory {
         guard lock>=0 else {throw ReaderFailure(missing)}
         defer { close(lock) }
         guard flock(lock,LOCK_EX|LOCK_NB)==0 else {throw ReaderFailure("另一次按号查询尚未结束，请稍后再试。")}
+        let drives=prefix.appendingPathComponent("dosdevices")
+        try prepareDrives(drives)
         let ticket=UUID().uuidString.replacingOccurrences(of:"-",with:"")
         let path=folder.appendingPathComponent(ticket+".txt")
         defer {
@@ -101,7 +124,7 @@ enum NumberDirectory {
         p.environment=["HOME":home,"CFFIXED_USER_HOME":home,"PATH":bin.path+":/usr/bin:/bin:/usr/sbin:/sbin",
                        "TMPDIR":cache+"/","LANG":"zh_CN.UTF-8","LC_ALL":"zh_CN.UTF-8","USER":"test","LOGNAME":"test",
                        "WINEPREFIX":prefix.path,"WINEDEBUG":"-all","WINEDLLOVERRIDES":"winemenubuilder.exe=d;mshtml=d;mscoree=n"]
-        let params=["ROOT":root.path,"HOME":home,"PREFIX":prefix.path,"CACHE":cache,"USERHOME":fm.homeDirectoryForCurrentUser.path,
+        let params=["DRIVES":drives.path,"ROOT":root.path,"HOME":home,"PREFIX":prefix.path,"CACHE":cache,"USERHOME":fm.homeDirectoryForCurrentUser.path,
                     "PARENT":root.deletingLastPathComponent().path,"SUPPORT":root.deletingLastPathComponent().deletingLastPathComponent().path,
                     "LIB":fm.homeDirectoryForCurrentUser.appendingPathComponent("Library").path]
         p.arguments=params.flatMap { ["-D",$0.key+"="+$0.value] } + ["-p",profile,bin.appendingPathComponent("wine").path,
