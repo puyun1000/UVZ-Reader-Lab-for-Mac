@@ -9,6 +9,54 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+// Read-only source and correction tests. No automatic service discovery.
+if args.count==7 && args[1]=="--verify-bookmark-store" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        do {
+            let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+            let draft=FilenameDraft(book:book)
+            let panel=OnlineReferences(ssid:draft.ss,fields:draft.metadata,mode:.bookmarks)
+            panel.sourceBook=book
+            let editor=BookEditor(book:book)
+            panel.onDirectory={editor.insertReferenceContents($0)}
+            let remote=args[5].hasPrefix("http://") || args[5].hasPrefix("https://")
+            panel.requestStore(args[3],args[4],db:remote ? nil:URL(fileURLWithPath:args[5]),map:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),server:remote ? args[5]:nil)
+            while !panel.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
+            guard panel.adopt.isEnabled else {throw ReaderFailure(panel.status.stringValue)}
+            let before=panel.text.string
+            let check=try BookmarkReview(before,book:book)
+            let delta=check.suggestion ?? 0
+            if delta != 0 {
+                try panel.applyShift(delta,confirm:false)
+                panel.restore()
+                guard before==panel.text.string else {throw ReaderFailure("还原失败")}
+                try panel.applyShift(delta,confirm:false)
+            }
+            panel.adoptDirectory()
+            guard editor.textView.string.hasSuffix(panel.text.string) else {throw ReaderFailure("未添加到草稿。")}
+            let rows=try ContentsTextCodec.chapters(panel.text.string,book:book)
+            try emit(["count":rows.count,"ss":panel.ssid.stringValue,"offset":delta,"pages":rows.map(\.page),"levels":rows.map(\.level)])
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    NSApp.run()
+}
+if args.count==5 && args[1]=="--verify-bookmark-shift" {
+    do {
+        let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+        let source=try String(contentsOfFile:args[3],encoding:.utf8)
+        let review=try BookmarkReview(source,book:book)
+        let delta:Int
+        if args[4]=="probe" {delta=try review.probe().0}
+        else if let n=Int(args[4]) {delta=n}
+        else {throw ReaderFailure("请输入偏移量。")}
+        let text=try review.shifted(by:delta)
+        try emit(["offset":delta,"suggested":review.suggestion as Any? ?? NSNull(),"text":text])
+        exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
 // Explicit online integration test. Only the selected numeric identifier goes to the adapter.
 if args.count==6,(args[1]=="--verify-local-bookmarks" && args[5]=="--allow-external-http") || args[1]=="--verify-library-bookmarks" {
     _=NSApplication.shared

@@ -1,0 +1,85 @@
+"""Offline integration tests for the native data source and draft corrections."""
+import hashlib,io,json,sqlite3,subprocess,tempfile,threading,zipfile
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from pathlib import Path
+from PIL import Image
+exe=Path(__file__).resolve().parents[1]/'UVZ Reader Lab.app/Contents/MacOS/UVZReaderLab'
+checks=[]
+def verify(cond,name):
+    assert cond,name
+    checks.append(name)
+def run(*args,fail=False):
+    p=subprocess.run([exe,*map(str,args)],text=True,capture_output=True,timeout=40)
+    if fail:
+        assert p.returncode!=0,p.stdout[:120]
+        return p.stderr
+    assert p.returncode==0,p.stderr
+    return json.loads(p.stdout)
+with tempfile.TemporaryDirectory() as tmp:
+    d=Path(tmp); book=d/'test.uvz'; db=d/'书 签.db';mapping=d/'m.csv';source=d/'shift.txt'
+    img=io.BytesIO();Image.new('RGB',(60,90),'white').save(img,format='PNG')
+    ss='12345678';dx='000000123456'
+    payload=json.dumps([dict(c='第一章',p=1),dict(c='\t同页节',p='1'),dict(c='第二章',p=2),dict(c='第三章',p=3)])
+    with zipfile.ZipFile(book,'w') as z:
+        for name in ['cov001','fow001','000001','000002','000003','000004','att001','bac001']:
+            z.writestr(name+'.pdg',img.getvalue())
+        z.writestr('BookContents.dat','第一章|01|3|0|6\n第二章|02|4|0|6\n第三章|03|1|0|7')
+        z.writestr('BookInfo.dat','书名=测试书')
+    initial=hashlib.sha256(book.read_bytes()).digest()
+    def store(kind='SS',value=ss,path=db,cross='-',fail=False):
+        return run('--verify-bookmark-store',book,kind,value,path,cross,fail=fail)
+    def reset(stmt,rows):
+        if db.exists():db.unlink()
+        with sqlite3.connect(db) as con:
+            con.execute(stmt)
+            con.executemany('insert into 读秀书签 values ('+','.join('?'*len(rows[0]))+')',rows)
+        con.close()
+    schema='create table 读秀书签(ssid integer,marklist text)'
+    reset(schema,[(ss,payload)])
+    before=db.read_bytes()
+    r=store()
+    verify(r['pages']==[5,5,6,7] and r['levels']==[0,1,0,0] and r['offset']==2,'本机 SS 读取、同页父子、跨入附录、还原再应用到草稿')
+    verify(db.read_bytes()==before and not list(d.glob('*.db-*')),'只读且未建日志')
+    verify('SS' in store('DX',dx,fail=True),'缺 DX 来源不擅自猜号')
+    mapping.write_bytes(b'\xef\xbb\xbf'+(ss+','+dx+',title\r\n').encode())
+    verify(store('DX',dx,db,mapping)['ss']==ss,'DX 前导零与带 BOM 对照表')
+    mapping.write_text(ss+'\t'+dx+'\n22345678\t'+dx)
+    verify('多个' in store('DX',dx,db,mapping,True),'对照表一号多册')
+    reset('create table 读秀书签(ssid text,dxid text,marklist text)',[(ss,dx,payload)])
+    verify(store('DX',dx)['ss']==ss,'本库 DX 查询')
+    verify('没有匹配' in store('SS','87654321',fail=True),'未命中不复用旧结果')
+    reset(schema,[(ss,payload),(ss,payload)])
+    verify('多条' in store(fail=True),'拒绝多条同号记录')
+    for data,error,name in [('[]','空目录','空结果'),('bad','c、p','异常响应'),
+        ('[{"c":"标题","p":1,"ssid":"22222222"}]','SS','异册'),('[{"c":"标题","p":1,"level":2}]','层级','断级')]:
+        reset(schema,[(ss,data)])
+        verify(error in store(fail=True),'拒绝'+name)
+    source.write_text('引言\tfow1\n第一章\t1\n\t小节\t@4\n第二章\t2\n分组\n第三章\t3\n尾\tatt1')
+    a=run('--verify-bookmark-shift',book,source,'2')
+    verify(a['suggested']==2 and a['text']=='引言\tfow1\n第一章\t3\n\t小节\t@4\n第二章\t4\n分组\n第三章\tatt1\n尾\tatt1','保留分组、显式定位及附属页')
+    verify('范围' in run('--verify-bookmark-shift',book,source,'4',fail=True),'越界整体拒绝')
+    source.write_text('第一章\t1\n第二章\t2\n第三章\t4')
+    verify(run('--verify-bookmark-shift',book,source,'-1')['suggested'] is None,'分段偏移不推荐统一修正')
+    source.write_text('第一章\t1\n第二章\t2')
+    verify(run('--verify-bookmark-shift',book,source,'1')['suggested'] is None,'两个同名项证据不足')
+    class Handler(BaseHTTPRequestHandler):
+        log_message=lambda *_:None
+        def do_GET(self):
+            self.server.paths.append(self.path)
+            self.send_response(self.server.response)
+            if self.server.response==302:self.send_header('Location','/elsewhere')
+            self.end_headers()
+            self.wfile.write(payload.encode())
+    with ThreadingHTTPServer(('127.0.0.1',0),Handler) as http:
+        http.paths=[];http.response=200
+        threading.Thread(target=http.serve_forever,daemon=True).start()
+        url='http://127.0.0.1:'+str(http.server_port)
+        mapping.write_text(ss+','+dx)
+        verify(store(path=url)==r and store('DX',dx,url+'/bookmark',mapping)==r,'本机 HTTP 两种输入与 SQLite 结果相同')
+        for code,error in [(302,'跳转'),(403,'授权'),(404,'未找到'),(503,'暂不可用')]:
+            http.response=code
+            verify(error in store(path=url,fail=True),'正确处理 HTTP '+str(code))
+        http.shutdown()
+        verify(http.paths==['/bookmark/'+ss]*6,'请求仅含 SS，未跟随重定向')
+    verify(hashlib.sha256(book.read_bytes()).digest()==initial,'原书未改动')
+print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))
