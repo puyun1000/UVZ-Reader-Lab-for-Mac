@@ -42,7 +42,7 @@ enum PageInspection {
         return result
     }
     static func targets(_ book: BookArchive) -> [InspectionTarget] {
-        guard let raw = try? book.contentsData(), let text = try? BookArchive.contentsText(raw) else { return [] }
+        guard let raw = try? book.contentsData(), let text = try? BookArchive.contentsText(raw, pages: book.pages) else { return [] }
         let map = PageAddressing(book)
         return text.components(separatedBy:.newlines).compactMap { line in
             let fields = line.components(separatedBy:"|")

@@ -466,7 +466,7 @@ final class BookArchive {
     }
 
     static func parseContents(_ raw: Data, pages: [BookPage], retainUnmatched: Bool = true) throws -> ([BookChapter], String?, Bool) {
-        let text = try contentsText(raw)
+        let text = try contentsText(raw, pages: pages)
         var pageIndices: [DATPageTarget: [Int]] = [:]
         for (index, page) in pages.enumerated() {
             let target = DATPageTarget(type: page.key.group + 1, number: page.number)
@@ -504,7 +504,32 @@ final class BookArchive {
         return (result, notices.isEmpty ? nil : notices.joined(separator: " "), ignored > 0)
     }
 
-    static func contentsText(_ raw: Data) throws -> String {
+    // Certain PdgCntEditor archives assign 8 to att instead of the Reader Lab
+    // back-cover code. Resolve the entire set together, never guess per row.
+    static func appendixContents(_ raw: Data, text: String, pages: [BookPage]) -> String? {
+        guard raw.count > 40, raw.starts(with: Data("SSCNTS".utf8)),
+              raw[12..<32].elementsEqual("Made by PdgCntEditor".utf8),
+              !pages.contains(where: { $0.key.group == 7 }) else { return nil }
+        var counts = [Int:Int]()
+        for page in pages where page.key.group == 6 { counts[page.number, default: 0] += 1 }
+        guard !counts.isEmpty else { return nil }
+        var rows = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        var changed = false
+        for i in rows.indices where !rows[i].trimmingCharacters(in: .whitespaces).isEmpty {
+            var fields = rows[i].components(separatedBy: "|")
+            guard fields.count >= 5, let type = Int(fields[4].trimmingCharacters(in: .whitespaces)),
+                  let number = Int(fields[2].trimmingCharacters(in: .whitespaces)) else { return nil }
+            guard type == 8 else { continue }
+            guard number > 0, counts[number] == 1 else { return nil }
+            fields[4] = "7"
+            rows[i] = fields.joined(separator: "|")
+            changed = true
+        }
+        return changed ? rows.joined(separator: "\n") : nil
+    }
+
+    static func contentsText(_ raw: Data, pages: [BookPage] = []) throws -> String {
         var textData = raw
         if raw.starts(with: Data("SSCNTS".utf8)) {
             guard raw.count > 40 else { throw ReaderFailure("电子目录压缩头被截断。") }
@@ -526,7 +551,7 @@ final class BookArchive {
             textData = output
         }
         guard let text = legacyText(textData) else { throw ReaderFailure("无法识别电子目录文字编码。") }
-        return text
+        return appendixContents(raw, text: text, pages: pages) ?? text
     }
 
     static func readDirectory(_ data: Data) throws -> [ArchiveEntry] {
@@ -1113,13 +1138,14 @@ extension BookArchive {
     }
     private func correctedContents(_ plan: PageCorrectionPlan) throws -> Data? {
         guard let data = try contentsData() else { return nil }
-        let text = try Self.contentsText(data)
+        let original = try Self.contentsText(data)
+        let text = Self.appendixContents(data, text: original, pages: pages) ?? original
         var firstKeys: [String:PageKey] = [:]
         for index in pages.indices {
             let old = pages[index], id = "\(old.key.group):\(old.number)"
             if firstKeys[id] == nil { firstKeys[id] = plan.keys[index] }
         }
-        var changed = false
+        var changed = text != original
         let lines = text.components(separatedBy:"\n").map { line -> String in
             let cr = line.hasSuffix("\r"), value = cr ? String(line.dropLast()) : line
             var fields = value.components(separatedBy:"|")

@@ -85,6 +85,33 @@ def main():
         passed.append('保存保留原失配页号并拒绝新失配页号，原件不被部分替换')
 
         editor_header = b'SSCNTS' + bytes(6) + b'Made by PdgCntEditor' + bytes(8)
+        appendix = root / 'appendix.uvz'
+        appendix_rows = '附录|01|1|0|8|\r\n年表|0101|1|0|8|\r\n后记|0102|2|0|8|\r\n'.encode('gb18030')
+        def inspect_appendix(header=editor_header, extra=(), missing=False):
+            pages = ['000001','att001'] + ([] if missing else ['att002']) + list(extra)
+            toc = header + zlib.compress(appendix_rows) if header else appendix_rows
+            write(appendix, [(name+'.pdg',PNG) for name in pages]+[('BookContents.dat',toc)])
+            before = appendix.read_bytes()
+            code,out,err=run(appendix)
+            assert not code and before==appendix.read_bytes(),err
+            return json.loads(out)
+        for label,kwargs in [('无编辑器头',dict(header=b'')),('普通压缩头',dict(header=b'SSCNTS'+bytes(34))),
+                             ('附录缺号',dict(missing=True)),('附录重号',dict(extra=['att0001']))]:
+            assert inspect_appendix(**kwargs)['unresolvedTargets']==['bac1','bac1','bac2']
+            passed.append(label+'不推断类型码 8')
+        for back in ['cov002','bac002']:
+            report8=inspect_appendix(extra=[back])
+            assert report8['unresolvedTargets']==['bac1','bac1',None] and report8['chapters'][2]['page']==4
+            passed.append(back+' 存在时保持整组封底语义')
+        report8=inspect_appendix()
+        assert [(r['level'],r['page']) for r in report8['chapters']]==[(0,2),(1,2),(1,3)]
+        passed.append('PdgCntEditor 附录同页父子与第二个目标均唯一定位')
+        plan=root/'appendix-move.json'
+        plan.write_text(json.dumps([dict(page=2,group=6,number=3)]))
+        subprocess.run([str(EXECUTABLE),'--correct-pages',appendix,plan],check=True,capture_output=True)
+        report8=json.loads(run(appendix)[1])
+        assert not any(report8['unresolvedTargets']) and [r['page'] for r in report8['chapters']]==[3,3,2]
+        passed.append('附录重新编号后父子目标同步，其他附录目标不变')
         source_text = contents_text.replace('\r\n', '|\r\n').encode('gb18030')
         stream = zlib.compress(source_text)
         payload = [('000001.pdg', PNG), ('000002.pdg', PNG), ('BookInfo.dat', b'SS=12345678')]

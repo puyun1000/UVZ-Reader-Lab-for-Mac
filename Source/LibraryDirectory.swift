@@ -46,7 +46,7 @@ enum LibraryDirectory {
     private static let cache:NSCache<NSString,Cached> = {
         let c=NSCache<NSString,Cached>();c.countLimit=20000;return c
     }()
-    private static func read(_ url:URL,expected:IDs?=nil) throws -> (IDs,String?)? {
+    private static func read(_ url:URL,expected:IDs?=nil,pages:[BookPage]=[]) throws -> (IDs,String?)? {
         let bytes=try Data(contentsOf:url,options:.alwaysMapped)
         var info:ArchiveEntry?,toc:ArchiveEntry?
         func path(_ entry:ArchiveEntry)->NSString {entry.name.replacingOccurrences(of:"\\",with:"/") as NSString}
@@ -65,10 +65,10 @@ enum LibraryDirectory {
               let text=BookArchive.legacyText(try BookArchive.read(info,from:bytes)),let ids=IDs(text) else {return nil}
         guard let expected else {return (ids,nil)}
         guard ids==expected else {return nil}
-        return (ids,try NativeDirectory.parse(BookArchive.read(toc,from:bytes),xml:false))
+        return (ids,try NativeDirectory.parse(BookArchive.read(toc,from:bytes),xml:false,pages:pages))
     }
-    static func load(_ match:Match) throws -> String {
-        guard let text=try read(match.url,expected:match.ids)?.1 else {throw ReaderFailure("来源书号或目录已变化，请重新查询。")}
+    static func load(_ match:Match,pages:[BookPage]=[]) throws -> String {
+        guard let text=try read(match.url,expected:match.ids,pages:pages)?.1 else {throw ReaderFailure("来源书号或目录已变化，请重新查询。")}
         return text
     }
     static func find(_ folder:URL,kind:String,number:String,ss:String,dx:String,excluding:URL?=nil) throws -> Search {

@@ -354,7 +354,8 @@ struct PageSequence {
         let names=book.entries.filter{!omit.contains($0.name)}.map{renames[$0.name] ?? $0.name}+Array(extra.keys)
         guard Set(names.map{$0.lowercased()}).count==names.count else {throw ReaderFailure("修改后的页面与已有成员重名。")}
         if let data=try book.contentsData(),let name=names.first(where:{$0.lowercased()==(prefix+"bookcontents.dat").lowercased()}) {
-            let raw=try BookArchive.contentsText(data)
+            let original=try BookArchive.contentsText(data)
+            let raw=BookArchive.appendixContents(data,text:original,pages:book.pages) ?? original
             var index=0
             let mapped=raw.components(separatedBy:"\n").map { line -> String in
                 guard !line.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,index<anchors.count else {return line}
@@ -365,7 +366,7 @@ struct PageSequence {
                 fields[2]=String(key.number);fields[4]=String(key.group+1)+cr
                 return fields.joined(separator:"|")
             }.joined(separator:"\n")
-            if raw != mapped {replace[name]=Data(mapped.utf8)}
+            if original != mapped {replace[name]=Data(mapped.utf8)}
         }
         FileManager.default.createFile(atPath:target.path,contents:nil)
         let stream=try FileHandle(forWritingTo:target);defer{try? stream.close()}

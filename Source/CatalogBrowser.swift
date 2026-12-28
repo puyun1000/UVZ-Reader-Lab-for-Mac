@@ -894,7 +894,7 @@ extension CatalogBrowser {
         let verified = !pageSS.isEmpty || (targetIsCurrent && dx==localDX) ||
             (matched[0].values["SS号"]==target && !matched[0].inferredSS)
         if verified {
-            if let xml=try await nativeTree(id:id) {
+            if let xml=try await nativeTree(id:id,ss:target,dx:dx) {
                 return ZhejiangDirectoryResult(ssid:target,rows:[],text:xml,note:"已读取原生 XML 目录，请核对页号和层级。")
             }
             try validate(id)
@@ -934,7 +934,7 @@ extension CatalogBrowser {
             guard version==committed else {continue}
             recognized=true
             if state=="tree" {
-                if let xml=try await nativeTree(id:id) {
+                if let xml=try await nativeTree(id:id,ss:target,dx:dx) {
                     return ZhejiangDirectoryResult(ssid:target,rows:[],text:xml,note:"已核对同册 SS、DX 号并读取阅读器原生 XML 目录。")
                 }
                 throw ReaderFailure("阅读器的目录链接在本次授权会话中不可用。可导入已取得的 XML 或 BookContents.dat。")
@@ -944,14 +944,14 @@ extension CatalogBrowser {
         throw ReaderFailure(recognized ? "本册阅读器未提供可读取的原生目录树。可导入目录文件，或单独识别本书目录页。" : "未能核实阅读器与当前图书的对应关系。请检查登录与书号。")
     }
 
-    @MainActor private func nativeTree(id:Int) async throws ->String? {
+    @MainActor private func nativeTree(id:Int,ss:String,dx:String) async throws ->String? {
         try validate(id)
         let version=committed
         guard isBook,let encoded=await runScript(CatalogPage.catalogXML,[:]) as? String,
               let data=Data(base64Encoded:encoded) else {return nil}
         try validate(id)
         guard version==committed else {throw CancellationError()}
-        return try NativeDirectory.parse(data,xml:true)
+        return try NativeDirectory.parse(data,xml:true,expectedSS:ss,expectedDX:dx)
     }
 }
 

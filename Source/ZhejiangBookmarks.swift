@@ -79,19 +79,43 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
     private var invalid=false
     private var depth=0
     private var ids=Set<String>()
+    private var parents=[String]()
+    private var identity=Identity()
+    private var identityFailure:Error?
+
+    // A missing identifier leaves the file subject to manual verification.
+    // Once an identifier occurs, later rows and aliases must agree with it.
+    private struct Identity {
+        var ss="",dx=""
+        mutating func check(_ fields:[String:Any]) throws {
+            for (name,raw) in fields {
+                let key=name.lowercased()
+                let isSS=key=="ssid" || key=="ssnumber"
+                guard isSS || key=="dxid" || key=="dxnumber" else {continue}
+                let kind=isSS ? "SS":"DX"
+                let value:String
+                if let text=raw as? String {value=text.trimmingCharacters(in:.whitespaces)}
+                else if isSS,let n=raw as? Int {value=String(n)}
+                else {throw ReaderFailure("目录中的 "+kind+" 号格式不完整，请核对原始书号。")}
+                try NumberDirectory.validate(kind,value)
+                let expected=isSS ? ss:dx
+                guard expected.isEmpty || expected==value else {
+                    throw ReaderFailure("目录中的 "+kind+" 号与本书或其他目录项不一致，未导入。")
+                }
+                if isSS {ss=value} else {dx=value}
+            }
+        }
+    }
 
     // A chapter range is a printed page interval, not a pair of physical pages.
-    static func jsonDirectory(_ bytes:Data,expectedDX:String?=nil)throws->String {
+    static func jsonDirectory(_ bytes:Data,expectedDX:String?=nil,expectedSS:String="")throws->String {
         let invalid=ReaderFailure("没有取得完整的超星 JSON 目录，请检查登录、书号及目录格式。")
         guard bytes.count<=2_097_152,
               let rows=(try? JSONSerialization.jsonObject(with:bytes)) as? [[String:Any]],
               (1...10000).contains(rows.count) else {throw invalid}
+        var identity=Identity(ss:expectedSS,dx:expectedDX ?? "")
         return try rows.map { row in
-            if let expectedDX {
-                for key in ["dxid","dxNumber","dxId"] where row[key] != nil {
-                    guard row[key] as? String == expectedDX else {throw ReaderFailure("返回的目录属于其他 DX 号。")}
-                }
-            }
+            try identity.check(row)
             guard let title=row["content"] as? String,let raw=row["page"] as? String else {throw invalid}
             let range=raw.components(separatedBy:"-").map{$0.trimmingCharacters(in:.whitespaces)}
             guard range.count<=2,range.allSatisfy({RecordIDs.digits($0,1...5)}),
@@ -100,26 +124,35 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
         }.joined(separator:"\n")
     }
 
-    static func parse(_ bytes:Data,xml:Bool) throws -> String {
+    static func parse(_ bytes:Data,xml:Bool,pages:[BookPage]=[],expectedSS:String="",expectedDX:String="") throws -> String {
         guard bytes.count<=2_097_152 else {throw ReaderFailure("目录超过 2 MB，请先核对来源。")}
         if !xml {
-            let rows=try BookArchive.contentsText(bytes).replacingOccurrences(of:"\u{feff}",with:"").components(separatedBy:.newlines).filter{!$0.trimmingCharacters(in:.whitespaces).isEmpty}
+            let rows=try BookArchive.contentsText(bytes,pages:pages).replacingOccurrences(of:"\u{feff}",with:"").components(separatedBy:.newlines).filter{!$0.trimmingCharacters(in:.whitespaces).isEmpty}
             guard !rows.isEmpty,rows.count<=10000 else {throw ReaderFailure("电子目录为空或超过一万条。")}
+            var previous = -1
             return try rows.map { line -> String in
                 let fields=line.components(separatedBy:"|")
                 guard fields.count>=5,let n=Int(fields[2]),let t=Int(fields[4]),fields[1].count%2==0,
                       !fields[1].isEmpty,fields[1].count<=66 else {throw ReaderFailure("电子目录中存在不完整的五段记录。")}
-                return try format(fields[0],level:fields[1].count/2-1,page:n,type:t)
+                let level=fields[1].count/2-1
+                guard level<=previous+1,fields[1].utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }) else {
+                    throw ReaderFailure("目录层级跳号或路径格式异常，未导入。")
+                }
+                previous=level
+                return try format(fields[0],level:level,page:n,type:t)
             }.joined(separator:"\n")
         }
         guard let source=BookArchive.legacyText(bytes),!source.localizedCaseInsensitiveContains("<!DOCTYPE"),
               !source.localizedCaseInsensitiveContains("<!ENTITY") else {throw ReaderFailure("无法读取该目录 XML 的编码或文档声明。")}
         let utf8=source.replacingOccurrences(of:#"^\s*<\?xml[^>]*\?>"#,with:"",options:.regularExpression)
         let reader=NativeDirectory()
+        reader.identity=Identity(ss:expectedSS,dx:expectedDX)
         let parser=XMLParser(data:Data(utf8.utf8))
         parser.shouldResolveExternalEntities=false
         parser.delegate=reader
-        guard parser.parse(),!reader.invalid,!reader.lines.isEmpty else {
+        let parsed=parser.parse()
+        if let error=reader.identityFailure {throw error}
+        guard parsed,parser.parserError==nil,!reader.invalid,!reader.lines.isEmpty else {
             throw ReaderFailure("未能完整解析超星 XML 目录，请核对标题、层级和页号。")
         }
         return reader.lines.joined(separator:"\n")
@@ -139,12 +172,22 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
                 qualifiedName:String?,attributes fields:[String:String]) {
         depth+=1
         guard depth<64,lines.count<10000 else {invalid=true;parser.abortParsing();return}
+        do {try identity.check(fields)} catch {
+            identityFailure=error;invalid=true;parser.abortParsing();return
+        }
         guard fields["Caption"] != nil || fields["PageNumber"] != nil else {return}
         guard let title=fields["Caption"],let n=Int(fields["PageNumber"] ?? ""),
               let key=fields["id"] ?? fields["ID"],!key.isEmpty,ids.insert(key).inserted else {
             invalid=true;parser.abortParsing();return
         }
-        let level=key.filter{$0=="-"}.count
+        let path=key.components(separatedBy:"-")
+        let level=path.count-1
+        guard level<=32,level<=parents.count,!path.contains(""),
+              level==0 || path.dropLast().joined(separator:"-")==parents[level-1] else {
+            invalid=true;parser.abortParsing();return
+        }
+        parents.removeLast(parents.count-level)
+        parents.append(key)
         // A zero without a page type is a section heading.
         let type=fields["PageType"].map{Int($0) ?? -1} ?? (n==0 ? 0:6)
         guard let line=try? Self.format(title,level:level,page:n,type:type) else {

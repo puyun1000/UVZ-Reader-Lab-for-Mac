@@ -151,8 +151,8 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             guard alert.runModal() == .alertFirstButtonReturn else {status.stringValue="已取消选择。";return}
             match=result.candidates[list.indexOfSelectedItem]
         }
-        let chosen=match
-        let content=try await Task.detached(priority:.userInitiated){try LibraryDirectory.load(chosen)}.value
+        let chosen=match,pages=sourceBook?.pages ?? []
+        let content=try await Task.detached(priority:.userInitiated){try LibraryDirectory.load(chosen,pages:pages)}.value
         guard !closed,!Task.isCancelled else{return}
         receiveDirectory(content,ssid:kind=="SS" ? value:ss)
         status.stringValue="本机书库 · \(content.split(separator:"\n").count) 条，请核对册次、层级和跳页。来源："+chosen.url.lastPathComponent
@@ -209,10 +209,10 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                String(stem.dropLast(9)) != sourceSSID {throw ReaderFailure("书签文件名中的 SS 号与本书不符。")}
             let value:String
             if ext=="json" {
-                value=try NativeDirectory.jsonDirectory(bytes,expectedDX:knownDX.isEmpty ? nil:knownDX)
+                value=try NativeDirectory.jsonDirectory(bytes,expectedDX:knownDX,expectedSS:sourceSSID)
             } else if ext=="txt",let raw=String(data:bytes,encoding:.utf8),raw.contains("\t"),!raw.contains("|") {
                 value=try NumberDirectory.parseText(raw.replacingOccurrences(of:"\u{feff}",with:""))
-            } else {value=try NativeDirectory.parse(bytes,xml:ext=="xml")}
+            } else {value=try NativeDirectory.parse(bytes,xml:ext=="xml",pages:sourceBook?.pages ?? [],expectedSS:sourceSSID,expectedDX:knownDX)}
             text.string=value
             directorySSID=sourceSSID
             adopt.isEnabled=onDirectory != nil

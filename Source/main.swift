@@ -479,6 +479,16 @@ if args.count == 2,args[1] == "--online-model-tests" {
         try check(try NativeDirectory.parse(Data("卷 2024|01|0|0|0|\r\n第一章|0101|1|0|6|".utf8),xml:false)=="卷 2024\n\t第一章\t1","DAT 中标题数字不改写为目标页")
         try check((try? NativeDirectory.parse(Data("<html>error</html>".utf8),xml:true))==nil,"服务错误页面不作为书签")
         try check((try? NativeDirectory.parse(Data("<!DOCTYPE tree><tree/>".utf8),xml:true))==nil,"拒绝 XML 文档类型定义")
+        let same=Data(#"<tree dxNumber="00000001"><n id="1" Caption="章" PageNumber="1" ssid="12345678"/><n id="1-1" Caption="节" PageNumber="1"/></tree>"#.utf8)
+        try check(try NativeDirectory.parse(same,xml:true,expectedSS:"12345678",expectedDX:"00000001")=="章\t1\n\t节\t1","XML 同页父子保留层级及前导零书号")
+        try check((try? NativeDirectory.parse(same,xml:true,expectedSS:"12345679"))==nil,"XML 拒绝条目 SS 冲突")
+        try check((try? NativeDirectory.parse(same,xml:true,expectedDX:"00000002"))==nil,"XML 拒绝根节点 DX 冲突")
+        let wrongParent=Data(#"<tree><n id="1" Caption="章" PageNumber="1"/><n id="2-1" Caption="节" PageNumber="1"/></tree>"#.utf8)
+        try check((try? NativeDirectory.parse(wrongParent,xml:true))==nil,"XML 不把缺失父项的子项挂到其他章")
+        let mixed=Data(#"[{"content":"甲","page":"1","ssId":12345678},{"content":"乙","page":"1","SSID":"12345679"}]"#.utf8)
+        try check((try? NativeDirectory.jsonDirectory(mixed))==nil,"无本书编号时也拒绝 JSON 混册")
+        try check((try? NativeDirectory.jsonDirectory(Data(#"[{"content":"甲","page":"1","ssid":"12345678"}]"#.utf8),expectedSS:"12345679"))==nil,"JSON 拒绝异册 SS")
+        try check((try? NativeDirectory.parse(Data("章|01|1|0|6\n条|010101|1|0|6".utf8),xml:false))==nil,"五段目录拒绝跳级")
         // SS 号校验
         try check((try? ZhejiangBookmarkCodec.ssid(" 12345678 ")) == "12345678","SS号去空白后接受8位数字")
         for bad in ["bad","1234567","123456789","1234abcd"] {
