@@ -73,6 +73,12 @@ import AppKit
         }
     }
     let fixtures:[(String,String,[String:String])]=[
+        ("webcat.hkpl.gov.hk/lib/item","題名：測試書 / 甲著.<br>出版項：香港 : 甲社, 2025.<br>標準號碼：9780140328721<br>標準號碼：0140328726<BR>著錄：xii, 302 面<br>推薦書目<br>標準號碼：9780141387451",["书名":"測試書","作者":"甲著","ISBN":"9780140328721","出版日期":"2025","页数":"302"]),
+        ("webcat.hkpl.gov.hk/lib/item","乙 / 甲<br>標準號碼<br>9780140328721<br>標準號碼<br>9780141387451",["state":"ambiguous"]),
+        ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細資料 書名 測試書 主要作者 乙著 出版商 香港 : 甲社 建立日期 2021 格式 350 pages 識別號 ISBN : 978-0-14-032872-1 其他版本 ISBN : 9780141387451",["书名":"測試書","作者":"乙著","ISBN":"9780140328721"]),
+        ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細書目 題名 測試書 創建者 甲 識別號 ISBN : 9780140328721 ISBN : 9780141387451",["state":"ambiguous"]),
+        ("item.jd.com/1000001.html","<div class='sku-name'>测试书</div><ul id='parameter2'><li>出版社：甲社</li><li>ISBN：9780140328721</li></ul><aside>推荐 ISBN：9780141387451</aside>",["书名":"测试书","ISBN":"9780140328721","出版社":"甲社"]),
+        ("product.dangdang.com/123456.html","<h1>测试书</h1><div id='detail_describe'><ul class='key'><li>国际标准书号ISBN：9780140328721</li></ul></div>",["书名":"测试书","ISBN":"9780140328721"]),
         ("meta.nlc.cn/v2/detail/1","测试书<br>著者：甲编著<br>出版社：甲社<br>ISBN：9787539135601<br>馆藏分布",["书名":"测试书","作者":"甲编著","ISBN":"9787539135601"]),
         ("book.douban.com/subject/1/","<h1>甲</h1><div id='info'>副标题: 乙<br>作者: 丙<br>出版年: 2020-12</div>",["书名":"甲：乙","作者":"丙","出版日期":"2020-12"]),
         ("item.kongfz.com/item/book/1","<h1>甲</h1>作者: 乙 著<br>定价: 38.00<br>101人买过<br>定价: 8.00",["书名":"甲","原书定价":"38.00"]),
@@ -92,8 +98,15 @@ import AppKit
     var formIndex=0
     func nextPage(){
         guard index<fixtures.count else {
-            let controls="<input type='text'><input type='password'>"
-            let samples=[("www.zjlib.cn",controls),("example.org",controls),("www.zjlib.cn",controls+controls),("www.zjlib.cn","<form action='https://example.org/'>"+controls+"</form>"),("www.zjlib.cn",controls),("www.zjlib.cn","<input value=\"partial\" type=\"text\"><input type=\"password\">")]
+            let controls="<form class='login-form'><input type='text' id='form_item_readerId'><input type='password' id='form_item_password'><input type='checkbox' id='form_item_agree'></form>"
+            let samples=[("www.zjlib.cn",controls),("example.org",controls),("www.zjlib.cn",controls+controls),
+                         ("www.zjlib.cn",controls.replacingOccurrences(of:"<form ",with:"<form action='https://example.org/' ")),
+                         ("www.zjlib.cn",controls+"<input placeholder='检索'>"),
+                         ("www.zjlib.cn",controls.replacingOccurrences(of:"type='text'",with:"type='text' value='partial'")),
+                         ("www.zjlib.cn","<input type='text'><input type='password'>"),
+                         ("www.zjlib.cn",controls.replacingOccurrences(of:"</form>",with:"<button formaction='https://example.org/'></button></form>")),
+                         ("www.zjlib.cn",controls.replacingOccurrences(of:"form_item_readerId",with:"form_item_phone")),
+                         ("www.zjlib.cn","<div style='display:none'>"+controls+"</div>")]
             if formIndex>=samples.count {exit(0)}
             let f=samples[formIndex]
             web.loadHTMLString(f.1,baseURL:URL(string:"https://"+f.0+"/")!)

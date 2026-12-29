@@ -256,6 +256,8 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     private var ready=false
     private weak var owner:NSWindow?
     private var generation=0, committed=0
+    private var pendingLogin:Task<Void,Never>?
+    private var attemptedFill = -1
     private var failure:String?
     private var clearing=false,waitingForLogin=false
     private var manual:(([CatalogRecord])->Void)?
@@ -331,7 +333,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     @objc private func home(){failure=nil;ready=false;web.load(URLRequest(url:route.queryURL("") ?? Self.portal))}
     @objc private func back(){if web.canGoBack {web.goBack()}}
     @objc private func clearSession(){
-        clearing=true;waitingForLogin=false;restoring=false;firstZhejiangVisit=true
+        pendingLogin?.cancel();pendingLogin=nil;clearing=true;waitingForLogin=false;restoring=false;firstZhejiangVisit=true
         UserDefaults.standard.removeObject(forKey:Self.lastReadyKey)
         UserDefaults.standard.removeObject(forKey:Self.autoFillKey)
         close()
@@ -351,6 +353,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     private func hide(){if window.parent != nil {NativeDialog.dismiss(window)}}
     func cancel(_ parent:NSWindow) {if parent===owner {close()}}
     @objc private func close() {
+        pendingLogin?.cancel();pendingLogin=nil
         generation+=1;trialWeb?.stopLoading();trialWeb=nil;trialDX=nil;trialResult=nil;web?.stopLoading()
         hide();owner=nil;manual=nil
         web?.configuration.preferences.inactiveSchedulingPolicy = .throttle
@@ -388,6 +391,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         _=try reserve(parent,source:source)
         manual=receive;skip.isHidden=true;read.isHidden=false;stop.title="关闭"
         present(route == .carsi ? "在读秀官网点 CARSI 登录并选择所属机构。进入详情后采用题录。":"在图书列表或单本详情页点击“采用本页题录”。")
+        watchLogin()
     }
     private var isBook:Bool {
         guard let u=web?.url,u.scheme=="https",let h=u.host?.lowercased() else {return false}
@@ -444,7 +448,9 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     }
     func webView(_ w:WKWebView,didCommit n:WKNavigation!){
         guard w===web else {return}
-        committed+=1;setLoginControls();window.title="读秀检索 · "+(w.url?.host ?? "")
+        committed+=1;attemptedFill = -1;setLoginControls()
+        if manual != nil,window.isVisible {pendingLogin?.cancel();pendingLogin=nil;watchLogin()}
+        window.title="读秀检索 · "+(w.url?.host ?? "")
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation n:WKNavigation!,withError e:Error){
         guard w===web,trialDX==nil else {return}
@@ -498,7 +504,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         try validate(id)
         progress(restoring && route == .zhejiang ? "浙图已确认登录，读秀检索页已就绪。" : "读秀检索页已就绪。")
     }
-    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,source:CatalogSource = .zhejiang,allowSkip:Bool=false,
+    @MainActor func search(_ fields:CatalogRecord.Fields,on parent:NSWindow,query:String?=nil,source:CatalogSource = .zhejiang,allowSkip:Bool=false,exactDX:String?=nil,
                            progress:@escaping(String)->Void) async throws ->CatalogHits {
         try Task.checkCancellation()
         let terms=query.map{[$0]} ?? CatalogHits.terms(fields)
@@ -513,7 +519,14 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
             if hits.records.isEmpty {continue}
             if term != terms.last,let isbn=CatalogRecord.isbn(term),
                !hits.records.contains(where:{CatalogRecord.isbn($0.values["ISBN"])==isbn}) {continue}
-            if let i=hits.uniqueIndex(for:fields) ?? (hits.records.count==1 ? 0:nil),
+            let selected:Int?
+            if let exactDX {
+                let indices=hits.records.indices.filter{hits.records[$0].values["DX号"]==exactDX}
+                if indices.isEmpty {continue}
+                guard indices.count==1 else {throw ReaderFailure("同一 DX 号对应多项题录，未自动选择。")}
+                selected=indices.first
+            } else {selected=hits.uniqueIndex(for:fields) ?? (hits.records.count==1 ? 0:nil)}
+            if let i=selected,
                let dx=hits.records[i].values["DX号"] {
                 progress("正在读取单本详情…")
                 let prior=committed
@@ -557,7 +570,6 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     @MainActor private func waitPage(_ term:String,id:Int,after:Int,mode:String,progress:@escaping(String)->Void) async throws -> [String:Any] {
         var phase=mode, previous=after, entered=false, waiting=false, deadline=Date().addingTimeInterval(route == .zhejiang ? 65:35)
         let submitting=mode=="connect" ? "connect":"submit"
-        var triedFill=false
         var loginSince:Date?,portalSince:Date?,entryTime:Date?,resourceTime:Date?
         var announced=false
         var lastCommit=committed
@@ -609,7 +621,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                 case "ready":
                     confirmed();return ["state":"ready"]
                 case "resource":
-                    if waitingForLogin,!returnedToResources,!web.isLoading,
+                    if waitingForLogin,!returnedToResources,
                        let since=entryTime,Date().timeIntervalSince(since)>6 {
                         // An SPA may dismiss the login dialog without leaving the list.
                         returnedToResources=true;entered=false
@@ -644,11 +656,8 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                         let text=login ? (route == .zhejiang && restoring && UserDefaults.standard.bool(forKey:Self.lastReadyKey) ? "浙图要求重新验证，登录后自动继续。" : route == .carsi ? "点击 CARSI 登录，选择所属机构。登录后自动继续。":"请在所选入口登录，完成后自动继续。") : "请在网页完成验证后继续。"
                         present(text);progress(text);waiting=true
                     }
-                    if login,!triedFill,route == .zhejiang,keepLogin.state == .on,window.isVisible,
-                       UserDefaults.standard.bool(forKey:Self.autoFillKey),!web.isLoading,web.url?.host=="www.zjlib.cn" {
-                        triedFill=true
-                        do {try fillLogin(currentPage:committed,account:"",password:"",remember:false,automatic:true)}
-                        catch {status.stringValue=error.localizedDescription}
+                    if login,automaticLoginAvailable,attemptedFill != committed,pendingLogin==nil {
+                        startFill(nil,automatic:true)
                     }
                     deadline=Date().addingTimeInterval(35);entered=false
                     if login {phase=submitting;previous = -1;restoring=false}
@@ -677,19 +686,23 @@ import Security
 
 /// Only credentials typed explicitly in this panel. Never read a site's password inputs.
 private enum LibraryLogin {
-    struct Item:Codable {let username:String,password:String}
+    struct Item:Codable,Equatable {let username:String,password:String}
     static let query:[String:Any]=[
         kSecClass as String:kSecClassGenericPassword,
         kSecAttrService as String:"UVZReaderLab.www.zjlib.cn",
         kSecAttrAccount as String:"ZhejiangLibrary",
         kSecAttrSynchronizable as String:false
     ]
+    static func failure(_ code:OSStatus)->ReaderFailure {
+        let message=SecCopyErrorMessageString(code,nil) as String? ?? "请检查系统授权"
+        return ReaderFailure("浙图钥匙串操作未完成（\(code)）· "+message)
+    }
     static func read()throws->Item? {
         var q=query;q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne
         var v:CFTypeRef?
         let code=SecItemCopyMatching(q as CFDictionary,&v)
         if code==errSecItemNotFound {return nil}
-        guard code==errSecSuccess,let data=v as? Data else {throw ReaderFailure("无法读取钥匙串，请检查系统授权。")}
+        guard code==errSecSuccess,let data=v as? Data else {throw failure(code)}
         return try JSONDecoder().decode(Item.self,from:data)
     }
     static func write(_ item:Item?)throws {
@@ -708,87 +721,137 @@ private enum LibraryLogin {
             code=SecItemDelete(query as CFDictionary)
             if code==errSecItemNotFound {return}
         }
-        guard code==errSecSuccess else {throw ReaderFailure("钥匙串操作未完成，请检查系统授权。")}
+        guard code==errSecSuccess else {throw failure(code)}
+        if let item,try read() != item {throw ReaderFailure("未能在钥匙串中核实刚才保存的账号，请重新保存。")}
     }
 }
 
 extension CatalogBrowser {
     static let fillLibraryLogin = #"""
-    if(location.origin!=='https://www.zjlib.cn'||window!==window.top||location.port)return false;
+    if(location.origin!=='https://www.zjlib.cn'||window!==window.top||location.port||location.username||location.password)return false;
     const visible=e=>e.getClientRects().length&&!e.disabled&&!e.readOnly&&getComputedStyle(e).visibility!=='hidden';
     const pw=Array.from(document.querySelectorAll('input[type=password]')).filter(visible);
     if(pw.length!==1)return false;
+    if(!pw[0].matches('form.login-form #form_item_password') || !pw[0].form)return false;
     const scope=pw[0].closest('form')||pw[0].closest('[role=dialog]')||document;
     if(scope.tagName==='FORM' && scope.action && new URL(scope.action,location.href).origin!==location.origin)return false;
     const fields=Array.from(scope.querySelectorAll('input')).filter(e=>visible(e)&&['text','tel','email'].includes(e.type)
       && e.compareDocumentPosition(pw[0]) & Node.DOCUMENT_POSITION_FOLLOWING
       && !/验证码|搜索|检索|captcha|verify/i.test(e.placeholder+' '+e.name));
-    if(fields.length!==1 || pw[0].form!==fields[0].form)return false;
+    if(fields.length!==1 || fields[0].id!=='form_item_readerId' || pw[0].form!==fields[0].form)return false;
+    if(Array.from(scope.querySelectorAll('[formaction]')).some(e=>new URL(e.formAction,location.href).origin!==location.origin))return false;
     if(pw[0].form && new URL(pw[0].form.action,location.href).origin!==location.origin)return false;
     if(typeof automatic!=='undefined' && automatic && (fields[0].value||pw[0].value))return false;
+    if(typeof probeOnly!=='undefined' && probeOnly)return true;
     const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
     for(const [el,value] of [[fields[0],username],[pw[0],secret]]) {
       set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
     }
-    return true;
+    await new Promise(resolve=>setTimeout(resolve,90));
+    return fields[0].isConnected&&pw[0].isConnected&&fields[0].value===username&&pw[0].value===secret;
     """#
     @objc private func loginOptions(){
         let sheet=NSAlert()
-        let currentPage=committed
         sheet.messageText="浙图快捷登录"
-        sheet.informativeText="留空两栏可填入已保存的账号和密码。仅勾选时保存，更新应用后系统可能再次要求授权。清除网站登录不会删除钥匙串项目。"
-        let name=NSTextField(),password=NSSecureTextField()
-        name.placeholderString="读者证号或账号";password.placeholderString="密码"
-        let store=NSButton(checkboxWithTitle:"保存到本机钥匙串",target:nil,action:nil)
-        let auto=NSButton(checkboxWithTitle:"官网要求重新验证时自动填入，不提交",target:nil,action:nil)
+        sheet.informativeText="使用浙江图书馆的账号登录。可先保存到本机钥匙串，之后点“填入已存账号”。请在官网确认协议、验证和登录。"
+        let name=CenteredTextField(),password=NSSecureTextField()
+        name.placeholderString="身份证号或手机号";password.placeholderString="读者密码"
+        let auto=NSButton(checkboxWithTitle:"下次在官网显示登录框时自动填入",target:nil,action:nil)
         auto.isEnabled=keepLogin.state == .on
         auto.state=auto.isEnabled && UserDefaults.standard.bool(forKey:Self.autoFillKey) ? .on:.off
-        let panel=NSStackView(views:[name,password,store,auto]);panel.orientation = .vertical;panel.alignment = .leading
+        let hint=NSTextField(labelWithString:auto.isEnabled ? "自动填入仅用于已保存的账号，不会提交登录。":"临时会话不会自动填入，可手动使用已存账号。")
+        hint.font = .systemFont(ofSize:11);hint.textColor = .secondaryLabelColor
+        let panel=NSStackView(views:[name,password,auto,hint]);panel.orientation = .vertical;panel.alignment = .leading
         panel.spacing=10
-        for control in [name,password] {control.widthAnchor.constraint(equalToConstant:320).isActive=true}
+        for control in [name,password] {control.widthAnchor.constraint(equalToConstant:340).isActive=true}
         panel.frame=CGRect(origin:.zero,size:panel.fittingSize)
         sheet.accessoryView=panel
-        sheet.addButton(withTitle:"填入登录页");sheet.addButton(withTitle:"取消")
-        sheet.addButton(withTitle:"删除已保存信息").hasDestructiveAction=true
+        sheet.addButton(withTitle:"保存并填入");sheet.addButton(withTitle:"取消")
+        sheet.addButton(withTitle:"仅本次填入")
+        sheet.addButton(withTitle:"删除已存账号").hasDestructiveAction=true
+        sheet.window.initialFirstResponder=name
         defer {password.stringValue=""}
-        let action=sheet.runModal()
-        do {
-            if action == .alertThirdButtonReturn {
-                try LibraryLogin.write(nil);UserDefaults.standard.removeObject(forKey:Self.autoFillKey);status.stringValue="已清除本机保存的浙图账号和密码。";return
-            }
-            guard action == .alertFirstButtonReturn else {return}
-            try fillLogin(currentPage:currentPage,account:name.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),password:password.stringValue,remember:store.state == .on,preference:auto.state == .on)
-        } catch {status.stringValue=error.localizedDescription}
+        while true {
+            let action=sheet.runModal()
+            if action == .alertSecondButtonReturn || action == .abort {return}
+            do {
+                pendingLogin?.cancel();pendingLogin=nil
+                if action.rawValue==NSApplication.ModalResponse.alertFirstButtonReturn.rawValue+3 {
+                    try LibraryLogin.write(nil);UserDefaults.standard.removeObject(forKey:Self.autoFillKey)
+                    status.stringValue="已删除本机保存的浙图账号和密码。";return
+                }
+                guard action == .alertFirstButtonReturn || action == .alertThirdButtonReturn else {return}
+                let account=name.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+                let saving=action == .alertFirstButtonReturn
+                var item:LibraryLogin.Item?
+                if account.isEmpty && password.stringValue.isEmpty {
+                    guard let saved=try LibraryLogin.read() else {throw ReaderFailure("尚未保存账号。请填写账号与密码。")}
+                    item=saved
+                } else {
+                    guard !account.isEmpty,!password.stringValue.isEmpty else {throw ReaderFailure("请同时填写账号与密码。")}
+                    item=LibraryLogin.Item(username:account,password:password.stringValue)
+                    if saving {try LibraryLogin.write(item)}
+                }
+                if saving,auto.isEnabled {UserDefaults.standard.set(auto.state == .on,forKey:Self.autoFillKey)}
+                startFill(item,saved:saving)
+                return
+            } catch {sheet.informativeText=error.localizedDescription}
+        }
     }
-    @objc private func useSavedLogin() {
-        do {try fillLogin(currentPage:committed,account:"",password:"",remember:false)}
-        catch {status.stringValue=error.localizedDescription}
+    private var isLibrarySite:Bool {
+        guard route == .zhejiang,let url=web.url else {return false}
+        return url.scheme=="https" && url.host=="www.zjlib.cn" && url.port==nil && url.user==nil && url.password==nil
     }
-    private func fillLogin(currentPage:Int,account:String,password:String,remember:Bool,automatic:Bool=false,preference:Bool?=nil)throws {
-            guard currentPage==committed,!web.isLoading,route == .zhejiang,let url=web.url,url.scheme=="https",url.host=="www.zjlib.cn",url.port==nil else {
-                throw ReaderFailure("请先进入浙图官网的账号登录页。")
-            }
-            let item:LibraryLogin.Item
-            let existing=account.isEmpty && password.isEmpty
-            if preference==true && !existing && !remember {throw ReaderFailure("自动填入需勾选保存到本机钥匙串，或留空两栏使用已保存账号。")}
-            if existing {
-                guard let saved=try LibraryLogin.read() else {throw ReaderFailure("尚未保存。请在快捷登录窗口填写账号、密码并勾选保存。")}
-                item=saved
-            } else {
-                guard !account.isEmpty,!password.isEmpty else {throw ReaderFailure("请同时输入账号和密码。")}
-                item=LibraryLogin.Item(username:account,password:password)
-            }
-            let save=remember && !existing,id=generation
-            guard currentPage==committed,!web.isLoading else {throw ReaderFailure("网页已切换，请重新选择快捷登录。")}
-            web.callAsyncJavaScript(Self.fillLibraryLogin,arguments:["username":item.username,"secret":item.password,"automatic":automatic],in:nil,in:.defaultClient) { [weak self] result in
-                guard let self,id==self.generation,currentPage==self.committed else {return}
-                guard (try? result.get()) as? Bool==true else {self.status.stringValue=automatic ? "登录栏已有输入或无法确认表单，请在官网继续。":"未找到唯一的账号登录表单，请在官网手动登录。";return}
+    private var automaticLoginAvailable:Bool {
+        isLibrarySite && keepLogin.state == .on && window.isVisible && UserDefaults.standard.bool(forKey:Self.autoFillKey)
+    }
+    @objc private func useSavedLogin() { startFill(nil) }
+    private func watchLogin() {
+        guard automaticLoginAvailable,pendingLogin==nil else {return}
+        startFill(nil,automatic:true,watch:true)
+    }
+    // The portal keeps loading secondary resources long after its modal is
+    // interactive. Probe the isolated world without any credentials first.
+    private func startFill(_ supplied:LibraryLogin.Item?,automatic:Bool=false,saved:Bool=false,watch:Bool=false) {
+        let prefix=saved ? "已保存到本机钥匙串。":""
+        if !automatic {status.stringValue=prefix+"正在确认浙图账号登录框…"}
+        pendingLogin?.cancel()
+        let id=generation,version=committed
+        pendingLogin=Task { @MainActor [weak self] in
+            guard let self else{return}
+            defer {if !Task.isCancelled {pendingLogin=nil}}
+            var entered=false
+            for step in 0..<(watch ? 120:32) {
+                if step>0 {try? await Task.sleep(nanoseconds:watch ? 750_000_000:300_000_000)}
+                guard !Task.isCancelled,generation==id,window.isVisible,route == .zhejiang else {return}
+                if automatic && (!automaticLoginAvailable || version != committed) {return}
+                guard isLibrarySite else {
+                    if web.url==nil {continue}
+                    status.stringValue=prefix+"请进入浙图资源页后点“填入已存账号”。";return
+                }
+                let page=committed
+                let found=await runScript(Self.fillLibraryLogin,["probeOnly":true,"automatic":automatic]) as? Bool == true
+                guard !Task.isCancelled,id==generation,isLibrarySite,committed==page else {return}
+                if !found {
+                    if !automatic && !entered {
+                        let mode=await runScript(CatalogPage.drive,["isBook":false,"canEnter":true])
+                        entered=mode as? String=="entered"
+                        if mode as? String=="verify" {break}
+                    }
+                    continue
+                }
+                attemptedFill=page
                 do {
-                    if save {try LibraryLogin.write(item)}
-                    if let preference {UserDefaults.standard.set(preference,forKey:Self.autoFillKey)}
-                    self.status.stringValue="已填入，请在官网完成验证并登录。"
-                }catch{self.status.stringValue=error.localizedDescription}
+                    guard let item=try supplied ?? LibraryLogin.read() else {throw ReaderFailure("尚未保存浙图账号，请使用“浙图快捷登录”。")}
+                    guard !Task.isCancelled,generation==id,committed==page,isLibrarySite,window.isVisible else {return}
+                    let ok=await runScript(Self.fillLibraryLogin,["username":item.username,"secret":item.password,"automatic":automatic]) as? Bool == true
+                    guard !Task.isCancelled,generation==id,committed==page else {return}
+                    status.stringValue=prefix+(ok ? "已填入。请在官网确认协议、验证并登录。":"未能确认填入结果，请在官网检查登录栏。")
+                } catch {status.stringValue=prefix+error.localizedDescription}
+                return
             }
+            if !automatic {status.stringValue=prefix+"请切换到浙图“账号登录”后重试。"}
+        }
     }
 }
 

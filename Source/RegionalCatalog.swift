@@ -52,6 +52,9 @@ enum PublicationRegion:String,CaseIterable {
 enum CatalogSource:String,CaseIterable {
     case automatic="按出版地",zhejiang="读秀 · 浙图",direct="读秀 · 官网",carsi="读秀 · CARSI",nlc="国家图书馆",douban="豆瓣读书",kong="孔夫子旧书网"
     case sanmin="三民书局",taiwan="台湾国图 ISBN",primo="台湾国图馆藏",hk="香港公共图书馆",hkall="香港高校联合目录",ndl="日本国会图书馆",loc="美国国会图书馆",open="Open Library",google="Google 图书"
+    case dangdang="当当图书",jd="京东图书"
+    var retail:Bool {self == .dangdang || self == .jd}
+    var isbnOnly:Bool {self == .google || retail}
     var duxiu:Bool {self == .zhejiang || self == .direct || self == .carsi}
     static func recommendation(_ fields:CatalogRecord.Fields)->(CatalogSource?,String) {
         let (region,note)=PublicationRegion.infer(fields)
@@ -86,6 +89,8 @@ enum CatalogSource:String,CaseIterable {
         case .ndl:base="https://ndlsearch.ndl.go.jp/search";items=[("cs","bib"),("keyword",term)]
         case .loc:base="https://search.catalog.loc.gov/search";items=[("option","keyword"),("query",term)]
         case .google:return ReferenceSite.google.url(term)
+        case .dangdang:return ReferenceSite.dangdang.url(term)
+        case .jd:return ReferenceSite.jd.url(term)
         case .open:base="https://openlibrary.org/search";items=[("q",term)]
         case .direct,.carsi:return URL(string:"https://www.duxiu.com/")
         case .zhejiang:return CatalogBrowser.portal
@@ -104,6 +109,8 @@ enum CatalogSource:String,CaseIterable {
         guard u.scheme=="https",u.user==nil,u.password==nil,u.port==nil,let host=u.host?.lowercased() else {return false}
         switch self {
         case .google:return host=="books.google.com"
+        case .dangdang:return ["search.dangdang.com","product.dangdang.com"].contains(host)
+        case .jd:return ["search.jd.com","item.jd.com"].contains(host)
         case .kong:return ["search.kongfz.com","item.kongfz.com","book.kongfz.com","login.kongfz.com","www.kongfz.com"].contains(host)
         case .douban:return ["search.douban.com","book.douban.com","www.douban.com","accounts.douban.com"].contains(host)
         case .loc:return ["search.catalog.loc.gov","catalog.loc.gov","www.loc.gov"].contains(host)
@@ -148,6 +155,7 @@ extension CatalogSource {
         if selected.duxiu {
             return try await CatalogBrowser.shared.search(fields,on:parent,query:query,source:selected,allowSkip:allowSkip,progress:progress)
         }
+        if selected.retail {return try await EditionLookup.retail(term,site:selected)}
         if selected == .google {return try await EditionLookup.google(term)}
         if selected == .sanmin {return try await SanminCatalog.search(lookupTerm,fields)}
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
@@ -273,6 +281,33 @@ enum SitePage {
       if(host==='julac-cuhk.primo.exlibrisgroup.com'&&path.endsWith('/search')&&/沒有找到符合|無符合您|沒有符合您|沒有搜尋結果|未找到任何結果|No results found/i.test(text))return {empty:true};
       if(/找到\s*0\s*筆|沒有符合.+的檢索結果|系統建議使用|没有关于 .+ 的结果|未找到相关图书|共\s*0\s*个搜索结果|検索結果\s*0\s*件/.test(text))return {empty:true};
       const labels={'著者':'作者','作者':'作者','出版年':'出版日期','出版时间':'出版日期','出版社':'出版社','ISBN':'ISBN','页数':'页数','定价':'原书定价','版次':'数字版次','丛书':'丛书名'};
+      // Compare printed ISBN-10/13 pairs, reject records mixing distinct editions.
+      const singleISBN=values=>{
+        const ids=[...new Set(values.flatMap(v=>Array.from(v.matchAll(/(?:^|[^\d])((?:97[89][ -]?)?\d(?:[ -]?\d){8}[ -]?[\dX])(?!\d)/gi),m=>m[1].replace(/[ -]/g,'').toUpperCase())))];
+        const a=ids.filter(x=>x.length===13),b=ids.filter(x=>x.length===10);
+        const valid=x=>x.length===10 ? [...x].reduce((n,v,i)=>n+(v==='X'?10:Number(v))*(10-i),0)%11===0 :
+          [...x].reduce((n,v,i)=>n+Number(v)*(1+2*(i%2)),0)%10===0;
+        if(ids.length===0||!ids.every(valid)||a.length>1||b.length>1||(a.length&&b.length&&!a[0].startsWith('978'+b[0].slice(0,9))))return '';
+        return a[0]||b[0];
+      };
+      if((host==='item.jd.com'||host==='product.dangdang.com')&&/^\/\d+\.html$/.test(path)){
+        const dd=host==='product.dangdang.com';
+        const nodes=Array.from(document.querySelectorAll(dd?'#detail_describe ul.key':'ul.parameter2,ul#parameter2')).filter(visible);
+        if(nodes.length!==1)return {};
+        const ids=[];
+        for(const li of nodes[0].querySelectorAll(':scope>li')){
+          if(!visible(li))continue;
+          const m=clean(li.innerText).match(/^([^：:]+)[：:]\s*(.+)$/);if(!m)continue;
+          const k=m[1].replace(/\s/g,'');
+          if(k==='是否套装'&&m[2]!=='否')return {};
+          if(['ISBN','国际标准书号ISBN'].includes(k)){ids.push(m[2]);continue}
+          if(labels[k]||k==='书名')put(labels[k]||k,m[2]);
+        }
+        if(ids.length!==1||!singleISBN(ids))return {};
+        put('ISBN',singleISBN(ids));put('书名',first(dd?'h1':'.sku-name'));
+        if(dd)labeled(first('.show_info .messbox_info'),labels);
+        return f['书名']?{fields:f}:{};
+      }
       if(host==='meta.nlc.cn'&&path.startsWith('/v2/detail/')){
         const b=text.split('馆藏分布')[0];
         put('书名',b.split('著者：')[0].trim().split('\n').pop());
@@ -295,11 +330,28 @@ enum SitePage {
         put('丛书名',next('シリーズタイトル'));put('页数',pages(next('ページ数・大きさ等')));
         put('出版地',next('出版地'));put('版本说明',next('版'));
       }else if(host==='webcat.hkpl.gov.hk'&&path.includes('/lib/item')){
-        const title=lines.find(l=>l.includes(' / '));
-        put('书名',title?.split(' / ')[0]);put('作者',title?.split(' / ')[1]||next('著者'));
-        put('出版地',next('出版地')?.replace(/[\[\]:：]/g,''));put('出版社',next('出版者')?.replace(/,$/,''));
-        put('出版日期',next('出版年份')?.match(/\d{4}/)?.[0]);put('ISBN',isbn(next('標準號碼')));
-        put('页数',pages(next('著錄')));put('丛书名',next('叢書名'));
+        const body=text.split(/你可能有興趣|讀者也借閱|其他讀者|相似館藏|相關書目|推薦書目|相關項目/)[0];
+        const fields=body.split(/\n/).map(clean).filter(Boolean);
+        const values=name=>fields.flatMap((l,i)=>{
+          const m=l.match(new RegExp('^(?:'+name+')(?:\\s*[:：]\\s*|\\s+|$)(.*)$'));
+          return m?[m[1]||fields[i+1]||'']:[];
+        });
+        const get=name=>values(name)[0];
+        const display=get('題名|書名|Title')||fields.find(l=>l.includes(' / '));
+        const codes=values('標準號碼|國際標準書號|ISBN|Standard Number');
+        if(codes.length&&!singleISBN(codes))return {ambiguous:true};
+        put('ISBN',singleISBN(codes));
+        put('书名',display?.split(' / ')[0]);put('作者',display?.split(' / ')[1]?.replace(/\.$/,'')||get('著者|作者|Author'));
+        put('出版地',get('出版地|Place of Publication')?.replace(/[\[\]:：]/g,''));
+        put('出版社',get('出版者|出版社|Publisher')?.replace(/,$/,''));
+        put('出版日期',get('出版年份|出版年|Date of Publication')?.match(/(?:19|20)\d{2}/)?.[0]);
+        const pub=get('出版項|出版資料|Publication')?.match(/^\[?([^:：]{1,22}?)\]?\s*[:：]\s*([^,，]{2,80})[,，]\s*\[?((?:19|20)\d{2})/);
+        if(pub){put('出版地',pub[1]);put('出版社',pub[2]);put('出版日期',pub[3])}
+        const extent=get('著錄|稽核項|形態項|Physical Description');
+        if(extent&&!/\d+\s*(卷|冊|volumes)/i.test(extent))put('页数',pages(extent.replace(/面/g,'頁')));
+        put('丛书名',get('叢書名|集叢名|Series')?.split(/\s*[;；]/)[0]);
+        put('数字版次',get('版本|版次|Edition'));put('摘要',get('摘要|提要|Summary'));
+        return f['书名']&&Object.keys(f).length>=2?{fields:f}:{};
       }else if(host==='www.sanmin.com.tw' && path.includes('/product/index/')){
         put('书名',document.querySelector('h1')?.innerText?.replace(/[（(](平|精)[）)]$/,''));
         for(const node of document.querySelectorAll('li.ga h3')){
@@ -341,15 +393,16 @@ enum SitePage {
         put('摘要',next('摘要')||next('Summary'));
         if(lines.filter(l=>isbn(l)===l).length>1)delete f.ISBN;
       }else if(host==='julac-cuhk.primo.exlibrisgroup.com' && path==='/discovery/fulldisplay'){
-        if(!text.includes('詳細書目'))return {};
-        const detail=clean(text).split('詳細書目').pop().split('連結')[0].trim();
+        if(!/詳細書目|詳細資料/.test(text))return {};
+        const detail=clean(text).split(/詳細書目|詳細資料/).pop().split(/連結|相關書目|推薦書目|其他版本/)[0].trim();
         const numbers=detail.split('識別號')[1]?.split(/Note|附註|備註|目次/)[0]||'';
-        const ids=[...new Set(Array.from(numbers.matchAll(/ISBN(?:-1[03])?\s*[:：]\s*((?:97[89]-?)?\d(?:-?\d){8}-?[\dX])(?!\d)/gi),m=>m[1].replace(/-/g,'').toUpperCase()))];
-        const long=ids.filter(s=>s.length===13),short=ids.filter(s=>s.length===10);
-        if(!ids.length || long.length>1 || short.length>1 ||
-           (long.length && short.length && !long[0].startsWith('978'+short[0].slice(0,9))))return {};
-        put('ISBN',long[0]||short[0]);
-        const title=detail.match(/^(?:題名|書名)\s+(.+?)\s+(?:創建者|貢獻者|摘要|主題|出版商|版本|建立日期|格式)/)?.[1];
+        const ids=Array.from(numbers.matchAll(/ISBN(?:-1[03])?\s*[:：]?\s*((?:97[89][ -]?)?\d(?:[ -]?\d){8}[ -]?[\dX])(?!\d)/gi),m=>m[1]);
+        const code=singleISBN(ids);
+        if(!code)return ids.length>1?{ambiguous:true}:{};
+        put('ISBN',code);
+        const creator=detail.match(/(?:創建者|主要作者|著者)\s+(.+?)\s+(?:貢獻者|主題|摘要|出版商|版本|建立日期|格式)/)?.[1];
+        if(creator&&!/^\d+$/.test(creator)&&creator.length<120)put('作者',creator);
+        const title=detail.match(/^(?:題名|書名)\s+(.+?)\s+(?:創建者|主要作者|著者|貢獻者|摘要|主題|出版商|版本|建立日期|格式)/)?.[1];
         // Separate a catalogued parallel title only when it adds no volume information.
         const pair=title?.split(/\s+=\s+/);
         put('书名',pair?.length===2 && /[一-鿿]/.test(pair[0]) && /^[a-z]/i.test(pair[1]) &&
@@ -367,8 +420,9 @@ enum SitePage {
         const labels='題名|書名|著者|作者|其他著者|版次|出版項|格式|識別號|叢書名|集叢名|一般註|標題|語文|內容註|附註|出版地|出版者|索書號|摘要|統一題名|其他題名|並列題名|書刊名|資源類型';
         const field=k=>detail.match(new RegExp('(?:^|\\s)(?:'+k+')\\s+(.+?)(?=\\s+(?:'+labels+')\\s+|$)'))?.[1];
         const ids=[...new Set(Array.from((field('識別號')||'').matchAll(/ISBN(?:-1[03])?\s*[:：]?\s*((?:97[89]-?)?\d(?:-?\d){8}-?[\dX])(?!\d)/gi),x=>x[1]))];
-        if(ids.length===1){
-          put('ISBN',ids[0]);put('书名',field('題名|書名'));put('数字版次',field('版次'));
+        if(ids.length>1&&!singleISBN(ids))return {ambiguous:true};
+        if(singleISBN(ids)){
+          put('ISBN',singleISBN(ids));put('书名',field('題名|書名'));put('数字版次',field('版次'));
           put('页数',field('格式')?.match(/(\d+)\s*(?:面|頁|页)/)?.[1]);
           put('丛书名',field('叢書名|集叢名'));
           const pub=field('出版項')||'';
@@ -523,7 +577,8 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             let state=await inspect(w)
             guard self.web===w,w.url==url,let receive else {return}
             do {
-                let hits=try source.hits(state["fields"] as? [String:String] ?? [:],term:query)
+                let fields=state["fields"] as? [String:String] ?? [:]
+                let hits=try source.retail ? EditionLookup.retailRecord(fields,site:source,isbn:CatalogRecord.isbn(query) ?? ""):source.hits(fields,term:query)
                 guard !hits.records.isEmpty else {throw ReaderFailure("未找到可用字段。")}
                 close();receive(hits.records)
             } catch {status.stringValue=error.localizedDescription}
@@ -666,6 +721,7 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             try Task.checkCancellation()
             guard web===view,view.url==current else {continue}
             if data["verify"] as? Bool==true {throw AccessIssue.verification}
+            if data["ambiguous"] as? Bool==true {throw ReaderFailure("馆藏含不同版本的 ISBN，请人工核对版本。")}
             if data["empty"] as? Bool==true {return CatalogHits(records:[])}
             if let fields=data["fields"] as? [String:String],!view.isLoading || fields["ISBN"] != nil {
                 return try site.hits(fields,term:term)

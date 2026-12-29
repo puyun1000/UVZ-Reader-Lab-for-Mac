@@ -5,7 +5,10 @@ extension CatalogSource {
     func priority(_ fields:CatalogRecord.Fields) -> [CatalogSource] {
         guard self == .automatic else {return [self]}
         var order=regional(fields)
-        if !order.isEmpty,CatalogRecord.isbn(fields["ISBN"]) != nil {order.append(.google)}
+        if !order.isEmpty,CatalogRecord.isbn(fields["ISBN"]) != nil {
+            if PublicationRegion.infer(fields).0 == .mainland {order += [.dangdang,.jd]}
+            order.append(.google)
+        }
         return order
     }
     private func regional(_ fields:CatalogRecord.Fields)->[CatalogSource] {
@@ -154,6 +157,9 @@ struct CatalogComparison {
         guard expected.compatible(with:candidate) else {return nil}
         let a=expected.title,b=candidate.title
         let id=CatalogRecord.isbn(local["ISBN"]),other=CatalogRecord.isbn(m["ISBN"])
+        if site.retail {
+            guard let id,id==other,!a.isEmpty,a==b,!partial else {return nil}
+        }
         let differences=row.conflicts(local)
         guard !b.isEmpty,!differences.contains(where:{["ISBN","SS号","DX号","数字版次","版本说明"].contains($0)}) else {return nil}
         func agrees(_ k:String)->Bool {
@@ -247,7 +253,7 @@ struct CatalogComparison {
             guard let reason=Self.qualify(row,local:local,partial:hits.partial,site:site) else {return nil}
             return (row,reason)
         }
-        if candidates.isEmpty,!hits.partial {
+        if candidates.isEmpty,!hits.partial,!site.retail {
             let shared=rows.filter{SetCatalog.shared($0,local,site:site)}
             if shared.count==1,var common=shared.first {
                 // An independently identified parent can supply only shared fields.
@@ -300,7 +306,7 @@ struct CatalogComparison {
                 record.values["出版地"]=place.range(of:"[一-鿿]",options:.regularExpression) != nil ? place:nil
             }
         }
-        if site == .google {
+        if site.isbnOnly {
             // Retain the verbatim record for manual comparison. A bare year
             // cannot replace a month, nor a romanized imprint a Chinese one.
             if record.values["书名",default:""].range(of:"[一-鿿]",options:.regularExpression) != nil,
@@ -436,7 +442,7 @@ struct CatalogAudit {
         }
         for (i,site) in order.enumerated() {
             try Task.checkCancellation()
-            if site == .google,choice == .automatic,let query,CatalogRecord.isbn(query)==nil {continue}
+            if site.isbnOnly,choice == .automatic,let query,CatalogRecord.isbn(query)==nil {continue}
             if region == .taiwan,choice == .automatic,site == .open,CatalogRecord.isbn(fields["ISBN"]) == nil,CatalogRecord.isbn(check.values["ISBN"]) == nil {continue}
             if choice == .automatic,paused(site) {
                 check.steps.append(site.rawValue+(unavailable.contains(site) ? " 本轮暂停":" 暂时连接失败，稍后恢复"))
@@ -451,7 +457,7 @@ struct CatalogAudit {
                 }
                 if parallel,choice == .automatic,ahead==nil,i+1<order.count,
                    let isbn=CatalogRecord.isbn(input["ISBN"]),query==nil || query==isbn,
-                   let other=order.dropFirst(i+1).first(where:{!paused($0)}),!other.duxiu,other != .google {
+                   let other=order.dropFirst(i+1).first(where:{!paused($0)}),!other.duxiu,!other.isbnOnly {
                     let hk=CatalogHits.terms(input).dropFirst().first
                     let prefetchTerm=other == .hk && query==nil && (hk?.count ?? 0)>=4 ? hk ?? isbn:isbn
                     let key=Key(site:other,term:prefetchTerm,fields:input)
@@ -470,7 +476,7 @@ struct CatalogAudit {
                     CatalogRecord.isbn(input["ISBN"]) != nil && (hkTitle?.count ?? 0)>=4
                 var hits=try await fetch(site,input,titleFirst ? hkTitle:query){progress(prefix+" · "+$0)}
                 try Task.checkCancellation()
-                if choice == .automatic,!site.duxiu,site != .open,site != .google,hits.records.isEmpty,
+                if choice == .automatic,!site.duxiu,site != .open,!site.isbnOnly,hits.records.isEmpty,
                    !(site == .taiwan && region == .hongKong),site != .hkall,
                    let isbn=CatalogRecord.isbn(input["ISBN"]),query==nil || CatalogRecord.isbn(query)==isbn,
                    let title=CatalogHits.terms(input).dropFirst().first,

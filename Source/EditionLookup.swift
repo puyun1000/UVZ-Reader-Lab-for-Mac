@@ -7,7 +7,7 @@ enum EditionLookup {
         let cfg=URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage=nil;cfg.urlCache=nil;cfg.urlCredentialStorage=nil
         cfg.timeoutIntervalForRequest=14;cfg.timeoutIntervalForResource=22
-        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.9 (Macintosh; macOS; public book catalogue)"]
+        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.10 (Macintosh; macOS; public book catalogue)"]
         if url.host=="books.google.com" {cfg.httpAdditionalHeaders?["Accept-Language"]="en-US"}
         let session=URLSession(configuration:cfg,delegate:BookmarkStore.Remote(),delegateQueue:nil)
         defer {session.invalidateAndCancel()}
@@ -15,7 +15,7 @@ enum EditionLookup {
         guard let http=response as? HTTPURLResponse,http.url==url else {throw SiteBrowser.AccessIssue.unavailable}
         switch http.statusCode {
         case 200:break
-        case 403,429:throw SiteBrowser.AccessIssue.verification
+        case 300..<400 where url.host=="search.jd.com",403,429:throw SiteBrowser.AccessIssue.verification
         case 404:return ""
         default:throw SiteBrowser.AccessIssue.unavailable
         }
@@ -209,5 +209,113 @@ extension PublicDirectory {
         notes+=original.warnings
         return Result(title:original.title,url:original.url,text:output.joined(separator:"\n"),
                       unresolved:original.unresolved+conflicts.count,warnings:notes)
+    }
+}
+
+extension EditionLookup {
+    // Limit automatic store visits to a single ISBN and one unambiguous product.
+    // No advertising slots, related books, offers, retailer price or seller data.
+    static func retailLinks(_ html:String,site:CatalogSource)throws->[URL] {
+        guard site.retail,html.utf8.count<=2_097_152 else {throw SiteBrowser.AccessIssue.unavailable}
+        if html.prefix(2000).range(of:"安全验证|访问受限|请完成验证|滑块验证|京东登录",options:.regularExpression) != nil {
+            throw SiteBrowser.AccessIssue.verification
+        }
+        let pattern=site == .dangdang
+            ? #"(?is)<a\b(?=[^>]{1,1600}\bname=["']itemlist-title["'])[^>]{0,1600}\bhref=["'](?:https:)?//product\.dangdang\.com/([0-9]{5,14})\.html(?:\?[^"']*)?["']"#
+            : #"(?is)<li\b(?=[^>]{1,400}\bclass=["'][^"']*\bgl-item\b)[^>]{0,400}\bdata-sku=["']([0-9]{5,16})["']"#
+        let root=site == .dangdang ? "https://product.dangdang.com/":"https://item.jd.com/"
+        let clean=html.replacingOccurrences(of:#"(?is)<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>"#,with:"",options:.regularExpression)
+        var list=clean
+        if site == .dangdang {
+            let cards=BookMetadata.captures(#"(?is)<li\b(?=[^>]{1,300}\bddt-pit=)[^>]{0,300}\bid=["']p([0-9]+)["'][^>]*>(.*?)</li>"#,clean)
+            if !cards.isEmpty {
+                list=cards.compactMap{ row -> String? in
+                    let body=row[1]
+                    guard !body.contains("search_shangjia"),!body.contains("icon_shangjia"),
+                          body.contains("search_book_author"),body.contains("itemlist-author"),
+                          body.contains("product.dangdang.com/"+row[0]+".html") else {return nil}
+                    return body
+                }.joined(separator:"\n")
+            }
+        }
+        let ids=Set(BookMetadata.captures(pattern,list).compactMap{$0.first})
+        guard ids.count<=1 else {throw ReaderFailure("店铺返回多种商品，未自动选取。请打开书店网页核对具体版本。")}
+        return ids.compactMap{URL(string:root+$0+".html")}
+    }
+    static func retailPage(_ html:String,site:CatalogSource,isbn:String)throws->CatalogHits {
+        guard site.retail,CatalogRecord.isbn(isbn)==isbn,html.utf8.count<=2_097_152 else {throw PublicDirectory.noISBN}
+        let unavailable=ReaderFailure("商品详情缺少可确认的单册 ISBN 或书名，未采用。")
+        let content=html.replacingOccurrences(of:#"(?is)<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>"#,with:"",options:.regularExpression)
+        func one(_ pat:String,_ source:String)->String? {
+            let values=Set(BookMetadata.captures(pat,source).compactMap{$0.first}.map(plain).filter{!$0.isEmpty})
+            return values.count==1 ? values.first:nil
+        }
+        let dd=site == .dangdang
+        let group=dd ? #"(?is)<ul\b[^>]*class=["']key clearfix["'][^>]*>(.*?)</ul>"#
+                     : #"(?is)<ul\b[^>]*(?:id=["']parameter2["']|class=["'][^"']*parameter2[^"']*["'])[^>]*>(.*?)</ul>"#
+        let groups=BookMetadata.captures(group,content)
+        guard groups.count==1,let specs=groups.first?.first else {throw unavailable}
+        let pairs=BookMetadata.captures(#"(?is)<li\b[^>]*>(.*?)</li>"#,specs)
+        var fields=[String:String](),listed=[String]()
+        let labels=["ISBN":"ISBN","国际标准书号ISBN":"ISBN","作者":"作者","出版社":"出版社","出版时间":"出版日期","页数":"页数","丛书名":"丛书名","版次":"数字版次","书名":"书名"]
+        for pair in pairs {
+            guard let raw=pair.first,raw.utf8.count<2048 else {continue}
+            let p=plain(raw).split(maxSplits:1,whereSeparator:{"：:".contains($0)})
+            guard p.count==2 else {continue}
+            let key=p[0].filter{!$0.isWhitespace},value=p[1].trimmingCharacters(in:.whitespacesAndNewlines)
+            if key=="是否套装",value != "否" {throw unavailable}
+            guard let field=labels[key],!value.isEmpty else {continue}
+            if field=="ISBN" {listed.append(value);continue}
+            guard fields[field]==nil || fields[field]==value else {throw unavailable}
+            fields[field]=value
+        }
+        guard listed.count==1,listed[0].range(of:#"^[0-9Xx -]{10,20}$"#,options:.regularExpression) != nil,
+              CatalogRecord.isbn(listed[0])==isbn else {throw unavailable}
+        fields["ISBN"]=isbn
+        if dd {
+            for (k,pat) in [("作者",#"(?is)<span\b[^>]*id=["']author["'][^>]*>\s*作者\s*[:：](.*?)</span>"#),
+                            ("出版社",#"(?is)<span\b[^>]*dd_name=["']出版社["'][^>]*>\s*出版社\s*[:：](.*?)</span>"#),
+                            ("出版日期",#"(?is)<span\b[^>]*>\s*出版时间\s*[:：](.{4,60}?)</span>"#)] {
+                if let v=one(pat,content),v.count<150 {fields[k]=v}
+            }
+        } else if fields["作者"]==nil {
+            fields["作者"]=one(#"(?is)<div\b[^>]*id=["']p-author["'][^>]*>(.*?)</div>"#,content)
+        }
+        let heading=dd ? #"(?is)<h1\b[^>]*>(.*?)</h1>"# : #"(?is)<div\b[^>]*class=["']sku-name["'][^>]*>(.*?)</div>"#
+        if fields["书名"]==nil {fields["书名"]=one(heading,content)}
+        return try retailRecord(fields,site:site,isbn:isbn)
+    }
+    static func retailRecord(_ raw:[String:String],site:CatalogSource,isbn:String)throws->CatalogHits {
+        var fields=raw.filter{["书名","ISBN","作者","出版社","出版日期","丛书名","页数","数字版次"].contains($0.key)}
+        guard site.retail,let title=fields["书名"],!title.isEmpty,title.count<190,
+              title.range(of:#"套装|全套|套书|共[0-9一二三四五六七八九十]+册|[【\[][^】\]]*(?:特价|包邮|赠|抢购|现货|促销|套装|正版)"#,options:.regularExpression)==nil,
+              CatalogRecord.isbn(isbn)==isbn,CatalogRecord.isbn(fields["ISBN"])==isbn else {
+            throw ReaderFailure("书店商品的版本或套装信息需人工确认。")
+        }
+        // A store heading can contain the author's name, imprint and an
+        // advertisement. Remove only an explicit author + publisher boundary.
+        if let author=fields["作者"],let press=fields["出版社"],!author.isEmpty,press.count>=2,
+           let range=title.range(of:" "+author+" "+press),range.lowerBound != title.startIndex,
+           title[range.upperBound...].range(of:"版|册|卷|辑|套装",options:.regularExpression)==nil {
+            fields["书名"]=String(title[..<range.lowerBound])
+        }
+        if let n=fields["页数"],n.range(of:#"^[1-9][0-9]{0,4}页?$"#,options:.regularExpression)==nil {fields["页数"]=nil}
+        if let d=fields["出版日期"],d.range(of:#"^(?:19|20)[0-9]{2}(?:[年./-](?:0?[1-9]|1[0-2])(?:月|[-./]\d{1,2}日?)?)?$"#,options:.regularExpression)==nil {fields["出版日期"]=nil}
+        return try site.hits(fields,term:isbn)
+    }
+    @MainActor private static var nextStoreVisit=[CatalogSource:Date]()
+    @MainActor static func retail(_ term:String,site:CatalogSource) async throws ->CatalogHits {
+        guard site.retail,let isbn=CatalogRecord.isbn(term),let url=site.queryURL(isbn) else {throw PublicDirectory.noISBN}
+        let wait=nextStoreVisit[site]?.timeIntervalSinceNow ?? 0
+        if wait>0 {try await Task.sleep(nanoseconds:UInt64(wait*1e9))}
+        try Task.checkCancellation()
+        nextStoreVisit[site]=Date().addingTimeInterval(3)
+        let html=try await fetch(url)
+        guard let link=try retailLinks(html,site:site).first else {
+            if html.contains("没有找到") || html.contains("未找到") {return CatalogHits(records:[])}
+            throw SiteBrowser.AccessIssue.unavailable
+        }
+        try Task.checkCancellation()
+        return try retailPage(try await fetch(link),site:site,isbn:isbn)
     }
 }

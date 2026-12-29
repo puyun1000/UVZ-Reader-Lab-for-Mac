@@ -6,7 +6,10 @@ import CoreFoundation
 // identifier reaches a configured service. Files and mapping stay on the Mac.
 enum BookmarkStore {
     static let limit = 2_097_152
-    struct Result { let ss:String, text:String }
+    struct Result {
+        let ss:String, text:String,remaining:Int?
+        init(ss:String,text:String,remaining:Int?=nil){self.ss=ss;self.text=text;self.remaining=remaining}
+    }
     static func decode(_ data:Data, ss:String, dx:String="") throws ->String {
         let malformed=ReaderFailure("书签库未返回有效的 c、p 目录记录，未导入。")
         guard data.count <= limit,let rows=(try? JSONSerialization.jsonObject(with:data)) as? [[String:Any]] else {throw malformed}
@@ -195,7 +198,9 @@ enum BookmarkStore {
         static func formResult(_ data:Data,ss:String)throws->Result {
             struct Response:Decodable {
                 struct Entry:Decodable {let ssid:String,text:String}
+                struct Quota:Decodable {let remaining:Int?}
                 let result:Entry
+                let quota:Quota?
             }
             guard data.count<=limit,let parsed=try? JSONDecoder().decode(Response.self,from:data),
                   parsed.result.ssid==ss else {throw ReaderFailure("WBFan 未返回同一 SS 的有效结果。")}
@@ -204,7 +209,7 @@ enum BookmarkStore {
                 throw ReaderFailure("WBFan 返回空白目录。")
             }
             let value=text.contains("|") ? try NativeDirectory.parse(Data(text.utf8),xml:false):try NumberDirectory.parseText(text)
-            return Result(ss:ss,text:value)
+            return Result(ss:ss,text:value,remaining:parsed.quota?.remaining.flatMap{$0>=0 ? $0:nil})
         }
         func submit(_ ss:String) async throws ->Result {
             let request=try Self.formRequest(ss)
@@ -221,6 +226,7 @@ enum BookmarkStore {
             guard let http=response as? HTTPURLResponse else {throw ReaderFailure("书签服务响应无效。")}
             if form,http.statusCode != 200 {
                 switch http.statusCode {
+                case 404:throw ReaderFailure("WBFan 未找到这本书的书签。请核实 SS 号或改用其他来源。")
                 case 429:throw ReaderFailure("WBFan 已限制查询次数，请在额度恢复后再使用。")
                 case 401,403,300..<400:throw ReaderFailure("WBFan 要求验证或跳转，本次查询已停止。")
                 default:throw ReaderFailure("WBFan 服务暂不可用（HTTP \(http.statusCode)），尚不能判断本书是否有目录。")

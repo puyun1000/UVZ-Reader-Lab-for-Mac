@@ -9,6 +9,46 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+// Development checks exercise only explicit inputs. No session URLs, cookies or credentials are printed.
+if args.count==5,args[1]=="--verify-dx-lookup" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.regular)
+    let host=NSWindow(contentRect:NSRect(x:0,y:0,width:820,height:260),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    host.title="按号取书签 · 同册核验";host.center();host.makeKeyAndOrderFront(nil)
+    Task { @MainActor in
+        do {
+            let ss:String
+            if args[3]=="--mobile" {ss=try await DXReader(args[2]).lookup(on:host)}
+            else {ss=try await DXReader.resolve(args[2],fields:["书名":args[3]],on:host) { note in fputs(note+"\n",stderr) }}
+            guard ss==args[4] else {throw ReaderFailure("核出的 SS 号与对照不相符，已停止。")}
+            let result=try await BookmarkStore.Remote().submit(ss)
+            try emit(["sameBook":true,"count":result.text.split(separator:"\n").count,"text":result.text]);exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    RunLoop.main.run()
+}
+if args.count==6,args[1]=="--verify-store-edition" {
+    Task { @MainActor in
+        do {
+            guard let site=CatalogSource(rawValue:args[2]),site.retail else {throw ReaderFailure("请选择书店。")}
+            let local=try JSONDecoder().decode([String:String].self,from:Data(contentsOf:URL(fileURLWithPath:args[3])))
+            guard let isbn=CatalogRecord.isbn(local["ISBN"]) else {throw PublicDirectory.noISBN}
+            let hits:CatalogHits
+            if args[4]=="--online" {hits=try await EditionLookup.retail(isbn,site:site)}
+            else {
+                let list=try String(contentsOfFile:args[4],encoding:.utf8)
+                guard try EditionLookup.retailLinks(list,site:site).count==1 else {throw ReaderFailure("没有单品链接。")}
+                hits=try EditionLookup.retailPage(String(contentsOfFile:args[5],encoding:.utf8),site:site,isbn:isbn)
+            }
+            var audit=CatalogComparison()
+            audit.include(hits,site:site,local:local)
+            try emit(["record":hits.records.first?.values ?? [:],"matches":audit.sources.count,
+                      "values":audit.values,"conflicts":Array(audit.conflicts),"steps":audit.steps])
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    RunLoop.main.run()
+}
 // Only synthetic fixture files or explicit single-ISBN smoke checks.
 if args.count==5 && args[1]=="--verify-edition" {
     Task { @MainActor in
@@ -836,9 +876,33 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             }
             let auto=CatalogSource.automatic
             var local=["ISBN":"9787539135601","书名":"测试书","出版地":"上海"]
-            try check(auto.priority(local)==[.nlc,.douban,.kong,.zhejiang,.google],"大陆优先国家图书馆，最后按 ISBN 查 Google 图书")
+            try check(!auto.priority(["出版地":"上海","书名":"测试"]).contains(where:\.retail),"未提供 ISBN 时不向书店发送书名")
+            let dxFixture="000000123456"
+            let mobile=try DXReader.entry(dxFixture)
+            try check(mobile.query=="dxNumber="+dxFixture && DXReader.trusted(mobile),"移动图书馆仅提交保留前导零的 DX")
+            let trialLink=URL(string:"https://img.duxiu.com/jpgfs/book/base/12345678/a/b.shtml")!
+            let derived=try DXReader.target(trialLink,dx:dxFixture,direct:true)
+            try check(derived=="12345678","仅采用同次阅读详情明确的 SS")
+            try check((try? DXReader.target(trialLink,dx:dxFixture,direct:false))==nil,"无同册证据的试读链接拒绝")
+            try check((try? DXReader.target(URL(string:trialLink.absoluteString+"?dxNumber=000000123457")!,dx:dxFixture,direct:true))==nil,"不同 DX 号拒绝")
+            try check((try? DXReader.target(URL(string:trialLink.absoluteString+"/jpgfs/book/base/87654321/")!,dx:dxFixture,direct:true))==nil,"多 SS 路径拒绝")
+            try check(!DXReader.trusted(URL(string:"https://m.5read.com.example.org/")!),"拒绝仿冒登录域名")
+            var linked=CatalogRecord(values:["DX号":dxFixture,"SS号":"12345678"])
+            try check((try? DXReader.matchedSS(dxFixture,records:[linked],fields:[:]))=="12345678","浙图同册唯一双号")
+            try check((try? DXReader.matchedSS(dxFixture,records:[linked,linked],fields:[:]))==nil,"重复题录不核号")
+            linked.inferredSS=true
+            try check((try? DXReader.matchedSS(dxFixture,records:[linked],fields:[:]))==nil,"不使用封面推测号")
+            let merchant=CatalogHits(records:[CatalogRecord(values:["ISBN":"9787539135601","书名":"测试书","作者":"甲","出版社":"甲社"])])
+            var bookseller=CatalogComparison()
+            bookseller.include(merchant,site:.dangdang,local:local)
+            bookseller.include(CatalogHits(records:[CatalogRecord(values:["ISBN":"9787539135601","书名":"测试书","作者":"甲","出版社":"乙社"])]),site:.jd,local:local)
+            try check(bookseller.conflicts.contains("出版社") && bookseller.values["出版社"]==nil,"两家书店出版项冲突不覆盖")
+            var wrongProduct=CatalogComparison()
+            wrongProduct.include(merchant,site:.jd,local:["ISBN":"9787539135601","书名":"另一册"])
+            try check(wrongProduct.sources.isEmpty,"书店同号异名不补入")
+            try check(auto.priority(local)==[.nlc,.douban,.kong,.zhejiang,.dangdang,.jd,.google],"大陆优先国家图书馆，最后按 ISBN 查 Google 图书")
             local["SS号"]="12345678"
-            try check(auto.priority(local)==[.zhejiang,.nlc,.douban,.kong,.google],"SS 线索优先读秀且不重复入口")
+            try check(auto.priority(local)==[.zhejiang,.nlc,.douban,.kong,.dangdang,.jd,.google],"SS 线索优先读秀且不重复入口")
             try check(auto.priority(["出版地":"臺北"]).prefix(2)==[.taiwan,.primo],"台湾优先国图两种目录")
             try check(auto.priority(["出版地":"九龙"]).prefix(2)==[.hkall,.hk],"香港优先高校联合目录与公图")
             try check(auto.priority(["出版地":"東京"]).first == .ndl,"日本优先国会图书馆")
@@ -854,7 +918,7 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             let result=try await run.collect(auto,fields:local,progress:{_ in}) { s,_,_,_ in
                 calls.append(s)
                 switch s {
-                case .google,.zhejiang:return CatalogHits(records:[])
+                case .google,.zhejiang,.dangdang,.jd:return CatalogHits(records:[])
                 case .nlc:return rows(["出版社":"甲社","出版日期":"2021","原书定价":"39"])
                 case .douban:return rows(["作者":"张三","出版日期":"2021.05","原书定价":"40"])
                 default:return rows(["作者":"张三著","页数":"321"])

@@ -29,7 +29,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         restoreButton.isEnabled=task==nil && unshifted != nil
     } }
     private var directorySSID:String?,closed=false
-    private lazy var numberButton=button("按号取书签…",#selector(lookupNumber))
+    private lazy var numberButton=button("本机或原工具…",#selector(lookupNumber))
     private let numberField=CenteredTextField()
     private var knownDX:String { (fields["DX号"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines) }
     enum Mode {
@@ -64,7 +64,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         ssid.stringValue=initial;ssid.placeholderString="8位SS号";ssid.widthAnchor.constraint(equalToConstant:140).isActive=true
         window.title=mode.title;window.identifier = .init("UVZDocumentDialog");window.minSize=NSSize(width:780,height:590);window.isReleasedWhenClosed=false;window.delegate=self
         for (button,action) in [(bookmarkButton,#selector(fetchDirectory)),(adopt,#selector(adoptDirectory))] {button.target=self;button.action=action;button.bezelStyle = .rounded}
-        bookmarkButton.title = mode.buttonTitle
+        bookmarkButton.title = "浙图查询"
         query.placeholderString="书名或 ISBN"
         query.stringValue=CatalogHits.terms(fields).first ?? ""
         query.widthAnchor.constraint(greaterThanOrEqualToConstant:140).isActive=true
@@ -74,7 +74,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let baseRow=NSStackView(views:[CenteredTextField(labelWithString:"正文第 1 页所在物理页"),base,NSView()])
         baseRow.isHidden=true
         let controls = NSStackView(views: [storeButton,numberButton,CenteredTextField(labelWithString:"SS号"), ssid, query, bookmarkButton, portalButton]);controls.spacing=8;controls.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let explanation = CenteredTextField(wrappingLabelWithString: "查书签库使用 SQLite 或授权服务。按号取书签可联动原工具。查公开目录可按 ISBN 检索、核对其他来源。")
+        let explanation = CenteredTextField(wrappingLabelWithString: "按号取书签可用 WBFan、SQLite 或授权服务。浙图查询和本机原工具可单独使用。")
         explanation.font = .systemFont(ofSize:12);explanation.textColor = .secondaryLabelColor
         let scroll=ocrTextScroll(text,editable:true,font:.monospacedSystemFont(ofSize:13,weight:.regular));scroll.borderType = .bezelBorder
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant:240).isActive=true;scroll.setContentHuggingPriority(.init(1),for:.vertical)
@@ -95,7 +95,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
     func show(on parent:NSWindow? = nil) {base.superview?.isHidden=sourceBook?.usesPDGNumbering != false;localButton.isHidden=sourceBook==nil;publicButton.isHidden=sourceBook==nil;volumeButton.isHidden=sourceBook==nil;adopt.isHidden=onDirectory == nil;if let parent {NativeDialog.present(window,on:parent)} else {window.center();window.makeKeyAndOrderFront(nil)};window.contentView?.layoutSubtreeIfNeeded()}
     private let offsetBox=CenteredTextField()
     private let reviewLabel=CenteredTextField(wrappingLabelWithString:"获取后自动检查页码和层级。")
-    private lazy var storeButton=button("查书签库…",#selector(openStore))
+    private lazy var storeButton=button("按号取书签…",#selector(openStore))
     private lazy var restoreButton=button("还原",#selector(restore))
     private lazy var probeButton=button("核对原页",#selector(probePages))
     private lazy var moveButton=button("预览修正…",#selector(shiftPages))
@@ -109,9 +109,10 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let panel=NSAlert()
         init(numberRow:NSStackView) {
             super.init()
-            panel.messageText="查书签库"
+            panel.messageText="按号取书签"
 
-            source.selectedSegment=UserDefaults.standard.bool(forKey:"BookmarkUseRemote") ? 1:0
+            let defaults=UserDefaults.standard
+            source.selectedSegment=(defaults.object(forKey:"BookmarkSource") as? Int).flatMap{(0...2).contains($0) ? $0:nil} ?? (defaults.bool(forKey:"BookmarkUseRemote") ? 1:db != nil ? 0:2)
             source.target=self;source.action=#selector(refresh)
             server.placeholderString="https://…/bookmark"
             server.stringValue=UserDefaults.standard.string(forKey:"BookmarkStoreServer") ?? ""
@@ -134,7 +135,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         }
         @objc func refresh() {
             let form=source.selectedSegment==2
-            panel.informativeText=form ? "向 wbfan.site 的公开表单单次提交 SS 号，计入网站当日额度。DX 先在本机对应到 SS。该服务近期多次不可用，失败后不重试。":"可使用 dx_bookmark 兼容库或自己的服务。在线查询只发送 SS 号。若库内没有 DX 列，可用本册双号或指定对照表。"
+            panel.informativeText=form ? "仅向 wbfan.site 提交一次 SS 号，计入网站额度。DX 优先使用本册双号或对照表。缺少对应关系时，可在浙图读秀或移动图书馆核号。":"可使用 dx_bookmark 兼容库或自己的服务。在线查询只发送 SS 号。若库内没有 DX 列，可用本册双号或指定对照表。"
             file.isHidden=source.selectedSegment != 0;server.isHidden=source.selectedSegment != 1
             file.title=db?.lastPathComponent ?? "选择 SQLite 书签库…";file.toolTip=db?.path
             mapping.title=map?.lastPathComponent ?? "选择 SS、DX 对照表…";mapping.toolTip=map?.path
@@ -168,12 +169,17 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                 try NumberDirectory.validate(kind,value)
                 let online=ui.source.selectedSegment==1
                 if ui.source.selectedSegment==2 {
+                    guard (kind=="DX" ? knownDX:sourceSSID).isEmpty || (kind=="DX" ? knownDX:sourceSSID)==value else {throw ReaderFailure("输入的书号与本书不符。")}
+                    let defaults=UserDefaults.standard
+                    defaults.set(2,forKey:"BookmarkSource")
+                    if let map=ui.map {defaults.set(map,forKey:"BookmarkMapFile")} else {defaults.removeObject(forKey:"BookmarkMapFile")}
                     requestStore(kind,value,db:nil,map:ui.map,server:nil,form:true)
                     return
                 }
                 let endpoint=online ? try BookmarkStore.Remote.endpoint(ui.server.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)).absoluteString:nil
                 guard online || ui.db != nil else {throw ReaderFailure("请先选择 SQLite 书签库。")}
                 let defaults=UserDefaults.standard
+                defaults.set(ui.source.selectedSegment,forKey:"BookmarkSource")
                 defaults.set(online,forKey:"BookmarkUseRemote")
                 if let endpoint {defaults.set(endpoint,forKey:"BookmarkStoreServer")}
                 if let db=ui.db {defaults.set(db,forKey:"BookmarkStoreFile")}
@@ -193,15 +199,49 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         task=Task { @MainActor [weak self] in
             guard let self else{return}
             defer {finish()}
-            let worker=Task.detached(priority:.userInitiated) {
-                try await BookmarkStore.lookup(kind:kind,number:value,ss:ss,dx:dx,db:db,map:map,server:server,form:form)
-            }
             do {
-                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                let result:BookmarkStore.Result
+                if form,kind=="DX",map==nil,(value != dx || ss.isEmpty) {
+                    try NumberDirectory.validate("DX",value)
+                    guard dx.isEmpty || dx==value else {throw ReaderFailure("输入的 DX 号与本书不符。")}
+                    let confirm=NSAlert()
+                    let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+                    var local=fields
+                    if !term.isEmpty,term != CatalogHits.terms(fields).first {
+                        if let isbn=CatalogRecord.isbn(term) {local["ISBN"]=isbn}
+                        else {local["书名"]=term}
+                    }
+                    let hasTerm = !CatalogHits.terms(local).isEmpty
+                    confirm.messageText="核实 DX "+value+" 对应的 SS 号"
+                    confirm.informativeText=(hasTerm ? "浙图读秀用本书 ISBN 或书名检索，仅接受 DX 号相符的明确编号。\n":"")+"移动图书馆只使用 DX 号，可能需要本人登录。核号成功后仅把 SS 号提交给 WBFan。"
+                    confirm.addButton(withTitle:hasTerm ? "浙图读秀核号":"移动图书馆核号")
+                    confirm.addButton(withTitle:"取消")
+                    if hasTerm {confirm.addButton(withTitle:"移动图书馆核号")}
+                    let action=confirm.runModal()
+                    guard action == .alertFirstButtonReturn || action == .alertThirdButtonReturn else {throw CancellationError()}
+                    let verified:String
+                    if hasTerm && action == .alertFirstButtonReturn {
+                        verified=try await DXReader.resolve(value,fields:local,on:window){ [weak self] note in self?.status.stringValue=note }
+                    } else {verified=try await DXReader(value).lookup(on:window)}
+                    guard ss.isEmpty || ss==verified else {throw ReaderFailure("试读页 SS 号与本书不符，已停止。")}
+                    try Task.checkCancellation()
+                    status.stringValue="已核实 SS "+verified+"，正在查询 WBFan…"
+                    result=try await BookmarkStore.Remote().submit(verified)
+                } else {
+                    let worker=Task.detached(priority:.userInitiated) {
+                        try await BookmarkStore.lookup(kind:kind,number:value,ss:ss,dx:dx,db:db,map:map,server:server,form:form)
+                    }
+                    result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                }
                 guard !closed,!Task.isCancelled else{return}
                 receiveDirectory(result.text,ssid:result.ss)
                 self.ssid.stringValue=result.ss
-                status.stringValue=(form ? "WBFan":(db==nil ? "在线书签库":"本机书签库"))+" · SS "+result.ss+" · "+String(result.text.split(separator:"\n").count)+" 条，请核对册次。"
+                let source=form ? "WBFan":(db==nil ? "在线书签库":"本机书签库")
+                let count=result.text.split(separator:"\n").count
+                let quota=result.remaining.map{" · 今日剩余 \($0) 次"} ?? ""
+                status.stringValue=source+" · SS "+result.ss+" · \(count) 条"+quota+"。请核对册次、层级与附属页。"
+            } catch is CancellationError {
+                if !closed {status.stringValue="已取消核号或查询。"}
             } catch {
                 if !closed {status.stringValue=error.localizedDescription+(text.string.isEmpty ? "":" 原有内容仅保留供复制。")}
             }
