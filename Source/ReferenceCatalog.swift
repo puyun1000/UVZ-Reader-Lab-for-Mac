@@ -50,7 +50,7 @@ enum ReferenceSite:String,CaseIterable {
 }
 
 extension PublicDirectory {
-    enum Provider:String,CaseIterable {case douban="豆瓣读书",library="Open Library"}
+    enum Provider:String,CaseIterable {case douban="豆瓣读书",library="Open Library",sanmin="三民书局",compare="多来源核对"}
     static func library(_ data:Data,isbn:String,book:BookArchive?,base:Int?) throws -> Result {
         let key="ISBN:"+isbn
         guard data.count<=2_097_152,CatalogRecord.isbn(isbn)==isbn,

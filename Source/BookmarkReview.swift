@@ -177,7 +177,11 @@ struct VolumeReview {
             if let n=Int(r.token),n>0,(try? map.resolve(r.token))==c.pageIndex+1 {anchors.insert(c.pageIndex)}
         }
         var edited=rows.map(\.line),removed=Set<Int>(),notes=[String](),fixes=0,diffs=0,inside=Set<Int>()
+        let frontLabels=["前言页":3,"目录页":4,"版权页":2,"书名页":1]
+        var front=true
         for (i,row) in rows.enumerated() {
+            let label=front ? frontLabels[row.key]:nil
+            if label==nil {front=false}
             if let c=matches[i],row.level != c.level {
                 diffs+=1
                 notes.append("第 \(i+1) 项　\(row.title)　层级 \(row.level+1)／本书 \(c.level+1)，保留来稿层级")
@@ -193,6 +197,15 @@ struct VolumeReview {
                     fixes+=1
                     notes.append("第 \(i+1) 项　\(row.title)　\(row.token) → \(token)（物理第 \(target) 页）")
                 }
+            } else if book.usesPDGNumbering,let group=label,anchors.count>=3,
+                      !resolvedKeys.contains(row.key),counts[row.key]?.count==1,n==1,
+                      let target=try? map.resolve(PageAddressing.targetToken(group:group,number:1)),
+                      let firstBody=map.pages(in:5).first,target<=firstBody {
+                let token=map.token(target)
+                guard try map.resolve(token)==target else {throw ReaderFailure("附属页目标不唯一。")}
+                edited[i]=String(repeating:"\t",count:row.level)+row.title+"\t"+token
+                fixes+=1
+                notes.append("第 \(i+1) 项　\(row.title)　\(row.token) → \(token)（物理第 \(target) 页，按页类推测）")
             } else if low>1,n<low,!resolvedKeys.contains(row.key) {
                 removed.insert(i)
             }

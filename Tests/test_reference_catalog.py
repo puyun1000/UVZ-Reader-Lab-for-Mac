@@ -51,6 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
     verify(compare(anchor+'\n第四章\t15\n第四章\t13')['corrected']==0,'同名重复不修正')
     a=compare('论著选序\t10\n'+anchor)
     verify(a['corrected']==1 and a['content'].startswith('论著选序\tfow1'),'繁简对照保留来稿标题')
+    a=compare('前言页\t1\n'+anchor)
+    verify(a['corrected']==1 and a['pages']==[2,3,4,5],'独立附属页名称与正文一分开')
     def record(mode,text,fail=False):
         raw.write_text(text)
         return run('--verify-public-directory',book,'ISBN',isbn,mode,raw,fail=fail)

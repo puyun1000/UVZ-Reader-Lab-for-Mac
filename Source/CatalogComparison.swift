@@ -4,6 +4,11 @@ extension CatalogSource {
     /// One query per provider. All three institutional entry points search the same database.
     func priority(_ fields:CatalogRecord.Fields) -> [CatalogSource] {
         guard self == .automatic else {return [self]}
+        var order=regional(fields)
+        if !order.isEmpty,CatalogRecord.isbn(fields["ISBN"]) != nil {order.append(.google)}
+        return order
+    }
+    private func regional(_ fields:CatalogRecord.Fields)->[CatalogSource] {
         switch PublicationRegion.infer(fields).0 {
         case .mainland:
             return resolve(fields) == .zhejiang ? [.zhejiang,.nlc,.douban,.kong] : [.nlc,.douban,.kong,.zhejiang]
@@ -295,6 +300,18 @@ struct CatalogComparison {
                 record.values["出版地"]=place.range(of:"[一-鿿]",options:.regularExpression) != nil ? place:nil
             }
         }
+        if site == .google {
+            // Retain the verbatim record for manual comparison. A bare year
+            // cannot replace a month, nor a romanized imprint a Chinese one.
+            if record.values["书名",default:""].range(of:"[一-鿿]",options:.regularExpression) != nil,
+               record.values["出版社",default:""].range(of:"[一-鿿]",options:.regularExpression)==nil {
+                record.values["出版社"]=nil
+            }
+            if let author=local["作者"],!author.isEmpty,let value=record.values["作者"],
+               Self.firstCredit(author)==Self.firstCredit(value),author.count>value.count {
+                record.values["作者"]=nil
+            }
+        }
         if record.inferredSS {record.values["SS号"]=nil}
         if CatalogHits.optionalSubjects(local,candidate:record.values,mainlandSource:site.duxiu) {
             record.values["主题词"]=nil // Original title record remains available for manual adoption.
@@ -419,6 +436,7 @@ struct CatalogAudit {
         }
         for (i,site) in order.enumerated() {
             try Task.checkCancellation()
+            if site == .google,choice == .automatic,let query,CatalogRecord.isbn(query)==nil {continue}
             if region == .taiwan,choice == .automatic,site == .open,CatalogRecord.isbn(fields["ISBN"]) == nil,CatalogRecord.isbn(check.values["ISBN"]) == nil {continue}
             if choice == .automatic,paused(site) {
                 check.steps.append(site.rawValue+(unavailable.contains(site) ? " 本轮暂停":" 暂时连接失败，稍后恢复"))
@@ -433,7 +451,7 @@ struct CatalogAudit {
                 }
                 if parallel,choice == .automatic,ahead==nil,i+1<order.count,
                    let isbn=CatalogRecord.isbn(input["ISBN"]),query==nil || query==isbn,
-                   let other=order.dropFirst(i+1).first(where:{!paused($0)}),!other.duxiu {
+                   let other=order.dropFirst(i+1).first(where:{!paused($0)}),!other.duxiu,other != .google {
                     let hk=CatalogHits.terms(input).dropFirst().first
                     let prefetchTerm=other == .hk && query==nil && (hk?.count ?? 0)>=4 ? hk ?? isbn:isbn
                     let key=Key(site:other,term:prefetchTerm,fields:input)
@@ -452,7 +470,7 @@ struct CatalogAudit {
                     CatalogRecord.isbn(input["ISBN"]) != nil && (hkTitle?.count ?? 0)>=4
                 var hits=try await fetch(site,input,titleFirst ? hkTitle:query){progress(prefix+" · "+$0)}
                 try Task.checkCancellation()
-                if choice == .automatic,!site.duxiu,site != .open,hits.records.isEmpty,
+                if choice == .automatic,!site.duxiu,site != .open,site != .google,hits.records.isEmpty,
                    !(site == .taiwan && region == .hongKong),site != .hkall,
                    let isbn=CatalogRecord.isbn(input["ISBN"]),query==nil || CatalogRecord.isbn(query)==isbn,
                    let title=CatalogHits.terms(input).dropFirst().first,

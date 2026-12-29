@@ -313,7 +313,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         var table:URL?
         while true {
             let origin=table?.lastPathComponent ?? (publicKey.isbn.isEmpty ? "可选本机表，首两列为 SS、DX，末列为 ISBN。":"本书 ISBN \(publicKey.isbn)")
-            alert.informativeText="\(origin)\n按 SS 或 DX 在本机定位 ISBN。仅将 ISBN 发往所选来源。网页目录供参考，请核对卷册。"
+            alert.informativeText="\(origin)\n按 SS 或 DX 在本机定位 ISBN。单站只向所选来源发送 ISBN。“多来源核对”依次向豆瓣、Open Library、三民书局发送同一 ISBN，保留一份目录，清空同名冲突页。"
             select.title=table==nil ? "选择书目表…":"移除书目表"
             switch alert.runModal() {
             case .alertFirstButtonReturn:
@@ -353,7 +353,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                 let (key,result)=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                 guard !closed,!Task.isCancelled else{return}
                 let count=result.text.split(separator:"\n").count
-                let info=provider.rawValue+" · \(count) 项 · \(result.unresolved) 项无跳页"+(provider == .library ? " · 依来源层级，目录可能不全":" · 层级为推断")
+                let info=provider.rawValue+" · \(count) 项 · \(result.unresolved) 项无跳页"+(provider == .library ? " · 依来源层级，目录可能不全":provider == .compare ? " · 请核对所选来源":" · 层级为推断")
                 if confirm {
                     let alert=NSAlert()
                     alert.messageText="请核对《\(result.title)》及册次"

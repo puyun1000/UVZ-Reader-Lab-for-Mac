@@ -81,8 +81,10 @@ enum PublicDirectory {
     }
     static func lookup(_ key:Key,book:BookArchive?,base:Int?,provider:Provider = .douban) async throws -> Result {
         guard let isbn=CatalogRecord.isbn(key.isbn),let url=URL(string:provider == .library ? "https://openlibrary.org/api/books?bibkeys=ISBN:\(isbn)&format=json&jscmd=details" : "https://book.douban.com/isbn/\(isbn)/") else {throw noISBN}
+        if provider == .sanmin {return try await EditionLookup.sanmin(isbn,book:book,base:base)}
+        if provider == .compare {return try await compare(key,book:book,base:base)}
         let cfg=URLSessionConfiguration.ephemeral
-        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.8 (Macintosh; macOS; public book catalogue)"]
+        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.9 (Macintosh; macOS; public book catalogue)"]
         cfg.urlCache=nil;cfg.httpCookieStorage=nil;cfg.urlCredentialStorage=nil
         cfg.timeoutIntervalForResource=22;cfg.timeoutIntervalForRequest=14
         let session=URLSession(configuration:cfg,delegate:Redirect(),delegateQueue:nil)
@@ -162,7 +164,7 @@ enum PublicDirectory {
         let map=book.map{PageAddressing($0,base:base ?? 1)}
         let typed=book?.usesPDGNumbering==true
         let suffix=try NSRegularExpression(pattern:#"(?:[/／]|[.·…．。⋯]{2,}|\s{2,})\s*([0-9]{1,6})\s*$"#)
-        let heading=try NSRegularExpression(pattern:#"^第\s*[一二三四五六七八九十百千零〇两0-9]+\s*(部分|部|篇|卷|章|节)"#)
+        let heading=try NSRegularExpression(pattern:#"^第\s*[一二三四五六七八九十百千零〇两0-9]+\s*(部分|部|篇|卷|章|节|節)"#)
         var result=[String](),issues=[String](),unresolved=0,numbered=0
         var parents=[Int](),front=true,checkedPreface=false
         var firstPreface:Int?
@@ -180,13 +182,13 @@ enum PublicDirectory {
             let compact=text.filter{!$0.isWhitespace}
             let isPreface=front && ["前言","自序","序言","序","序一","序二","出版说明","译序","代序","总序"].contains(compact)
             let isContents=front && ["目录","目次"].contains(compact)
-            let tail=["尾声","后记","结语","结论","附录","参考文献","索引","跋","致谢","出版后记"].contains(where:{compact.hasPrefix($0)})
+            let tail=["尾声","后记","结语","结论","附录","参考文献","索引","跋","致谢","出版后记","尾聲","後記","結語","結論","附錄","參考文獻","致謝","出版後記"].contains(where:{compact.hasPrefix($0)})
             if !isPreface && !isContents {front=false}
             if tail {parents=[]}
             var level=parents.count
             if let m=heading.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),let r=Range(m.range(at:1),in:text) {
                 let mark=String(text[r])
-                let rank=mark=="节" ? 2:(mark=="章" ? 1:0)
+                let rank=["节","節"].contains(mark) ? 2:(mark=="章" ? 1:0)
                 while let last=parents.last,last>=rank {parents.removeLast()}
                 level=parents.count
                 parents.append(rank)

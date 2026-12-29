@@ -51,7 +51,7 @@ enum PublicationRegion:String,CaseIterable {
 
 enum CatalogSource:String,CaseIterable {
     case automatic="按出版地",zhejiang="读秀 · 浙图",direct="读秀 · 官网",carsi="读秀 · CARSI",nlc="国家图书馆",douban="豆瓣读书",kong="孔夫子旧书网"
-    case sanmin="三民书局",taiwan="台湾国图 ISBN",primo="台湾国图馆藏",hk="香港公共图书馆",hkall="香港高校联合目录",ndl="日本国会图书馆",loc="美国国会图书馆",open="Open Library"
+    case sanmin="三民书局",taiwan="台湾国图 ISBN",primo="台湾国图馆藏",hk="香港公共图书馆",hkall="香港高校联合目录",ndl="日本国会图书馆",loc="美国国会图书馆",open="Open Library",google="Google 图书"
     var duxiu:Bool {self == .zhejiang || self == .direct || self == .carsi}
     static func recommendation(_ fields:CatalogRecord.Fields)->(CatalogSource?,String) {
         let (region,note)=PublicationRegion.infer(fields)
@@ -85,6 +85,7 @@ enum CatalogSource:String,CaseIterable {
         case .hk:base="https://webcat.hkpl.gov.hk/search/query";items=[("term_1",term),("theme","WEB"),("locale","zh_TW")]
         case .ndl:base="https://ndlsearch.ndl.go.jp/search";items=[("cs","bib"),("keyword",term)]
         case .loc:base="https://search.catalog.loc.gov/search";items=[("option","keyword"),("query",term)]
+        case .google:return ReferenceSite.google.url(term)
         case .open:base="https://openlibrary.org/search";items=[("q",term)]
         case .direct,.carsi:return URL(string:"https://www.duxiu.com/")
         case .zhejiang:return CatalogBrowser.portal
@@ -102,6 +103,7 @@ enum CatalogSource:String,CaseIterable {
     func allows(_ u:URL)->Bool {
         guard u.scheme=="https",u.user==nil,u.password==nil,u.port==nil,let host=u.host?.lowercased() else {return false}
         switch self {
+        case .google:return host=="books.google.com"
         case .kong:return ["search.kongfz.com","item.kongfz.com","book.kongfz.com","login.kongfz.com","www.kongfz.com"].contains(host)
         case .douban:return ["search.douban.com","book.douban.com","www.douban.com","accounts.douban.com"].contains(host)
         case .loc:return ["search.catalog.loc.gov","catalog.loc.gov","www.loc.gov"].contains(host)
@@ -146,6 +148,7 @@ extension CatalogSource {
         if selected.duxiu {
             return try await CatalogBrowser.shared.search(fields,on:parent,query:query,source:selected,allowSkip:allowSkip,progress:progress)
         }
+        if selected == .google {return try await EditionLookup.google(term)}
         if selected == .sanmin {return try await SanminCatalog.search(lookupTerm,fields)}
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
             return try await Self.openLibrary(isbn)

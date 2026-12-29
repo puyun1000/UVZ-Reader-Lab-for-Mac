@@ -9,6 +9,44 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+// Only synthetic fixture files or explicit single-ISBN smoke checks.
+if args.count==5 && args[1]=="--verify-edition" {
+    Task { @MainActor in
+        do {
+            guard let isbn=CatalogRecord.isbn(args[2]) else {throw PublicDirectory.noISBN}
+            let data=try Data(contentsOf:URL(fileURLWithPath:args[4]))
+            let local=try JSONDecoder().decode([String:String].self,from:data)
+            let hits:CatalogHits
+            if args[3]=="--online" {hits=try await EditionLookup.google(isbn)}
+            else {hits=try EditionLookup.googlePage(String(contentsOfFile:args[3],encoding:.utf8),isbn:isbn)}
+            var audit=CatalogComparison()
+            audit.include(hits,site:.google,local:local)
+            try emit(["record":hits.records.first?.values ?? [:],"matches":audit.sources.count,
+                      "values":audit.values,"conflicts":Array(audit.conflicts),"steps":audit.steps])
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    RunLoop.main.run()
+}
+if args.count==5 && args[1]=="--verify-catalogues" {
+    do {
+        let payload=try Data(contentsOf:URL(fileURLWithPath:args[4]))
+        let result:PublicDirectory.Result
+        if args[2]=="compare" {
+            let entries=try JSONDecoder().decode([[String]].self,from:payload)
+            guard !entries.isEmpty,entries.count<=3,entries.allSatisfy({$0.count==2}) else {throw ReaderFailure("无效样例。")}
+            let sites:[PublicDirectory.Provider]=[.douban,.library,.sanmin]
+            result=try PublicDirectory.reconcile(entries.enumerated().map{ i,row in
+                (sites[i],.init(title:row[0],url:URL(string:"about:blank")!,text:row[1],unresolved:0,warnings:[]))
+            })
+        } else {
+            let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+            guard let isbn=CatalogRecord.isbn(args[3]) else {throw PublicDirectory.noISBN}
+            result=try EditionLookup.sanminPage(String(decoding:payload,as:UTF8.self),url:URL(string:"https://www.sanmin.com.tw/product/index/123456")!,isbn:isbn,book:book,base:nil)
+        }
+        try emit(["text":result.text,"unresolved":result.unresolved,"notes":result.warnings]);exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
 if args.count==4 && args[1]=="--verify-ssid-form" {
     do {
         let request=try BookmarkStore.Remote.formRequest(args[2])
@@ -49,8 +87,8 @@ if args.count==7 && args[1]=="--verify-public-directory" {
             panel.sourceBook=book
             let editor=BookEditor(book:book)
             panel.onDirectory={editor.insertReferenceContents($0)}
-            if ["--online","--library"].contains(args[5]) {
-                panel.requestPublic(args[3],args[4],table:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),provider:args[5]=="--library" ? .library:.douban,confirm:false)
+            if ["--online","--library","--sanmin","--compare"].contains(args[5]) {
+                panel.requestPublic(args[3],args[4],table:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),provider:args[5]=="--library" ? .library:args[5]=="--sanmin" ? .sanmin:args[5]=="--compare" ? .compare:.douban,confirm:false)
                 while !panel.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
             } else if ["--fixture","--edition","--pasted"].contains(args[5]) {
                 let url=URL(string:"https://book.douban.com/subject/123456/")!
@@ -798,9 +836,9 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             }
             let auto=CatalogSource.automatic
             var local=["ISBN":"9787539135601","书名":"测试书","出版地":"上海"]
-            try check(auto.priority(local)==[.nlc,.douban,.kong,.zhejiang],"大陆优先国家图书馆")
+            try check(auto.priority(local)==[.nlc,.douban,.kong,.zhejiang,.google],"大陆优先国家图书馆，最后按 ISBN 查 Google 图书")
             local["SS号"]="12345678"
-            try check(auto.priority(local)==[.zhejiang,.nlc,.douban,.kong],"SS 线索优先读秀且不重复入口")
+            try check(auto.priority(local)==[.zhejiang,.nlc,.douban,.kong,.google],"SS 线索优先读秀且不重复入口")
             try check(auto.priority(["出版地":"臺北"]).prefix(2)==[.taiwan,.primo],"台湾优先国图两种目录")
             try check(auto.priority(["出版地":"九龙"]).prefix(2)==[.hkall,.hk],"香港优先高校联合目录与公图")
             try check(auto.priority(["出版地":"東京"]).first == .ndl,"日本优先国会图书馆")
@@ -816,7 +854,7 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             let result=try await run.collect(auto,fields:local,progress:{_ in}) { s,_,_,_ in
                 calls.append(s)
                 switch s {
-                case .zhejiang:return CatalogHits(records:[])
+                case .google,.zhejiang:return CatalogHits(records:[])
                 case .nlc:return rows(["出版社":"甲社","出版日期":"2021","原书定价":"39"])
                 case .douban:return rows(["作者":"张三","出版日期":"2021.05","原书定价":"40"])
                 default:return rows(["作者":"张三著","页数":"321"])
