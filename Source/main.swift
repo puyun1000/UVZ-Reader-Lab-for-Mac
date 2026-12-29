@@ -9,6 +9,39 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+// A read-only local fixture path and an explicit opt-in live test share the reader's parser.
+if args.count==7 && args[1]=="--verify-public-directory" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        do {
+            let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+            let draft=FilenameDraft(book:book)
+            let panel=OnlineReferences(ssid:draft.ss,fields:draft.metadata,mode:.bookmarks)
+            panel.sourceBook=book
+            let editor=BookEditor(book:book)
+            panel.onDirectory={editor.insertReferenceContents($0)}
+            if args[5]=="--online" {
+                panel.requestPublic(args[3],args[4],table:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),confirm:false)
+                while !panel.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
+            } else if args[5]=="--fixture" {
+                let url=URL(string:"https://book.douban.com/subject/123456/")!
+                let key=try PublicDirectory.identify(args[3],args[4],current:.init(ss:draft.ss,dx:draft.metadata["DX号"] ?? "",isbn:draft.metadata["ISBN"] ?? ""),table:nil)
+                let page=try PublicDirectory.parse(String(contentsOfFile:args[6],encoding:.utf8),url:url,isbn:key.isbn,book:book,base:nil)
+                panel.receiveDirectory(page.text,ssid:key.ss)
+            } else {throw ReaderFailure("请指定测试方式。")}
+            guard panel.adopt.isEnabled else {throw ReaderFailure(panel.status.stringValue)}
+            let content=panel.text.string
+            let check=try BookmarkReview(content,book:book)
+            panel.adoptDirectory()
+            guard editor.textView.string.hasSuffix(content) else {throw ReaderFailure("目录草稿文本不同。")}
+            let rows=try ContentsTextCodec.chapters(content,book:book)
+            try emit(["count":rows.count,"status":check.summary,"pages":rows.map(\.page),"levels":rows.map(\.level),"text":content,"draft":true])
+            exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    NSApp.run()
+}
 // Read-only source and correction tests. No automatic service discovery.
 if args.count==7 && args[1]=="--verify-bookmark-store" {
     _=NSApplication.shared
@@ -505,6 +538,10 @@ if args.count == 2,args[1] == "--online-model-tests" {
         }
         try NumberDirectory.validate("DX","00000001")
         try check(try NumberDirectory.parseText(numberSample)==envelope(numberSample),"原工具 TXT 与联网目录解析一致")
+        try check(try envelope("\t绪论\t1\n第一章\t2\n\t\t")=="绪论\t1\n第一章\t2","孤立绪论和末尾空白行")
+        try check((try? envelope("\t第一章\t1\n第二章\t2"))==nil,"不擅自提升正文首项")
+        try check(!PublicDirectory.isSubject(URL(string:"https://book.douban.com.example.org/subject/123/")!),"公开书页不接受其他域名")
+        try check(!PublicDirectory.isSubject(URL(string:"https://book.douban.com/subject/123/?token=x")!),"拒绝含参数的跳转地址")
         try check(try envelope(numberSample)=="卷一\t1\n\t章一\t1\n\t\t节一\t20","联动保留同页父子目录和原始页码")
         try check((try? envelope(numberSample,"B"))==nil,"拒绝上一次查询结果")
         try check((try? envelope(numberSample,"A","empty"))==nil,"空结果不复用旧内容")

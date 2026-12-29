@@ -35,7 +35,12 @@ enum NumberDirectory {
     static func parseText(_ input:String) throws -> String {
         let invalid=ReaderFailure("目录应为 TAB 缩进的标题、TAB 和正文页码。请核对层级、标题与页码。")
         var lines=[String](),last = -1
-        for line in input.replacingOccurrences(of:"\r\n",with:"\n").split(separator:"\n") {
+        let rows=input.replacingOccurrences(of:"\r\n",with:"\n").split(separator:"\n").filter{!$0.allSatisfy(\.isWhitespace)}
+        for (index,raw) in rows.enumerated() {
+            // Some exports indent the opening preface alone. Never flatten chapter gaps.
+            let isolated=index==0 && rows.count>1 && rows[1].first != "\t" && raw.first=="\t" &&
+                ["绪论","緒論","序","前言","导言","導言","引言"].contains(String(raw.dropFirst().prefix(while:{$0 != "\t"})))
+            let line=isolated ? raw.dropFirst():raw
             let depth=line.prefix(while:{$0=="\t"}).count
             let pair=line.dropFirst(depth).split(separator:"\t",omittingEmptySubsequences:false)
             guard lines.count<10000,depth<=last+1,pair.count==2,
