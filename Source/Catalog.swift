@@ -74,19 +74,49 @@ struct RecordIDs {
     // Verify the nested detail URL independently. A number elsewhere in the
     // proxy prefix, filename, timestamp or query is never a book identifier.
     static func readerPath(_ url:URL) -> (ss:String,dx:String)? {
-        guard let u=URLComponents(url:url,resolvingAgainstBaseURL:false),
-              u.scheme=="https",u.user==nil,u.password==nil,u.port==nil,let host=u.host?.lowercased(),
-              (host=="erm.zjlib.cn" && u.path.hasPrefix("/goto/")) || host.hasSuffix(".duxiu.com") || host.hasSuffix(".chaoxing.com") || host.hasSuffix(".superlib.net"),
-              let ss=BookMetadata.captures(#"/jpgfs/book/base/([0-9]{8})/"#,u.path).first?.first,
-              digits(ss,8...8) else {return nil}
-        let back=u.queryItems?.filter{$0.name.lowercased()=="url"} ?? []
+        guard url.absoluteString.utf8.count<=8192,
+              let u=URLComponents(url:url,resolvingAgainstBaseURL:false),
+              u.scheme=="https",u.user==nil,u.password==nil,u.port==nil,u.fragment==nil,
+              let host=u.host?.lowercased() else {return nil}
+        let proxy=host=="erm.zjlib.cn"
+        let path=u.percentEncodedPath
+        let ids=BookMetadata.captures(#"/jpgfs/book/base/([0-9]{8})(?=/)"#,path)
+        guard ids.count==1,let ss=ids.first?.first,digits(ss,8...8),
+              path.components(separatedBy:"/jpgfs/book/base/").count==2,
+              !path.contains("/../"),!path.contains("/./"),
+              proxy ? path.hasPrefix("/goto/"):path.hasPrefix("/jpgfs/book/base/"),
+              proxy || host.hasSuffix(".duxiu.com") || host.hasSuffix(".chaoxing.com") || host.hasSuffix(".superlib.net") else {return nil}
+        let params=u.queryItems ?? []
+        let back=params.filter{$0.name.lowercased()=="url"}
         guard back.count==1,let raw=back.first?.value,let link=URLComponents(string:raw),
-              link.path.lowercased().hasSuffix("/bookdetail.jsp"),link.host?.lowercased()==host,
-              link.scheme=="https",link.user==nil,link.password==nil,link.port==nil,
-              host != "erm.zjlib.cn" || link.path.hasPrefix("/goto/") else {return nil}
-        let dx=link.queryItems?.filter{["dxnumber","dxid"].contains($0.name.lowercased())} ?? []
+              let target=link.host?.lowercased(),link.scheme=="https",link.user==nil,link.password==nil,link.port==nil,link.fragment==nil else {return nil}
+        let detail=link.percentEncodedPath.lowercased()
+        if proxy {
+            guard target==host,detail.hasPrefix("/goto/"),detail.hasSuffix("/bookdetail.jsp") else {return nil}
+        } else {
+            let knownPair=["img.duxiu.com","img1.duxiu.com"].contains(host) && ["book.duxiu.com","book1.duxiu.com"].contains(target)
+            guard (target==host || knownPair),detail=="/bookdetail.jsp" ||
+                    (target==host && detail.range(of:#"^/views/specific/[0-9]+/bookdetail\.jsp$"#,options:.regularExpression) != nil) else {return nil}
+        }
+        let nested=link.queryItems ?? []
+        let dx=nested.filter{["dxnumber","dxid"].contains($0.name.lowercased())}
         guard dx.count==1,let id=dx.first?.value,digits(id,6...20) else {return nil}
+        for (items,names,expected) in [(params,["dxnumber","dxid"],id),(params,["ssid","ssnumber"],ss),(nested,["ssid","ssnumber"],ss)] {
+            let copies=items.filter{names.contains($0.name.lowercased())}
+            guard copies.count<=1,copies.allSatisfy({$0.value==expected}) else {return nil}
+        }
         return (ss,id)
+    }
+    // This function never opens the clipboard URL or returns its query parameters.
+    static func verifiedTrial(_ raw:String,expectedSS:String,expectedDX:String)throws->(ss:String,dx:String) {
+        let text=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard text.utf8.count<=8192,!text.contains(where:\.isWhitespace),
+              let u=URL(string:text.replacingOccurrences(of:"&amp;",with:"&"),encodingInvalidCharacters:false),
+              let pair=readerPath(u) else {throw ReaderFailure("请复制一条含同册回链的读秀试读网址。未访问该地址。")}
+        guard expectedSS.isEmpty || expectedSS==pair.ss,expectedDX.isEmpty || expectedDX==pair.dx else {
+            throw ReaderFailure("试读链接中的书号与本书或输入的书号不符，未填入。")
+        }
+        return pair
     }
     mutating func readURL(_ text:String, index:CoverIndex?) {
         guard text.utf8.count<=8192,

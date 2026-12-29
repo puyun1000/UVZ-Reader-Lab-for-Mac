@@ -890,6 +890,11 @@ if args.count==2,args[1]=="--catalog-routing-tests" {
             var linked=CatalogRecord(values:["DX号":dxFixture,"SS号":"12345678"])
             try check((try? DXReader.matchedSS(dxFixture,records:[linked],fields:[:]))=="12345678","浙图同册唯一双号")
             try check((try? DXReader.matchedSS(dxFixture,records:[linked,linked],fields:[:]))==nil,"重复题录不核号")
+            var secondVolume=linked
+            secondVolume.values["书名"]="测试书 下册"
+            try check((try? DXReader.matchedSS(dxFixture,records:[secondVolume],fields:["书名":"测试书 上册"]))==nil,"即使号码相符也拦截卷次冲突")
+            secondVolume.values=["DX号":dxFixture,"SS号":"12345678","数字版次":"第3版"]
+            try check((try? DXReader.matchedSS(dxFixture,records:[secondVolume],fields:["数字版次":"第2版"]))==nil,"即使号码相符也拦截版次冲突")
             linked.inferredSS=true
             try check((try? DXReader.matchedSS(dxFixture,records:[linked],fields:[:]))==nil,"不使用封面推测号")
             let merchant=CatalogHits(records:[CatalogRecord(values:["ISBN":"9787539135601","书名":"测试书","作者":"甲","出版社":"甲社"])])
@@ -1205,6 +1210,17 @@ if args.count == 2,args[1] == "--naming-model-tests" {
   let wrongHost=example.replacingOccurrences(of:"%2Ferm.zjlib.cn",with:"%2Ferm.zjlib.cn.invalid")
   try check(RecordIDs.readerPath(URL(string:wrongHost)!)==nil,"试读回链主机不符不采信")
   try check(RecordIDs.readerPath(URL(string:example+"&url=other")!)==nil,"多个回链不采用")
+  let directTrial="https://img.duxiu.com/jpgfs/book/base/12345678/test/preview.shtml?url=https%3A%2F%2Fbook.duxiu.com%2FbookDetail.jsp%3Fdxid%3D000006050222"
+  let pair=try RecordIDs.verifiedTrial(directTrial,expectedSS:"",expectedDX:"000006050222")
+  try check(pair.ss=="12345678" && pair.dx=="000006050222","以正规图片试读路径和同册回链核实双号")
+  try check((try? RecordIDs.verifiedTrial(example,expectedSS:"",expectedDX:"000006050221"))==nil,"试读回链不同 DX 停止")
+  try check((try? RecordIDs.verifiedTrial(example,expectedSS:"99999999",expectedDX:""))==nil,"试读路径不同 SS 停止")
+  try check((try? RecordIDs.verifiedTrial(example+"&ssid=11111111",expectedSS:"",expectedDX:""))==nil,"外层 SS 与路径冲突")
+  try check((try? RecordIDs.verifiedTrial(example+"&dxid=000006050221",expectedSS:"",expectedDX:""))==nil,"外层 DX 与回链冲突")
+  try check((try? RecordIDs.verifiedTrial(example+"%26ssid%3D11111111",expectedSS:"",expectedDX:""))==nil,"内层编号与试读冲突")
+  try check((try? RecordIDs.verifiedTrial(example+"%26dxid%3D000006050222",expectedSS:"",expectedDX:""))==nil,"内层 DX 重复拒绝")
+  try check((try? RecordIDs.verifiedTrial(example+"\\n"+example,expectedSS:"",expectedDX:""))==nil,"剪贴板多链接不采用")
+  try check((try? RecordIDs.verifiedTrial(directTrial.replacingOccurrences(of:"book.duxiu.com",with:"book.duxiu.com.example.org"),expectedSS:"",expectedDX:""))==nil,"非指定回链主机拒绝")
   let wrongID=try CatalogRecord.parse("书名=甲\nDX号=000006050333\n"+example)[0]
   try check(wrongID.values["SS号"]==nil && !wrongID.warning.isEmpty,"同册编号冲突不补齐")
   let baseline=["书名":"示例集第4辑","ISBN":"0306406152"]

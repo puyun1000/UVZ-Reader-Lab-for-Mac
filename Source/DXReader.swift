@@ -36,7 +36,8 @@ import WebKit
         let matches=records.filter{$0.values["DX号"]==dx}
         guard matches.count==1,let row=matches.first,row.warning.isEmpty,!row.inferredSS,
               let ss=row.values["SS号"],RecordIDs.digits(ss,8...8),
-              !(row.conflicts(fields).contains("ISBN") || row.conflicts(fields).contains("SS号")) else {
+              !row.conflicts(fields).contains(where:{["ISBN","SS号","数字版次","版本说明"].contains($0)}),
+              CatalogPart(fields).compatible(with:CatalogPart(row.values)) else {
             throw ReaderFailure("没有从同一 DX 号的读秀题录或试读链接核实唯一 SS 号。可改用移动图书馆核号。")
         }
         return ss

@@ -22,8 +22,23 @@ import AppKit
     func webView(_ webView:WKWebView,didFinish navigation: WKNavigation!) {
         if index==fixtures.count {
             web.callAsyncJavaScript(LoginPage.fillLibraryLogin,arguments:["username":"placeholder","secret":"placeholder","automatic":self.formIndex != 0],in:nil,in:.defaultClient){result in
-                guard (try? result.get()) as? Bool == (self.formIndex==0 || self.formIndex==4) else {print("Login fixture",self.formIndex);exit(1)}
-                self.formIndex+=1;self.nextPage()
+                guard (try? result.get()) as? Bool == ([0,4,10].contains(self.formIndex)) else {print("Login fixture",self.formIndex);exit(1)}
+                if self.formIndex==10 {
+                    let check="""
+                    const a=document.querySelector('#form_item_readerId'),p=document.querySelector('#form_item_password');
+                    if(a.value!==username||p.value!==secret||document.querySelector('#form_item_agree').checked)return false;
+                    p.value='';
+                    const fill=async()=>{\(LoginPage.fillLibraryLogin)};
+                    if(await fill() || p.value)return false;
+                    const f=document.querySelector('form');
+                    f.replaceWith(f.cloneNode(true));
+                    return await fill();
+                    """
+                    webView.callAsyncJavaScript(check,arguments:["username":"placeholder","secret":"placeholder","automatic":true],in:nil,in:.defaultClient){r in
+                        guard (try? r.get()) as? Bool==true else {print("new form check");exit(1)}
+                        self.formIndex+=1;self.nextPage()
+                    }
+                } else {self.formIndex+=1;self.nextPage()}
             }
             return
         }
@@ -32,8 +47,31 @@ import AppKit
             do {
                 let value=try r.get() as? [String:Any]
                 guard let row=(value?["rows"] as? [[String:Any]])?.first,let fields=row["fields"] as? [String:String],fields["作者"]=="张三主编",fields["出版社"]=="北京：甲社",fields["出版日期"]=="2019.01",fields["ISBN"]=="978-0-306-40615-7",fields["中图法分类号"]=="K294.11-53",fields["参考文献格式"]=="例子[M]",row["ss"] as? [String]==["12345678"],value?["trial"] as? Bool==true else {exit(1)}
-                self.checkSession()
+                self.checkTrial()
             } catch {print(error);exit(1)}
+        }
+    }
+    func checkTrial() {
+        let script = """
+        const locate=\(CatalogPage.trialAnchor);
+        const dx='000000123456';
+        const has=(href)=>{
+          document.body.innerHTML='<a>目錄試讀</a>';
+          document.querySelector('a').href=href;
+          return !!locate(dx);
+        };
+        if(!has('readDetail.jsp?x=1&dxNumber='+dx)||!has('readDetail.jsp?dxid='+dx))return false;
+        if(has('readDetail.jsp?dxNumber='+dx+'&dxid='+dx)||has('readDetail.jsp?dxNumber='+dx+'0'))return false;
+        if(has('https://example.org/readDetail.jsp?dxNumber='+dx)||has('wrong.jsp?dxNumber='+dx))return false;
+        has('readDetail.jsp?DXNumber='+dx);
+        let clicks=0;
+        document.querySelector('a').addEventListener('click',e=>{clicks++;e.preventDefault()});
+        const perform=()=>{\(CatalogPage.openTrial)};
+        return perform()&&clicks===1;
+        """
+        web.callAsyncJavaScript(script,arguments:[:],in:nil,in:.defaultClient){r in
+            guard (try? r.get()) as? Bool==true else {print("trial fixture");exit(1)}
+            self.checkSession()
         }
     }
     func checkSession() {
@@ -73,6 +111,9 @@ import AppKit
         }
     }
     let fixtures:[(String,String,[String:String])]=[
+        ("webcat.hkpl.gov.hk/lib/item","乙 / 甲<br>標準號碼<br>9780140328721<br>9780141387451",["state":"ambiguous"]),
+        ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細書目 題名 測試書 創建者 乙 識別號 ISBN : 9780140328721 識別號 ISBN : 9780141387451",["state":"ambiguous"]),
+        ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細資料 書名 測試書 主要作者 乙著 出版項 香港 ： 甲社，2021 建立日期 2021 格式 350 pages 識別號 ISBN : 978-0-14-032872-1 其他版本 ISBN : 9780141387451",["书名":"測試書","作者":"乙著","ISBN":"9780140328721","出版社":"甲社","出版日期":"2021"]),
         ("webcat.hkpl.gov.hk/lib/item","題名：測試書 / 甲著.<br>出版項：香港 : 甲社, 2025.<br>標準號碼：9780140328721<br>標準號碼：0140328726<BR>著錄：xii, 302 面<br>推薦書目<br>標準號碼：9780141387451",["书名":"測試書","作者":"甲著","ISBN":"9780140328721","出版日期":"2025","页数":"302"]),
         ("webcat.hkpl.gov.hk/lib/item","乙 / 甲<br>標準號碼<br>9780140328721<br>標準號碼<br>9780141387451",["state":"ambiguous"]),
         ("julac-cuhk.primo.exlibrisgroup.com/discovery/fulldisplay","詳細資料 書名 測試書 主要作者 乙著 出版商 香港 : 甲社 建立日期 2021 格式 350 pages 識別號 ISBN : 978-0-14-032872-1 其他版本 ISBN : 9780141387451",["书名":"測試書","作者":"乙著","ISBN":"9780140328721"]),
@@ -106,7 +147,10 @@ import AppKit
                          ("www.zjlib.cn","<input type='text'><input type='password'>"),
                          ("www.zjlib.cn",controls.replacingOccurrences(of:"</form>",with:"<button formaction='https://example.org/'></button></form>")),
                          ("www.zjlib.cn",controls.replacingOccurrences(of:"form_item_readerId",with:"form_item_phone")),
-                         ("www.zjlib.cn","<div style='display:none'>"+controls+"</div>")]
+                         ("www.zjlib.cn","<div style='display:none'>"+controls+"</div>"),
+                         ("www.zjlib.cn",controls.replacingOccurrences(of:"type='text'",with:"type='text' value='placeholder'")),
+                         ("www.zjlib.cn",controls.replacingOccurrences(of:"type='password'",with:"type='password' value='manual'")),
+                         ("www.zjlib.cn",controls.replacingOccurrences(of:"type='text'",with:"type='text' maxlength='4'"))]
             if formIndex>=samples.count {exit(0)}
             let f=samples[formIndex]
             web.loadHTMLString(f.1,baseURL:URL(string:"https://"+f.0+"/")!)

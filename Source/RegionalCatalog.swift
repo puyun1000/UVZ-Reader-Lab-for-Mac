@@ -338,7 +338,18 @@ enum SitePage {
         });
         const get=name=>values(name)[0];
         const display=get('題名|書名|Title')||fields.find(l=>l.includes(' / '));
-        const codes=values('標準號碼|國際標準書號|ISBN|Standard Number');
+        // A single label can govern several lines, one per binding or edition.
+        const codes=[];
+        let readingNumbers=false;
+        for(const line of fields){
+          const label=line.match(/^(?:標準號碼|國際標準書號|ISBN(?:-1[03])?|Standard Number)(?:\s*[:：]\s*|\s+|$)(.*)$/i);
+          if(label){
+            readingNumbers=true;
+            if(label[1])codes.push(label[1]);
+          }else if(readingNumbers&&/^(?:97[89][ -]?)?\d(?:[ -]?\d){8}[ -]?[\dX](?!\d)/i.test(line)){
+            codes.push(line);
+          }else readingNumbers=false;
+        }
         if(codes.length&&!singleISBN(codes))return {ambiguous:true};
         put('ISBN',singleISBN(codes));
         put('书名',display?.split(' / ')[0]);put('作者',display?.split(' / ')[1]?.replace(/\.$/,'')||get('著者|作者|Author'));
@@ -395,20 +406,23 @@ enum SitePage {
       }else if(host==='julac-cuhk.primo.exlibrisgroup.com' && path==='/discovery/fulldisplay'){
         if(!/詳細書目|詳細資料/.test(text))return {};
         const detail=clean(text).split(/詳細書目|詳細資料/).pop().split(/連結|相關書目|推薦書目|其他版本/)[0].trim();
-        const numbers=detail.split('識別號')[1]?.split(/Note|附註|備註|目次/)[0]||'';
+        const numbers=detail.split('識別號').slice(1).join(' ').split(/Note|附註|備註|目次/)[0]||'';
         const ids=Array.from(numbers.matchAll(/ISBN(?:-1[03])?\s*[:：]?\s*((?:97[89][ -]?)?\d(?:[ -]?\d){8}[ -]?[\dX])(?!\d)/gi),m=>m[1]);
         const code=singleISBN(ids);
         if(!code)return ids.length>1?{ambiguous:true}:{};
         put('ISBN',code);
-        const creator=detail.match(/(?:創建者|主要作者|著者)\s+(.+?)\s+(?:貢獻者|主題|摘要|出版商|版本|建立日期|格式)/)?.[1];
+        const creator=detail.match(/(?:創建者|主要作者|著者)\s+(.+?)\s+(?:貢獻者|主題|摘要|出版商|出版項|出版者|版本|建立日期|格式)/)?.[1];
         if(creator&&!/^\d+$/.test(creator)&&creator.length<120)put('作者',creator);
-        const title=detail.match(/^(?:題名|書名)\s+(.+?)\s+(?:創建者|主要作者|著者|貢獻者|摘要|主題|出版商|版本|建立日期|格式)/)?.[1];
+        const title=detail.match(/^(?:題名|書名)\s+(.+?)\s+(?:創建者|主要作者|著者|貢獻者|摘要|主題|出版商|出版項|出版者|版本|建立日期|格式)/)?.[1];
         // Separate a catalogued parallel title only when it adds no volume information.
         const pair=title?.split(/\s+=\s+/);
         put('书名',pair?.length===2 && /[一-鿿]/.test(pair[0]) && /^[a-z]/i.test(pair[1]) &&
             !/(?:\bvol(?:ume)?s?\.?|\bpart|\bedition|\bbook\s+\d|\d+(?:nd|st|rd|th)\b|[冊册卷版])/i.test(pair[1]) ? pair[0]:title);
-        const imprint=detail.match(/出版商\s+([^:：;；]{1,22})\s*[:：]\s*([^;；]+?)\s+(?:版本|連續出版物|建立日期|格式|語言|識別號)/);
-        if(imprint){put('出版地',imprint[1]);put('出版社',imprint[2])}
+        const imprint=detail.match(/(?:出版商|出版者|出版項)\s+([^:：;；]{1,22})\s*[:：]\s*([^;；]+?)\s+(?:版本|連續出版物|建立日期|格式|語言|識別號)/);
+        if(imprint){
+          put('出版地',imprint[1]);
+          put('出版社',imprint[2].replace(/[,，]\s*\[?(?:19|20)\d{2}\]?\.?$/,''));
+        }
         put('数字版次',detail.match(/版本\s+(第?[一二三四五六七八九十0-9]+版)/)?.[1]);
         put('出版日期',detail.match(/建立日期\s+\[?((?:19|20)\d{2})\b/)?.[1]);
         put('页数',detail.match(/格式\s+(?:[ivxlcdm]+,\s*)?(\d+)\s*(?:面|頁|pages)/i)?.[1]);

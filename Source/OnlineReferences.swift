@@ -107,7 +107,10 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         var db=UserDefaults.standard.url(forKey:"BookmarkStoreFile")
         var map=UserDefaults.standard.url(forKey:"BookmarkMapFile")
         let panel=NSAlert()
-        init(numberRow:NSStackView) {
+        let choice:NSSegmentedControl
+        let feedback=NSTextField(wrappingLabelWithString:"")
+        init(numberRow:NSStackView,choice:NSSegmentedControl) {
+            self.choice=choice
             super.init()
             panel.messageText="按号取书签"
 
@@ -125,15 +128,24 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             let mapRow=NSStackView(views:[mapping,clear])
             let help=CenteredTextField(labelWithString:"对照表可选，前两列为 SS、DX，以逗号或制表符分隔。")
             help.font = .systemFont(ofSize:11);help.textColor = .secondaryLabelColor
-            let stack=NSStackView(views:[numberRow,source,file,server,mapRow,help])
+            feedback.font = .systemFont(ofSize:12)
+            feedback.widthAnchor.constraint(equalToConstant:410).isActive=true
+            feedback.heightAnchor.constraint(equalToConstant:34).isActive=true
+            let stack=NSStackView(views:[numberRow,feedback,source,file,server,mapRow,help])
             stack.orientation = .vertical;stack.alignment = .leading;stack.spacing=8
-            for v in [file,server,mapRow] {v.widthAnchor.constraint(equalToConstant:370).isActive=true}
-            stack.frame=NSRect(x:0,y:0,width:370,height:164)
+            for v in [file,server,mapRow] {v.widthAnchor.constraint(equalToConstant:410).isActive=true}
+            stack.frame=NSRect(x:0,y:0,width:410,height:205)
             panel.accessoryView=stack
             panel.addButton(withTitle:"查询");panel.addButton(withTitle:"取消")
             refresh()
         }
+        @objc func numberChanged(_ note:Notification) {clearFeedback()}
+        func clearFeedback() {
+            feedback.textColor = .secondaryLabelColor
+            feedback.stringValue="也可复制官网试读页地址，在本机核对 SS 和 DX。"
+        }
         @objc func refresh() {
+            clearFeedback()
             let form=source.selectedSegment==2
             panel.informativeText=form ? "仅向 wbfan.site 提交一次 SS 号，计入网站额度。DX 优先使用本册双号或对照表。缺少对应关系时，可在浙图读秀或移动图书馆核号。":"可使用 dx_bookmark 兼容库或自己的服务。在线查询只发送 SS 号。若库内没有 DX 列，可用本册双号或指定对照表。"
             file.isHidden=source.selectedSegment != 0;server.isHidden=source.selectedSegment != 1
@@ -152,16 +164,42 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             }
         }
     }
+    @objc private func pasteTrialID(_ sender:NSButton) {
+        guard let ui=storeConfig else {return}
+        let choice=ui.choice
+        let entered=numberField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        do {
+            if !entered.isEmpty {try NumberDirectory.validate(choice.selectedSegment==0 ? "SS":"DX",entered)}
+            let raw=NSPasteboard.general.string(forType:.string) ?? ""
+            let pair=try RecordIDs.verifiedTrial(raw,expectedSS:sourceSSID,expectedDX:knownDX)
+            guard entered.isEmpty || entered==(choice.selectedSegment==0 ? pair.ss:pair.dx) else {
+                throw ReaderFailure("试读链接与输入的书号不符。")
+            }
+            choice.selectedSegment=0
+            selectKind(choice)
+            numberField.stringValue=pair.ss
+            ui.refresh()
+            ui.feedback.textColor = .labelColor
+            ui.feedback.stringValue="已核对 DX "+pair.dx+" 和 SS "+pair.ss+"。\n确认册次后再查询。试读网址不会发送。"
+        } catch {
+            ui.feedback.textColor = .systemRed
+            ui.feedback.stringValue=error.localizedDescription
+        }
+    }
     @objc private func openStore() {
         guard task==nil else{return}
         let choice=NSSegmentedControl(labels:["SS 号","DX 号"],trackingMode:.selectOne,target:self,action:#selector(selectKind(_:)))
         choice.selectedSegment=ssid.stringValue.isEmpty && !knownDX.isEmpty ? 1:0
         selectKind(choice)
-        let row=NSStackView(views:[choice,numberField])
-        row.widthAnchor.constraint(equalToConstant:370).isActive=true
-        let ui=StorePanel(numberRow:row)
+        let paste=button("从试读链接核号",#selector(pasteTrialID(_:)))
+        paste.toolTip="只在本机读取剪贴板中的试读链接，核对 DX 与 SS，不打开、保存或转发网址。"
+        let row=NSStackView(views:[choice,numberField,paste])
+        numberField.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        row.widthAnchor.constraint(equalToConstant:410).isActive=true
+        let ui=StorePanel(numberRow:row,choice:choice)
         storeConfig=ui
-        defer {storeConfig=nil;numberField.removeFromSuperview()}
+        NotificationCenter.default.addObserver(ui,selector:#selector(StorePanel.numberChanged(_:)),name:NSControl.textDidChangeNotification,object:numberField)
+        defer {NotificationCenter.default.removeObserver(ui);storeConfig=nil;numberField.removeFromSuperview()}
         while ui.panel.runModal() == .alertFirstButtonReturn {
             do {
                 let kind=choice.selectedSegment==0 ? "SS":"DX"
@@ -186,7 +224,10 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                 if let map=ui.map {defaults.set(map,forKey:"BookmarkMapFile")} else {defaults.removeObject(forKey:"BookmarkMapFile")}
                 requestStore(kind,value,db:online ? nil:ui.db,map:ui.map,server:endpoint)
                 return
-            } catch {ui.panel.informativeText=error.localizedDescription}
+            } catch {
+                ui.feedback.textColor = .systemRed
+                ui.feedback.stringValue=error.localizedDescription
+            }
         }
     }
     func requestStore(_ kind:String,_ value:String,db:URL?,map:URL?,server:String?,form:Bool=false) {
@@ -477,6 +518,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         status.stringValue="已还原上次修正前的目录。"
     }
     @objc private func selectKind(_ choice:NSSegmentedControl) {
+        storeConfig?.clearFeedback()
         numberField.placeholderString=choice.selectedSegment==0 ? "8 位 SS 号":"DX 号，保留前导零"
         numberField.stringValue=choice.selectedSegment==0 ? ssid.stringValue:knownDX
     }
