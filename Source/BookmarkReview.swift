@@ -130,3 +130,94 @@ struct BookmarkReview {
         return (verified,findings.count)
     }
 }
+
+/// Compare a downloaded outline with the open volume. Never infer that a
+/// missing leaf within the numbered run belongs to a different volume.
+struct VolumeReview {
+    let text:String, details:[String], corrected:Int, outside:Int, structural:Int
+    var summary:String { "同名跳页建议 \(corrected) 项 · 册外候选 \(outside) 项 · 层级差异 \(structural) 项" }
+    init(_ source:String,book:BookArchive,base:Int=1) throws {
+        guard !source.isEmpty,source.utf8.count<=2_097_152,(1...book.pages.count).contains(base) else {
+            throw ReaderFailure("请核对目录及正文基准页。")
+        }
+        let map=PageAddressing(book,base:base)
+        let numbers=book.usesPDGNumbering ? map.pages(in:5).map{book.pages[$0].number}:[]
+        let low=numbers.min() ?? 1,high=numbers.max() ?? 0
+        func folded(_ title:String)->String {
+            // Converting a simplified context and its traditional spelling can
+            // otherwise produce different forms of the same 著 in 论著.
+            let transform=StringTransform("Traditional-Simplified")
+            let first=title.applyingTransform(transform,reverse:false) ?? title
+            return BookmarkReview.key(first.applyingTransform(transform,reverse:false) ?? first)
+        }
+        let originals=Dictionary(grouping:book.chapters,by:{folded($0.title)})
+        let resolvedKeys=Set(originals.compactMap { key,entries in
+            entries.contains(where:{$0.unresolvedDAT==nil && book.pages.indices.contains($0.pageIndex)}) ? key:nil
+        })
+        struct Row {
+            let level:Int, title:String, key:String, token:String, line:String
+        }
+        var rows=[Row](),last = -1
+        for line in source.components(separatedBy:.newlines) where !line.trimmingCharacters(in:.whitespaces).isEmpty {
+            let depth=line.prefix(while:{$0=="\t"}).count
+            let parts=line.dropFirst(depth).components(separatedBy:"\t")
+            let name=parts[0].trimmingCharacters(in:.whitespaces)
+            guard depth<=32,depth<=last+1,!name.isEmpty,!name.contains("|"),parts.count<=2,rows.count<10000 else {
+                throw ReaderFailure("请先核对第 \(rows.count+1) 项标题和层级。")
+            }
+            rows.append(Row(level:depth,title:name,key:folded(name),token:parts.count==2 ? parts[1]:"",line:line))
+            last=depth
+        }
+        let counts=Dictionary(grouping:rows.indices,by:{rows[$0].key})
+        var matches=[Int:BookChapter](),anchors=Set<Int>()
+        for (i,r) in rows.enumerated() {
+            guard r.key.count>=2,counts[r.key]?.count==1,let group=originals[r.key],group.count==1,
+                  let c=group.first,c.unresolvedDAT==nil,book.pages.indices.contains(c.pageIndex) else {continue}
+            matches[i]=c
+            if let n=Int(r.token),n>0,(try? map.resolve(r.token))==c.pageIndex+1 {anchors.insert(c.pageIndex)}
+        }
+        var edited=rows.map(\.line),removed=Set<Int>(),notes=[String](),fixes=0,diffs=0,inside=Set<Int>()
+        for (i,row) in rows.enumerated() {
+            if let c=matches[i],row.level != c.level {
+                diffs+=1
+                notes.append("第 \(i+1) 项　\(row.title)　层级 \(row.level+1)／本书 \(c.level+1)，保留来稿层级")
+            }
+            guard let n=Int(row.token),n>0 else {continue}
+            if low>1,n>=low,n<=high,(try? map.resolve(row.token)) != nil {inside.insert(n)}
+            if let c=matches[i],anchors.count>=3 {
+                let target=c.pageIndex+1
+                if (try? map.resolve(row.token)) != target {
+                    let token=map.token(target)
+                    guard try map.resolve(token)==target else {throw ReaderFailure("同名目标不能唯一定位。")}
+                    edited[i]=String(repeating:"\t",count:row.level)+row.title+"\t"+token
+                    fixes+=1
+                    notes.append("第 \(i+1) 项　\(row.title)　\(row.token) → \(token)（物理第 \(target) 页）")
+                }
+            } else if low>1,n<low,!resolvedKeys.contains(row.key) {
+                removed.insert(i)
+            }
+        }
+        // Only propose dropping a leading block preceding a non-first volume.
+        // Preserve the ancestors of every surviving entry as untargeted groups.
+        if inside.count<3 {removed.removeAll()}
+        var seenBody=false,parents=[Int](),groups=Set<Int>()
+        for (i,row) in rows.enumerated() {
+            while parents.count>row.level {parents.removeLast()}
+            if seenBody {removed.remove(i)}
+            if let n=Int(row.token),n>=low,n<=high {seenBody=true}
+            if !removed.contains(i) {
+                for p in parents where removed.contains(p) {groups.insert(p)}
+            }
+            parents.append(i)
+        }
+        for i in removed.sorted() {
+            let r=rows[i]
+            let action=groups.contains(i) ? "保留上级标题，移除目标":"暂不纳入本册"
+            notes.append("第 \(i+1) 项　\(r.title)　\(r.token) < 正文起页 \(low)，\(action)")
+            if groups.contains(i) {edited[i]=String(repeating:"\t",count:r.level)+r.title}
+        }
+        let output=edited.indices.filter{!removed.contains($0) || groups.contains($0)}.map{edited[$0]}.joined(separator:"\n")
+        if fixes>0 || !removed.isEmpty {_=try BookmarkReview(output,book:book,base:base)}
+        text=output;details=notes;corrected=fixes;outside=removed.count;structural=diffs
+    }
+}

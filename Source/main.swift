@@ -9,6 +9,34 @@ func emit(_ value: [String: Any]) throws {
 }
 
 let args = CommandLine.arguments
+if args.count==4 && args[1]=="--verify-ssid-form" {
+    do {
+        let request=try BookmarkStore.Remote.formRequest(args[2])
+        let result=try BookmarkStore.Remote.formResult(Data(contentsOf:URL(fileURLWithPath:args[3])),ss:args[2])
+        try emit(["text":result.text,"payload":try JSONSerialization.jsonObject(with:request.httpBody!),"method":request.httpMethod ?? ""])
+        exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
+if args.count==4 && args[1]=="--verify-volume-review" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    do {
+        let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+        let panel=OnlineReferences(ssid:"",fields:[:],mode:.bookmarks)
+        panel.sourceBook=book
+        let original=try String(contentsOfFile:args[3],encoding:.utf8)
+        panel.receiveDirectory(original,ssid:"")
+        let result=try panel.applyVolume(confirm:false)
+        let rows=try ContentsTextCodec.chapters(panel.text.string,book:book)
+        let content=panel.text.string
+        panel.restore()
+        let sites=ReferenceSite.allCases.compactMap{$0.url("test & + #")?.absoluteString}
+        try emit(["pages":rows.map(\.page),"levels":rows.map(\.level),"corrected":result.corrected,
+                  "outside":result.outside,"structural":result.structural,"restored":panel.text.string==original,
+                  "details":result.details,"content":content,"sites":sites])
+        exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
 // A read-only local fixture path and an explicit opt-in live test share the reader's parser.
 if args.count==7 && args[1]=="--verify-public-directory" {
     _=NSApplication.shared
@@ -21,13 +49,20 @@ if args.count==7 && args[1]=="--verify-public-directory" {
             panel.sourceBook=book
             let editor=BookEditor(book:book)
             panel.onDirectory={editor.insertReferenceContents($0)}
-            if args[5]=="--online" {
-                panel.requestPublic(args[3],args[4],table:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),confirm:false)
+            if ["--online","--library"].contains(args[5]) {
+                panel.requestPublic(args[3],args[4],table:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),provider:args[5]=="--library" ? .library:.douban,confirm:false)
                 while !panel.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
-            } else if args[5]=="--fixture" {
+            } else if ["--fixture","--edition","--pasted"].contains(args[5]) {
                 let url=URL(string:"https://book.douban.com/subject/123456/")!
                 let key=try PublicDirectory.identify(args[3],args[4],current:.init(ss:draft.ss,dx:draft.metadata["DX号"] ?? "",isbn:draft.metadata["ISBN"] ?? ""),table:nil)
-                let page=try PublicDirectory.parse(String(contentsOfFile:args[6],encoding:.utf8),url:url,isbn:key.isbn,book:book,base:nil)
+                let page:PublicDirectory.Result
+                if args[5]=="--edition" {
+                    page=try PublicDirectory.library(Data(contentsOf:URL(fileURLWithPath:args[6])),isbn:key.isbn,book:book,base:nil)
+                } else if args[5]=="--pasted" {
+                    page=try PublicDirectory.copied(String(contentsOfFile:args[6],encoding:.utf8),sourceISBN:args[4],expected:key.isbn,book:book,base:nil)
+                } else {
+                    page=try PublicDirectory.parse(String(contentsOfFile:args[6],encoding:.utf8),url:url,isbn:key.isbn,book:book,base:nil)
+                }
                 panel.receiveDirectory(page.text,ssid:key.ss)
             } else {throw ReaderFailure("请指定测试方式。")}
             guard panel.adopt.isEnabled else {throw ReaderFailure(panel.status.stringValue)}
@@ -55,7 +90,7 @@ if args.count==7 && args[1]=="--verify-bookmark-store" {
             let editor=BookEditor(book:book)
             panel.onDirectory={editor.insertReferenceContents($0)}
             let remote=args[5].hasPrefix("http://") || args[5].hasPrefix("https://")
-            panel.requestStore(args[3],args[4],db:remote ? nil:URL(fileURLWithPath:args[5]),map:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),server:remote ? args[5]:nil)
+            panel.requestStore(args[3],args[4],db:remote || args[5]=="--wbfan" ? nil:URL(fileURLWithPath:args[5]),map:args[6]=="-" ? nil:URL(fileURLWithPath:args[6]),server:remote ? args[5]:nil,form:args[5]=="--wbfan")
             while !panel.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
             guard panel.adopt.isEnabled else {throw ReaderFailure(panel.status.stringValue)}
             let before=panel.text.string

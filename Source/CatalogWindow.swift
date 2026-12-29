@@ -52,7 +52,7 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
         recommendation.lineBreakMode = .byTruncatingTail
         let routing=NamingFormLayout.row([NSTextField(labelWithString:"检索来源"),picker,recommendation,NSView(),
             NSButton(title:"登录并查读秀…",target:self,action:#selector(loginDuxiu))])
-        let top=NamingFormLayout.row([query,search,NSButton(title:"检索网页…",target:self,action:#selector(browse)),
+        let top=NamingFormLayout.row([query,search,ReferenceSite.menu("更多网站",action:#selector(external(_:)),target:self),NSButton(title:"检索网页…",target:self,action:#selector(browse)),
             NSButton(title:"粘贴题录",target:self,action:#selector(pasteRecord)),
             NSButton(title:"导入文件…",target:self,action:#selector(openFile))])
         results.target=self;results.action = #selector(render)
@@ -126,6 +126,18 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
                 self.load(hits.records)
             } catch {report(error is CancellationError ? "已取消登录或检索":error.localizedDescription)}
         }
+    }
+    @objc private func external(_ item:NSMenuItem) {
+        let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        let site=ReferenceSite.allCases[item.tag]
+        guard let url=site.url(term) else {message.stringValue="请填写单本书的 ISBN 或书名。";return}
+        let alert=NSAlert()
+        alert.messageText="在浏览器中检索"+site.rawValue
+        alert.informativeText="仅使用以下检索词打开网页，请核对后继续。\n"+term
+        alert.addButton(withTitle:"打开");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        cancelSearch()
+        message.stringValue=NSWorkspace.shared.open(url) ? "核对版本后，复制“书名：…”等逐行字段，用“粘贴题录”比对。":"未能打开浏览器。"
     }
     @objc private func browse(){openWebsite(picker.source.resolve(original))}
     private func openWebsite(_ selection:CatalogSource?){

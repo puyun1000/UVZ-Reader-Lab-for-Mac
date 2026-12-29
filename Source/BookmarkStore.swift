@@ -91,7 +91,7 @@ enum BookmarkStore {
         return found
     }
 
-    static func lookup(kind:String,number:String,ss:String,dx:String,db:URL?,map:URL?,server:String?) async throws ->Result {
+    static func lookup(kind:String,number:String,ss:String,dx:String,db:URL?,map:URL?,server:String?,form:Bool=false) async throws ->Result {
         try NumberDirectory.validate(kind,number)
         let expected=kind=="SS" ? ss:dx
         guard expected.isEmpty || expected==number else {throw ReaderFailure("输入的书号与本书不符。")}
@@ -104,6 +104,10 @@ enum BookmarkStore {
         }
         try Task.checkCancellation()
         if let db {return try local(db,ss:target,dx:targetDX,expectedSS:ss)}
+        if form {
+            guard !target.isEmpty else {throw ReaderFailure("该表单只接受 SS 号，请先核实本册双号或指定对照表。")}
+            return try await Remote().submit(target)
+        }
         guard let server,!target.isEmpty else {throw ReaderFailure("在线服务需要 SS 号。请先指定 DX 对照表，或核实本册的两个书号。")}
         let data=try await Remote().fetch(server,ss:target)
         return Result(ss:target,text:try decode(data,ss:target,dx:targetDX))
@@ -175,13 +179,53 @@ enum BookmarkStore {
         func fetch(_ base:String,ss:String) async throws->Data {
             try NumberDirectory.validate("SS",ss)
             let url=try Self.endpoint(base).appendingPathComponent(ss)
+            return try await read(URLRequest(url:url),form:false)
+        }
+
+        // Same single-SSID public form as the website. No credentials, retries,
+        // service discovery, automatic fallback or batch requests.
+        static func formRequest(_ ss:String)throws->URLRequest {
+            try NumberDirectory.validate("SS",ss)
+            var request=URLRequest(url:URL(string:"https://wbfan.site/duxiu/bookmark/api/bookmark")!)
+            request.httpMethod="POST"
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            request.httpBody=try JSONEncoder().encode(["ssid":ss])
+            return request
+        }
+        static func formResult(_ data:Data,ss:String)throws->Result {
+            struct Response:Decodable {
+                struct Entry:Decodable {let ssid:String,text:String}
+                let result:Entry
+            }
+            guard data.count<=limit,let parsed=try? JSONDecoder().decode(Response.self,from:data),
+                  parsed.result.ssid==ss else {throw ReaderFailure("WBFan 未返回同一 SS 的有效结果。")}
+            let text=parsed.result.text.replacingOccurrences(of:"\u{feff}",with:"")
+            guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+                throw ReaderFailure("WBFan 返回空白目录。")
+            }
+            let value=text.contains("|") ? try NativeDirectory.parse(Data(text.utf8),xml:false):try NumberDirectory.parseText(text)
+            return Result(ss:ss,text:value)
+        }
+        func submit(_ ss:String) async throws ->Result {
+            let request=try Self.formRequest(ss)
+            let data=try await read(request,form:true)
+            return try Self.formResult(data,ss:ss)
+        }
+        private func read(_ request:URLRequest,form:Bool) async throws ->Data {
             let config=URLSessionConfiguration.ephemeral
             config.urlCache=nil;config.httpCookieStorage=nil;config.urlCredentialStorage=nil
             config.timeoutIntervalForResource=25;config.timeoutIntervalForRequest=15
             let session=URLSession(configuration:config,delegate:self,delegateQueue:nil)
             defer {session.invalidateAndCancel()}
-            let (stream,response)=try await session.bytes(from:url)
+            let (stream,response)=try await session.bytes(for:request)
             guard let http=response as? HTTPURLResponse else {throw ReaderFailure("书签服务响应无效。")}
+            if form,http.statusCode != 200 {
+                switch http.statusCode {
+                case 429:throw ReaderFailure("WBFan 已限制查询次数，请在额度恢复后再使用。")
+                case 401,403,300..<400:throw ReaderFailure("WBFan 要求验证或跳转，本次查询已停止。")
+                default:throw ReaderFailure("WBFan 服务暂不可用（HTTP \(http.statusCode)），尚不能判断本书是否有目录。")
+                }
+            }
             switch http.statusCode {
             case 200:break
             case 404:throw ReaderFailure("服务未找到书签或服务地址有误。")

@@ -79,25 +79,26 @@ enum PublicDirectory {
             completionHandler(URLRequest(url:url))
         }
     }
-    static func lookup(_ key:Key,book:BookArchive?,base:Int?) async throws -> Result {
-        guard let isbn=CatalogRecord.isbn(key.isbn),let url=URL(string:"https://book.douban.com/isbn/\(isbn)/") else {throw noISBN}
+    static func lookup(_ key:Key,book:BookArchive?,base:Int?,provider:Provider = .douban) async throws -> Result {
+        guard let isbn=CatalogRecord.isbn(key.isbn),let url=URL(string:provider == .library ? "https://openlibrary.org/api/books?bibkeys=ISBN:\(isbn)&format=json&jscmd=details" : "https://book.douban.com/isbn/\(isbn)/") else {throw noISBN}
         let cfg=URLSessionConfiguration.ephemeral
-        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.7 (Macintosh; macOS; public book catalogue)"]
+        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.8 (Macintosh; macOS; public book catalogue)"]
         cfg.urlCache=nil;cfg.httpCookieStorage=nil;cfg.urlCredentialStorage=nil
         cfg.timeoutIntervalForResource=22;cfg.timeoutIntervalForRequest=14
         let session=URLSession(configuration:cfg,delegate:Redirect(),delegateQueue:nil)
         defer{session.invalidateAndCancel()}
         let (stream,response)=try await session.bytes(from:url)
         guard let http=response as? HTTPURLResponse,let actual=http.url,http.statusCode==200,
-              isSubject(actual),http.mimeType=="text/html" else {
+              (provider == .library ? (actual==url && http.mimeType=="application/json"):(isSubject(actual) && http.mimeType=="text/html")) else {
             let code=(response as? HTTPURLResponse)?.statusCode ?? 0
-            throw ReaderFailure("豆瓣未提供可核对的公开书页（HTTP \(code)）。请稍后重试或手工核对。")
+            throw ReaderFailure(provider.rawValue+"未提供可核对的公开书页（HTTP \(code)）。请稍后重试或手工核对。")
         }
         var data=Data()
         for try await b in stream {
             if data.count>=2_097_152 {throw ReaderFailure("书页响应过大，已停止读取。")}
             data.append(b)
         }
+        if provider == .library {return try library(data,isbn:isbn,book:book,base:base)}
         return try parse(String(decoding:data,as:UTF8.self),url:actual,isbn:isbn,book:book,base:base)
     }
     static func parse(_ html:String,url:URL,isbn:String,book:BookArchive?,base:Int?)throws->Result {
@@ -160,7 +161,7 @@ enum PublicDirectory {
     static func draft(_ block:String,title:String,url:URL,book:BookArchive?,base:Int?)throws->Result {
         let map=book.map{PageAddressing($0,base:base ?? 1)}
         let typed=book?.usesPDGNumbering==true
-        let suffix=try NSRegularExpression(pattern:#"(?:[/／]|[.·…]{2,}|\s{2,})\s*([0-9]{1,6})\s*$"#)
+        let suffix=try NSRegularExpression(pattern:#"(?:[/／]|[.·…．。⋯]{2,}|\s{2,})\s*([0-9]{1,6})\s*$"#)
         let heading=try NSRegularExpression(pattern:#"^第\s*[一二三四五六七八九十百千零〇两0-9]+\s*(部分|部|篇|卷|章|节)"#)
         var result=[String](),issues=[String](),unresolved=0,numbered=0
         var parents=[Int](),front=true,checkedPreface=false
