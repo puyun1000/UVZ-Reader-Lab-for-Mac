@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.42.14",
+      "status": "original-release",
+      "sourceCommit": "d7d7b3277547682cc6e8238817a8e748cb6f1745",
+      "releaseId": 504105010,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.14",
+      "publishedAt": "2026-12-30T15:12:06Z",
+      "releaseNotes": "- 获取书签后，若原书已有目录，逐项比对题名、父子层级与实际跳页。条数不同会提示核对册次，条数相同会指出首处差异。\n- 页面校对与图书信息窗口使用相同的默认大小。校对原页居中完整显示，检查结果移到左侧，翻页时无需等上一页的页码识别完成。\n- 改进无页面标签的矢量 PDF 识别，检查左右外侧页码和较低的页眉，结合连续编号辨别长前言、目录及正文重新起号。细分编委页、出版说明、资助说明与空白隔页。\n- 自动识别期间手工调整页面时停止本次自动识别，保留手动草稿。推断结果仍须核对，确认应用后才写入。\n\nApple 芯片 Mac，macOS 14 及以上。临时签名，未经 Apple 公证。读秀目次仅供核对，按号获取完整目录仍需可用数据源。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.42.14-macOS-arm64.dmg",
+          "bytes": 18443218,
+          "sha256": "195dc7793fc48ae09b8f2d5ebf3b14802d404dda178e345ea921fdfbc96d768b",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.14/UVZReaderLab-0.42.14-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.42.14-SHA256SUMS.txt",
+          "bytes": 299,
+          "sha256": "488a32200e2ab097dc275a532d12e647c2c3474118dc84ed4b5b0e20f08c8eee",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.14/UVZReaderLab-0.42.14-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.42.14-verification.json",
+          "bytes": 2347,
+          "sha256": "0faf90a01797b84ae24cba94cac337fd6205a6d8aea5e7c00928010de8e43ca7",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.14/UVZReaderLab-0.42.14-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.42.14.zip",
+          "bytes": 30015193,
+          "sha256": "78a0987cf79ad6a89ea32766b0b4185e8283c8b33478993de8fa7223b37caeb3",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.14/UVZReaderLab-0.42.14.zip"
+        }
+      ]
+    },
+    {
       "version": "0.42.13",
       "status": "original-release",
       "sourceCommit": "0ddfd89c2a90f2764a138618e3d422644b48db19",
