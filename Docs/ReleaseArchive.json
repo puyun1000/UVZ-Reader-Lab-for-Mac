@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.42.13",
+      "status": "original-release",
+      "sourceCommit": "0ddfd89c2a90f2764a138618e3d422644b48db19",
+      "releaseId": 503723587,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.13",
+      "publishedAt": "2026-12-30T09:53:52Z",
+      "releaseNotes": "- 在“补书签”或“在线目录”中可选“查读秀目次”。按书名或 ISBN 查书，再核实同册 DX 号，在结果中检索用户填写的章节关键词。命中项按网页顺序保留，同页不同标题分别显示。\n- 目次结果单独核对。可复制命中项、放入预览或取消，已有预览可比较同名项页位。目次缺少层级，不能当作整本原生目录。\n- 新增可选的“启动时连接浙图”，默认关闭。重启时由官网核验登录，登录框关闭后等网页跳转，再按需返回读秀。重新验证时可选用本机钥匙串填入已存账号，协议、验证与登录由本人完成。\n\nApple 芯片 Mac，macOS 14 及以上。临时签名，未经 Apple 公证。浙图可要求重新登录。没有确认仅凭 SS 或 DX 号即可取得完整原生目录的独立服务。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.42.13-macOS-arm64.dmg",
+          "bytes": 18437445,
+          "sha256": "ebe49783144caec40dbc5224339b9ef774b6c4d443128c68e5689a788c1fac28",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.13/UVZReaderLab-0.42.13-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.42.13-SHA256SUMS.txt",
+          "bytes": 299,
+          "sha256": "4dca161ab58bf7d5c788396f92e5541b8398c06282d3d99fa707d2345ecbe67e",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.13/UVZReaderLab-0.42.13-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.42.13-verification.json",
+          "bytes": 2596,
+          "sha256": "7fadd3c705c5eaa9a0e42d8ad824be5092f6661a18709af97245278767d91342",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.13/UVZReaderLab-0.42.13-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.42.13.zip",
+          "bytes": 30000845,
+          "sha256": "77f7c337e178915bd85c37823e79dc1885ea5cbf6e17ea0f3bb2c80592f1d586",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.13/UVZReaderLab-0.42.13.zip"
+        }
+      ]
+    },
+    {
       "version": "0.42.12",
       "status": "original-release",
       "sourceCommit": "920f8ad1f3cc73d4f228c0acf5341e820d49e08e",
