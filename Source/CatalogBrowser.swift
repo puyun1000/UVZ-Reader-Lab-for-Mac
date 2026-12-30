@@ -911,17 +911,20 @@ extension CatalogBrowser {
     /// visible directory entries from its detail page inside the same authorized
     /// session. No third-party bookmark service is contacted and no in-app quota
     /// is applied. Login and verification challenges are surfaced to the reader.
-    @MainActor func fetchDirectory(ssid:String,fields:CatalogRecord.Fields,on parent:NSWindow,progress:@escaping(String)->Void) async throws -> ZhejiangDirectoryResult {
+    @MainActor func fetchDirectory(ssid:String,fields:CatalogRecord.Fields,on parent:NSWindow,verifiedSS:((String)->Void)?=nil,progress:@escaping(String)->Void) async throws -> ZhejiangDirectoryResult {
         try Task.checkCancellation()
-        let target=try ZhejiangBookmarkCodec.ssid(ssid)
+        let localDX=(fields["DX号"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let needsSS=ssid.isEmpty
+        if needsSS && !RecordIDs.digits(localDX,6...20) {throw ReaderFailure("请填入 SS 号，或在本书图书信息中提供 DX 号。")}
+        let known=needsSS ? "":try ZhejiangBookmarkCodec.ssid(ssid)
         guard !CatalogHits.terms(fields).isEmpty else {
             throw ReaderFailure("缺少 ISBN 或书名，无法在浙图定位图书。请先补全图书信息，或在浙图检索中采用题录后再试。")
         }
         progress("正在通过浙图检索定位该书…")
-        let hits=try await search(fields,on:parent,source:.zhejiang,progress:progress)
+        let hits=try await search(fields,on:parent,source:.zhejiang,exactDX:needsSS ? localDX:nil,progress:progress)
         try Task.checkCancellation()
-        let localDX=(fields["DX号"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
-        let targetIsCurrent=fields["SS号"]==target
+        let target=needsSS ? try DXReader.matchedSS(localDX,records:hits.records,fields:fields):known
+        let targetIsCurrent=needsSS || fields["SS号"]==target
         let matched=hits.records.filter { record in
             let dx=record.values["DX号"] ?? ""
             guard RecordIDs.digits(dx,6...20),
@@ -968,6 +971,7 @@ extension CatalogBrowser {
         guard pageDX==[dx] else {throw ReaderFailure("详情页编号与所选图书不一致，未获取目录。")}
         let pageSS=Set((row["ss"] as? [String]) ?? [])
         if !pageSS.isEmpty,pageSS != [target] {throw ReaderFailure("详情页试读编号与 SS 号 \(target) 不一致，未获取目录。")}
+        if needsSS {verifiedSS?(target)}
         progress("正在读取目录…")
         // Only open a same-document directory control explicitly associated with a hidden panel.
         _=await runScript(#"""
@@ -1053,7 +1057,19 @@ extension CatalogBrowser {
                 }
                 throw ReaderFailure("阅读器的目录链接在本次授权会话中不可用。可导入已取得的 XML 或 BookContents.dat。")
             }
-            if state=="viewer",until.timeIntervalSinceNow<15 {break}
+            // Some viewers only expose a rendered, accessible book tree.
+            // Read it after checking this navigation's book identifiers.
+            if state=="viewer",until.timeIntervalSinceNow<15 {
+                let raw=await runScript("return "+CatalogPage.visibleBookTree,["ss":target,"dx":dx])
+                try validate(id)
+                guard version==committed else {continue}
+                let entries=try ZhejiangBookmarkCodec.rows(from:raw)
+                if !entries.isEmpty {
+                    return ZhejiangDirectoryResult(ssid:target,rows:entries,text:ZhejiangBookmarkCodec.directoryText(entries),
+                        note:"已读取同册阅读页可见目录，请核对层级、页码和完整性。")
+                }
+            }
+            if state=="viewer",until.timeIntervalSinceNow<11 {break}
         }
         throw ReaderFailure(recognized ? "本册阅读器未提供可读取的原生目录树。可导入目录文件，或单独识别本书目录页。" : "未能核实阅读器与当前图书的对应关系。请检查登录与书号。")
     }

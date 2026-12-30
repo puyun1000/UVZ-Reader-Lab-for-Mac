@@ -12,7 +12,12 @@ let args = CommandLine.arguments
 // Development checks exercise only explicit inputs. No session URLs, cookies or credentials are printed.
 if args.count==5,args[1]=="--verify-dx-lookup" {
     _=NSApplication.shared
-    NSApp.setActivationPolicy(.regular)
+    // Keep a diagnostic session from occupying the installed app's identity indefinitely.
+    NSApp.setActivationPolicy(.accessory)
+    DispatchQueue.main.asyncAfter(deadline:.now()+300) {
+        fputs("核验已结束，请重新打开核验窗口。\n",stderr)
+        exit(2)
+    }
     let host=NSWindow(contentRect:NSRect(x:0,y:0,width:820,height:260),styleMask:[.titled,.closable],backing:.buffered,defer:false)
     host.title="按号取书签 · 同册核验";host.center();host.makeKeyAndOrderFront(nil)
     Task { @MainActor in
@@ -263,13 +268,19 @@ if args.count==6,args[1]=="--verify-directory-pages" {
 }
 if args.count>=5,(args.count-2)%3==0,args[1]=="--verify-zhejiang-directory" {
     _=NSApplication.shared
-    NSApp.setActivationPolicy(.regular)
+    // Keep a diagnostic session from occupying the installed app's identity indefinitely.
+    NSApp.setActivationPolicy(.accessory)
+    DispatchQueue.main.asyncAfter(deadline:.now()+300) {
+        fputs("核验已结束，请重新打开核验窗口。\n",stderr)
+        exit(2)
+    }
     let parent=NSWindow(contentRect:NSRect(x:0,y:0,width:620,height:180),styleMask:[.titled,.closable],backing:.buffered,defer:false)
     parent.title="浙图目录实测"; parent.center();parent.makeKeyAndOrderFront(nil)
     Task { @MainActor in
         do {
             for i in stride(from:2,to:args.count,by:3) {
-                let result=try await CatalogBrowser.shared.fetchDirectory(ssid:args[i],fields:["书名":args[i+1],"SS号":args[i],"DX号":args[i+2]],on:parent) { fputs($0+"\n",stderr) }
+                let supplied=args[i]=="-" ? "":args[i]
+                let result=try await CatalogBrowser.shared.fetchDirectory(ssid:supplied,fields:["书名":args[i+1],"SS号":supplied,"DX号":args[i+2]],on:parent,verifiedSS:{_ in fputs("已从同册题录核实 SS 号。\n",stderr)}) { fputs($0+"\n",stderr) }
                 let lines=result.text.split(separator:"\n")
                 let pages=lines.compactMap { line -> Int? in
                     guard let tab=line.lastIndex(of:"\t") else{return nil}

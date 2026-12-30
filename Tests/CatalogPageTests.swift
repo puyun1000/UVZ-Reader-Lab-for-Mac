@@ -82,6 +82,17 @@ import AppKit
         if(rows.length!==3 || rows[0].page!==1 || rows[1].page!==12 || rows[2].page!==0)return false;
         document.body.innerHTML='<h3>相关推荐</h3><ul><li>甲 20</li><li>乙 30</li><li>丙 40</li><li>丁 50</li></ul>';
         if(read().rows.length!==0)return false;
+        const ss='12345678',dx='000000123456';
+        const visibleTree=()=>\(CatalogPage.visibleBookTree);
+        document.body.innerHTML='<ul role="tree" aria-label="图书目录" data-ssid="12345678"><li role="treeitem" aria-level="1" aria-label="第一篇" data-body-page="1">第一篇</li><li role="treeitem" aria-level="2" aria-label="第二节" data-body-page="1">第二节</li></ul>';
+        if(visibleTree()?.rows[1]?.depth!==1||visibleTree().rows[1].page!==1)return false;
+        const tree=document.querySelector('ul');
+        for(const [name,value] of [['data-dxid','99999999'],['aria-label','其他书目'],['aria-busy','true']]){
+          const prior=tree.getAttribute(name);
+          tree.setAttribute(name,value);if(visibleTree())return false;
+          if(prior===null)tree.removeAttribute(name);else tree.setAttribute(name,prior);
+        }
+        tree.lastChild.removeAttribute('data-body-page');if(visibleTree())return false;
         const getXML=async()=>{\(CatalogPage.catalogXML)};
         document.body.innerHTML='<div id="ztree" param="https://example.org/cat/cat2xml.dll?fixture"></div>';
         if((await getXML())!==null)return false;

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Package the clean committed source and the current signed build on macOS."""
+import installer_layout
 import argparse,hashlib,json,plistlib,re,subprocess,tempfile,zipfile
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--checkout',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--evidence',type=Path,required=True);a=p.parse_args()
@@ -36,19 +37,18 @@ with tempfile.TemporaryDirectory(prefix='uvz-package-') as td:
  run('ditto','-c','-k','--keepParent','--norsrc',source,sourcezip)
  with zipfile.ZipFile(sourcezip) as z:
   for name in files:assert z.read('UVZReaderLab/'+name)==(r/name).read_bytes()
- disk=f/'disk';disk.mkdir();run('ditto','--norsrc',app,disk/app.name);(disk/'Applications').symlink_to('/Applications')
- (disk/'Install.txt').write_text('UVZ Reader Lab '+version+'\n\n\u5c06\u5e94\u7528\u62d6\u5165Applications\u6587\u4ef6\u5939\u5b89\u88c5\u3002\n\u9002\u7528\u4e8eApple\u82af\u7247Mac\uff0cmacOS14\u6216\u66f4\u9ad8\u7248\u672c\u3002\n\u672c\u7248\u4e3a\u4e34\u65f6\u7b7e\u540d\uff0c\u672a\u7ecfApple\u516c\u8bc1\u3002\n\u529f\u80fd\u548c\u66f4\u65b0\u8bf4\u660e\u89c1\u5e94\u7528\u7684\u5e2e\u52a9\u83dc\u5355\u3002\n',encoding='utf-8')
- run('hdiutil','create','-volname','UVZ Reader Lab '+version,'-srcfolder',disk,'-fs','HFS+','-format','UDZO',dmg)
+ installer_layout.build(f,app,version,dmg)
  run('hdiutil','verify',dmg);mount=f/'mounted';mount.mkdir()
  run('hdiutil','attach','-nobrowse','-readonly','-mountpoint',mount,dmg)
  try:
+  installer_layout.verify(mount)
   inside=mount/app.name;signed(inside);assert (mount/'Applications').resolve()==Path('/Applications')
   for path in app.rglob('*'):
    if path.is_file():assert digest(path)==digest(inside/path.relative_to(app))
   copied=f/'copied.app';run('ditto','--norsrc',inside,copied);signed(copied)
   model=json.loads(run(inside/'Contents/MacOS/UVZReaderLab','--model-tests'));assert model['passed']==24
  finally:run('hdiutil','detach',mount)
- evidence.update(sourceCommit=commit,sourceArchiveSHA256=digest(sourcezip),packaging=dict(architecture='arm64',minimumOS='14.0',testedOS=run('sw_vers','-productVersion').strip(),adHocSigned=True,appleNotarized=False,machOBuildTargets=binaries,executableSHA256=digest(app/'Contents/MacOS/UVZReaderLab'),sourceFilesMatchCommit=True),installer=dict(file=dmg.name,bytes=dmg.stat().st_size,sha256=digest(dmg),diskImageVerified=True,mountedReadOnly=True,signatureVerifiedInImageAndAfterCopy=True,applicationHashesMatchRelease=True,modelChecksFromImage=24,applicationsShortcutVerified=True))
+ evidence.update(sourceCommit=commit,sourceArchiveSHA256=digest(sourcezip),packaging=dict(architecture='arm64',minimumOS='14.0',testedOS=run('sw_vers','-productVersion').strip(),adHocSigned=True,appleNotarized=False,machOBuildTargets=binaries,executableSHA256=digest(app/'Contents/MacOS/UVZReaderLab'),sourceFilesMatchCommit=True),installer=dict(file=dmg.name,bytes=dmg.stat().st_size,sha256=digest(dmg),diskImageVerified=True,mountedReadOnly=True,signatureVerifiedInImageAndAfterCopy=True,applicationHashesMatchRelease=True,modelChecksFromImage=24,applicationsShortcutVerified=True,finderLayoutVerified=True))
 report.write_text(json.dumps(evidence,ensure_ascii=False,indent=2)+'\n')
 sums.write_text(''.join(digest(x)+'  '+x.name+'\n' for x in [dmg,sourcezip,report]))
 print(json.dumps(dict(version=version,commit=commit,installer=str(dmg),source=str(sourcezip)),indent=2))

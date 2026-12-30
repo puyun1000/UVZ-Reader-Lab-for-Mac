@@ -344,6 +344,15 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
         if isPDF { nameField.stringValue = VectorFilename.render(nameField.stringValue, marked: marked) }
     }
 
+    func present(on parent: NSWindow) {
+        let available = (parent.screen ?? NSScreen.main)?.visibleFrame.size ?? window.frame.size
+        let height = min(1120, max(710, floor(available.height * 0.86)))
+        let width = min(1360, max(1060, 580 + floor((height - 236) * 0.78)))
+        window.setContentSize(NSSize(width: min(width, available.width - 32), height: height))
+        NativeDialog.present(window, on: parent)
+        prepareForDisplay()
+    }
+
     func prepareForDisplay() {
         if isPDF {
             let url = book.url
@@ -357,8 +366,11 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
                 }
             }
         }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let proofWidth = min(infoSplit.bounds.width - 410, max(385, floor((infoSplit.bounds.height - 92) * 0.74) + 28))
+        infoSplit.setPosition(infoSplit.bounds.width - proofWidth, ofDividerAt: 0)
+        window.contentView?.layoutSubtreeIfNeeded()
         originalPreview.load(book.url, page: currentPage)
-        window.contentView?.layoutSubtreeIfNeeded(); infoSplit.setPosition(infoSplit.bounds.width * 0.56, ofDividerAt: 0)
         if AppSettings().metadataOCR, book.pages.contains(where: { $0.key.group == 2 }) { recognizeCopyright() }
     }
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { 400 }

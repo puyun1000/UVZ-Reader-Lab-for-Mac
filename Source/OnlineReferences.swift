@@ -61,7 +61,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         self.fields = fields.merging(["SS号":initial]) { old,new in new.isEmpty ? old:new }
         sourceSSID=initial
         super.init()
-        ssid.stringValue=initial;ssid.placeholderString="8位SS号";ssid.widthAnchor.constraint(equalToConstant:140).isActive=true
+        ssid.stringValue=initial;ssid.placeholderString=RecordIDs.digits(knownDX,6...20) ? "SS 可由 DX 核对":"8位SS号";ssid.widthAnchor.constraint(equalToConstant:140).isActive=true
         window.title=mode.title;window.identifier = .init("UVZDocumentDialog");window.minSize=NSSize(width:780,height:590);window.isReleasedWhenClosed=false;window.delegate=self
         for (button,action) in [(bookmarkButton,#selector(fetchDirectory)),(adopt,#selector(adoptDirectory))] {button.target=self;button.action=action;button.bezelStyle = .rounded}
         bookmarkButton.title = "浙图查询"
@@ -698,7 +698,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
     @objc func fetchDirectory() {
         let value=ssid.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         do {
-            let target=try ZhejiangBookmarkCodec.ssid(value)
+            let target=value.isEmpty && RecordIDs.digits(knownDX,6...20) ? "":try ZhejiangBookmarkCodec.ssid(value)
             guard task==nil else{return}
             bookmarkButton.isEnabled=false;localButton.isEnabled=false;portalButton.isEnabled=false;adopt.isEnabled=false;ssid.isEnabled=false
             text.isEditable=false;query.isEnabled=false
@@ -713,13 +713,16 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             task=Task { @MainActor [weak self] in
                 guard let self else {return}
                 do {
-                    let result=try await CatalogBrowser.shared.fetchDirectory(ssid:target,fields:fields,on:self.window) { [weak self] message in
+                    let result=try await CatalogBrowser.shared.fetchDirectory(ssid:target,fields:fields,on:self.window,verifiedSS:{ [weak self] verified in
+                        guard let self,!self.closed else {return}
+                        self.ssid.stringValue=verified
+                    }) { [weak self] message in
                         guard let self,!self.closed else {return}
                         self.status.stringValue=message
                     }
                     try Task.checkCancellation()
                     guard !self.closed else {return}
-                    self.receiveDirectory(result.text,ssid:target)
+                    self.receiveDirectory(result.text,ssid:result.ssid)
                     if !result.note.isEmpty {self.status.stringValue=result.note}
                     self.finish()
                 } catch {

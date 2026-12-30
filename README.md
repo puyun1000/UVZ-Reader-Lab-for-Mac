@@ -1,4 +1,4 @@
-# UVZ Reader Lab 0.42.11
+# UVZ Reader Lab 0.42.12
 
 独立实现的原生macOS扫描图书阅读与整理应用。支持UVZ／ZIP、PDZ、EPUB、PDG及PDG文件夹、PDF、DjVu和多页TIFF。适用于Apple芯片Mac、macOS14及以上；当前使用临时签名，未经Apple公证。
 
@@ -7,6 +7,14 @@
 补书签可按 SS 或 DX 号在指定本机书库中查找同册原生目录，也可以[按 SS 或 DX 号联动本机工具](Tools/BookmarkBridge/README.md)，也支持在浙图核对同册后尝试读取原生 XML 或文字目录，也能按物理页范围识别本书目录。自动识别结果先进入可核对的编辑草稿。
 
 **历史版本：[版本历史与下载](Docs/VersionHistory.md) · [每次更新记录](CHANGELOG.md) · [全部发行版](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)**。原包、仅源码和仅文字记录分别标明；历史附件长期保留。
+
+## 0.42.12 · 2026.12.30
+
+- 图书信息与重命名窗口按屏幕可用空间安排表单和原页。打开、翻页和调整窗口时，整页模式保留四边并居中。手动放大后可点“整页”恢复。
+- 安装镜像改为双图标拖放布局，标明安装方向、版本与系统要求。应用声明为图书类，发布核验后清除测试副本的注册，减少同名旧版干扰系统 App 列表。
+- 浙图查询缺 SS 时可按书名或 ISBN 检索，核准 DX 和册次后尝试补入 SS，再检查同册阅读页。仅凭 DX 仍不能保证取得目录，未提供目录树时保留已核对的 SS 供选用。
+
+[版本核验与适用范围](Docs/Validation-0.42.12.md)
 
 ## 0.42.11 · 2026.12.30
 
@@ -105,9 +113,11 @@
 
 ## 构建与验证
 
+制作安装镜像前，在构建用 Python 环境执行 `python3 -m pip install -r scripts/requirements-installer.txt`。镜像窗口由 AppKit 绘制，打包脚本在只读挂载时复核背景文件标识、图标位置及安装快捷方式。所有应用测试和镜像检查结束后运行 `./scripts/finish-app-tests.sh`，仅撤销当前检出的测试包登记并复核已安装版本。没有正式安装时跳过。
+
 使用macOS自带命令行开发工具运行 `./build.sh`，输出应用包及应用ZIP；运行时无需Python或Homebrew。DjVuLibre许可与对应源码随包提供。
 
-`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.42.11.md)。
+`Tests/`包含归档与解码、格式、目录、信息保存、页面地址、编码纠正、书目解析及批量改名测试。`--naming-model-tests`验证字段推荐和格式管理；`QuickLook/Tests/PreviewControllerTests.swift`验证多页预览控制器。发布验证结果见[验证摘要](Docs/Validation-0.42.12.md)。
 
 图书信息推荐依赖本机OCR和规则，不能替代人工书目核对。单一冲突来源、书法竖排、模糊扫描、多个丛书／ISBN及多卷合订仍可能无法准确分解。批量执行逐本完成，尚不提供执行后整批撤销。
 

@@ -464,7 +464,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
             self.open(updated.url,preserving:saved)
         }
         sheet.onClose = { [weak self] in self?.renameSheet = nil; self?.updateControls() }
-        NativeDialog.present(sheet.window, on: window); sheet.prepareForDisplay(); updateControls()
+        sheet.present(on: window); updateControls()
     }
     @objc func editPages() {
         guard let book, PageAdjustmentWriter.supports(book), !window.hasDocumentDialog else { return }

@@ -186,8 +186,7 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                           "文本模式将一个旧书签换为同页父子项，可直接保存且层级不变")
                 let info = RenameSheet(book: book)
                 naming = info
-                NativeDialog.present(info.window, on: reader.window)
-                info.prepareForDisplay()
+                info.present(on: reader.window)
                 stage = 7
             case 7:
                 guard let info = naming, info.originalPreview.canvas.hasPage else { tick(); return }
@@ -205,6 +204,26 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                           "单本窗口左侧显示分组字段，右侧保留原页")
                 try check(nameRect.minX <= titleRect.minX + 5 && nameRect.width > originalRect.width && nameRect.maxY < originalRect.minY,
                           "单本命名及最终文件名横跨底部")
+                let canvas = info.originalPreview.canvas
+                func fullPage() -> Bool {
+                    host.layoutSubtreeIfNeeded()
+                    guard let doc = canvas.documentView else {return false}
+                    let r = doc.convert(doc.bounds, to: canvas)
+                    let visible = canvas.visibleRect.intersection(canvas.contentView.frame)
+                    return r.width > 0 && r.height > 0 && visible.contains(r)
+                        && abs(r.midX - visible.midX) < 2 && abs(r.midY - visible.midY) < 2
+                        && max(r.width/visible.width,r.height/visible.height) > 0.9
+                }
+                try check(fullPage(), "单本默认窗口内 PDF 四边可见并居中")
+                let oldFrame = info.window.frame
+                info.window.setFrame(NSRect(origin:oldFrame.origin,size:NSSize(width:950,height:720)),display:true)
+                try check(fullPage(), "缩小图书信息窗口后仍能看到整页")
+                canvas.zoom(1.6)
+                try check(!fullPage(), "原页手动放大未被重新布局覆盖")
+                canvas.fitPage()
+                try check(fullPage(), "点整页恢复完整预览")
+                info.window.setFrame(oldFrame,display:true)
+                try check(fullPage(), "恢复窗口后原页重新居中")
                 let editionField = info.fields[info.keys.firstIndex(of: "数字版次")!]
                 editionField.stringValue = "第１版"
                 info.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: editionField))

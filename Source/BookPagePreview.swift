@@ -15,6 +15,7 @@ private final class CenteredPageClipView: NSClipView {
 final class BookProofCanvas: NSScrollView {
     private(set) var size = CGSize.zero
     private var fitted = true
+    private var updatingFit = false
     var hasPage: Bool { size.width > 0 }
 
     override init(frame: NSRect) {
@@ -31,6 +32,7 @@ final class BookProofCanvas: NSScrollView {
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
 
     func show(_ image: CGImage?, vector: PDFPage? = nil) {
+        fitted = true
         let content: NSView
         if let vector {
             size = vector.orientedCropSize
@@ -56,13 +58,37 @@ final class BookProofCanvas: NSScrollView {
         if fitted { fitPage() }
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if fitted { needsLayout = true }
+    }
+
+    override func magnify(with event: NSEvent) {
+        if hasPage { fitted = false }
+        super.magnify(with: event)
+    }
+
     func fitPage() {
-        guard hasPage, size.height > 0, contentSize.width > 0, contentSize.height > 0 else { return }
         fitted = true
-        let factor = min((contentSize.width - 2) / size.width, (contentSize.height - 2) / size.height)
+        guard hasPage, size.height > 0, !updatingFit else { return }
+        // Clip frame is in window points, even when its bounds are magnified.
+        let viewport = contentView.frame.size
+        let inset: CGFloat = 5
+        guard viewport.width > 2 * inset, viewport.height > 2 * inset else { return }
+        updatingFit = true
+        defer { updatingFit = false }
+        let factor = min((viewport.width - 2 * inset) / size.width,
+                         (viewport.height - 2 * inset) / size.height)
         let target = min(maxMagnification, max(minMagnification, factor))
-        if abs(magnification - target) > 0.00001 {
+        if abs(magnification - target) > 0.000001 {
             setMagnification(target, centeredAt: CGPoint(x: size.width / 2, y: size.height / 2))
+        }
+        // The scale may not change when replacing a page or resizing only one axis.
+        let bounds = contentView.bounds
+        let origin = NSPoint(x: (size.width - bounds.width) / 2, y: (size.height - bounds.height) / 2)
+        if abs(origin.x - bounds.minX) * target > 0.75 || abs(origin.y - bounds.minY) * target > 0.75 {
+            contentView.scroll(to: origin)
+            reflectScrolledClipView(contentView)
         }
     }
 

@@ -308,6 +308,38 @@ extension CatalogPage {
 
 extension CatalogPage {
 
+    // An accessible tree must identify its book, headings and body page numbers.
+    // Reject virtualized, collapsed or ambiguous lists, including recommendations.
+    static let visibleBookTree = #"""
+    (() => {
+      const visible=e=>e.getClientRects().length>0 && getComputedStyle(e).visibility==='visible';
+      const trees=Array.from(document.querySelectorAll('[role=tree]')).filter(e=>
+        visible(e)&&/^(?:图书|圖書|本书|本書|全书|全書)?目[录錄]$/.test((e.getAttribute('aria-label')||'').trim()) &&
+        !e.closest('nav,header,footer,aside[aria-label*=推荐]'));
+      if(trees.length!==1)return null;
+      const tree=trees[0];
+      if(tree.matches('[aria-busy=true]')||tree.querySelector('[aria-expanded=false],[aria-busy=true],[role=tree]'))return null;
+      for(const e of [tree,...tree.querySelectorAll('[data-ssid],[data-dxnumber],[data-dxid]')]){
+        for(const [name,id] of [['data-ssid',ss],['data-dxnumber',dx],['data-dxid',dx]])
+          if(e.hasAttribute(name)&&e.getAttribute(name)!==id)return null;
+      }
+      const nodes=Array.from(tree.querySelectorAll('[role=treeitem]'));
+      if(nodes.length<2||nodes.length>3000)return null;
+      const rows=[];
+      for(const el of nodes){
+        if(!visible(el))return null;
+        const depth=Number(el.getAttribute('aria-level'))-1;
+        const title=(el.getAttribute('aria-label')||'').trim();
+        const page=el.getAttribute('data-body-page')||'';
+        if(!title||title.length>200||!Number.isInteger(depth)||depth<0||depth>32||
+           depth>(rows.length ? rows[rows.length-1].depth+1:0)||!/^[1-9]\d{0,4}$/.test(page))return null;
+        if(el.hasAttribute('aria-setsize')&&Number(el.getAttribute('aria-setsize'))!==el.parentElement.querySelectorAll(':scope > [role=treeitem]').length)return null;
+        rows.push({title,depth,page:Number(page)});
+      }
+      return {rows};
+    })()
+    """#
+
     // Use only the catalog link published by this book in its current
     // authorized origin. Never synthesize parameters or change hosts.
     static let catalogXML = #"""
