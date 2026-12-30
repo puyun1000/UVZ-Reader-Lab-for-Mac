@@ -47,7 +47,9 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                 try check(reader.outline.selectedRow == -1, "阅读书签尚未覆盖的同类型起始页时不误选封面")
                 reader.jump(0)
                 let single=RenameSheet(book:book)
+                single.window.setContentSize(NamingFormLayout.reviewSize(on:reader.window))
                 NativeDialog.present(single.window,on:reader.window)
+                let reviewSize=single.window.frame.size
                 single.openCatalog()
                 guard let dialog=single.catalog else {throw ReaderFailure("题录窗口未显示")}
                 let longValue=String(repeating:"新书内容与题录比对",count:22)
@@ -63,7 +65,11 @@ final class WorkflowUITest:NSObject,NSApplicationDelegate {
                 try check(single.metadataSnapshot["DX号"]=="000006050222" && book.metadata["DX号"]==nil,"单本题录仅填入草稿")
                 single.close()
                 let proof=PageRepairWindow(book:book,current:4)
+                proof.show(on:reader.window)
+                proof.startScan()
                 proof.window.contentView?.layoutSubtreeIfNeeded()
+                try check(proof.window.frame.size==reviewSize,"页面校对与图书信息窗口默认大小一致")
+                try check(proof.preview.bounds.height>200 && proof.preview.bounds.width>=319 && proof.preview.imageAlignment == .alignCenter && proof.preview.imageScaling == .scaleProportionallyUpOrDown,"整页预览居中等比缩放")
                 proof.selectPhysical(5)
                 proof.compareFolios()
                 try check(proof.window.childWindows?.contains(where:{$0.title=="相邻原页与印刷读数" && $0.contentView!.bounds.width>400})==true,"校对窗口可打开相邻页对照")

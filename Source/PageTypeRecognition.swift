@@ -24,6 +24,8 @@ struct PageTypeRecognition {
         if zip(lines,lines.dropFirst()).contains(where:{["目录","目錄","目次"].contains($0+$1)}) {return 4}
         if zip(lines,lines.dropFirst()).contains(where:{["前言","序言","弁言","总序","總序"].contains($0+$1)}) {return 3}
         if lines.prefix(2).contains(where:{$0.hasSuffix("总序") || $0.hasSuffix("總序") || $0=="编辑前言" || $0=="編輯前言"}) {return 3}
+        if lines.prefix(3).contains(where:{$0.count<=42 && $0.hasSuffix("序言") &&
+            ($0.hasPrefix("—") || $0.hasSuffix("编序言") || $0.hasSuffix("編序言"))}) {return 3}
         for line in lines {
             if ["目录","目錄","目次","CONTENTS","Contents"].contains(line) {return 4}
             if ["前言","序","序言","总序","總序","弁言","自序","译者序","譯者序","译者前言","譯者前言","编者的话","編者的話","出版说明","出版說明","凡例","译序","譯序","引言"].contains(line) ||
@@ -40,14 +42,42 @@ struct PageTypeRecognition {
     }
     /// Read only the narrow printed folio margins. Running titles may contain
     /// numerals; require consecutive supporting reads before using a value.
-    private static func nativeFolio(_ page:PDFPage)->Int? {
+    static func nativeFolio(_ page:PDFPage)->Int? {
         let r=page.bounds(for:.cropBox),h=r.height*0.09
         guard h>0 else {return nil}
         let bands=[CGRect(x:r.minX,y:r.minY,width:r.width,height:h),CGRect(x:r.minX,y:r.maxY-h,width:r.width,height:h)]
         let nums=Set(bands.flatMap { band in
             (page.selection(for:band)?.string ?? "").components(separatedBy:.newlines).compactMap{PageInspection.folio($0)}
         })
-        return nums.count==1 ? nums.first:nil
+        if nums.count==1 {return nums.first}
+        // Vertical running titles sometimes carry an isolated number midway
+        // down the outer margin. Exclude single Han characters from the title.
+        let width=r.width*0.125
+        var side=Set<Int>()
+        for x in [r.minX,r.maxX-width] {
+            let band=CGRect(x:x,y:r.minY,width:width,height:r.height)
+            let lines=(page.selection(for:band)?.string ?? "").components(separatedBy:.newlines)
+            for line in lines {
+                let token=line.precomposedStringWithCompatibilityMapping.trimmingCharacters(in:.whitespaces)
+                guard token.count<=8,token.utf8.contains(where:{(48...57).contains($0)}),
+                      let n=PageInspection.folio(token,isolated:true),n<10000 else {continue}
+                side.insert(n)
+            }
+        }
+        if side.count==1 && (nums.isEmpty || nums.isSuperset(of:side)) {return side.first}
+        guard side.isEmpty,nums.isEmpty else {return nil}
+        // Some running heads sit below the usual trim margin. Only accept
+        // an isolated number here, never an incidental number inside a title.
+        let edge=r.height*0.13
+        let extended=Set([r.minY,r.maxY-edge].flatMap { y in
+            let rect=CGRect(x:r.minX,y:y,width:r.width,height:edge)
+            return (page.selection(for:rect)?.string ?? "").components(separatedBy:.newlines).compactMap { line -> Int? in
+                let token=line.precomposedStringWithCompatibilityMapping.trimmingCharacters(in:.whitespaces)
+                guard !token.isEmpty,token.count<=4,token.utf8.allSatisfy({(48...57).contains($0)}) else {return nil}
+                return PageInspection.folio(token,isolated:true)
+            }
+        })
+        return extended.count==1 ? extended.first:nil
     }
     struct BodyAlignment {
         var numbered=[Int:Int]()
@@ -159,7 +189,9 @@ struct PageTypeRecognition {
         // fonts. Sample just the edges, not a second full scan of a vector PDF.
         let vectorEdges=book.loose?.kind=="pdf" && count>=6 && !raster && !originallyTyped
         if vectorEdges {
-            let edges=Set(0..<min(26,count)).union(max(0,count-15)..<count)
+            // Long preliminary sections often restart numbering several times.
+            // Read text margins only, without rendering the entire document.
+            let edges=Set(0..<min(128,count)).union(max(0,count-15)..<count)
             for i in edges.sorted() {
                 if cancelled(){throw CancellationError()}
                 autoreleasepool {
@@ -220,11 +252,23 @@ struct PageTypeRecognition {
             }
             if !originallyTyped,[8,14].contains(group),reasons[start]=="原目录明确标注类型",end-start<=12 {
                 for i in start+1..<end where groups[i]==5 && !explicit.contains(i) {
+                    if group==8 && !scan.narrow(i) {
+                        // A flap bookmark marks one leaf, not all pages up to the title.
+                        continue
+                    }
                     assign(i,group,"原目录前折页或辅文段落范围",true)
                 }
             }
         }
-        let provisional=needsEvidence ? ScannedPageEvidence.bodyStart(scan.folios,after:-1,count:count):nil
+        let preliminary=(needsEvidence || vectorEdges) ? ScannedPageEvidence.bodyStart(scan.folios,after:-1,count:count):nil
+        // A run confined to a preface is insufficient evidence for a long book.
+        let vectorStart=vectorEdges && explicit.isEmpty ? preliminary.flatMap { start -> Int? in
+            let rows=scan.folios.filter{$0.key+1-$0.value==start}
+            guard let end=rows.keys.max(),end-start>=min(18,count/3),
+                  rows.count>=6 || count<24 else {return nil}
+            return start
+        } : nil
+        let provisional=needsEvidence ? preliminary:vectorStart
         // A chapter called “前言” or “目录” can itself be printed within
         // the numbered text. Check the local sequence before excluding it.
         if let start=provisional,!originallyTyped,explicit.isEmpty {
@@ -239,7 +283,7 @@ struct PageTypeRecognition {
                 }
             }
         }
-        let front=Array(0..<min(22,count))
+        let front=Array(0..<min(count,max(22,vectorStart ?? 0)))
         for i in front {
             let readFront = i<min(provisional ?? 22,22) || (originallyTyped && groups[i] != 5)
             let value=try autoreleasepool {try read(i,ocr:needsEvidence ? readFront : i<12)}
@@ -247,7 +291,10 @@ struct PageTypeRecognition {
                 if originallyTyped,scan.protected(i),scan.folios[i]==numbers[i] {continue}
                 if !originallyTyped,let provisional,i>=provisional {continue}
             }
-            if vectorEdges,scan.protected(i),groups[i]==5 {continue}
+            if vectorEdges,groups[i]==5 {
+                if let start=vectorStart,i>=start {continue}
+                if scan.protected(i),vectorStart==nil {continue}
+            }
             if reasons[i] != "原目录明确标注类型",let g=heading(value),[2,3,4,14].contains(g),
                (!originallyTyped || groups[i]==5 || (g==14 && groups[i]==3)),!explicit.contains(i) {
                 assign(i,g,"页首文字识别",g != 2)
@@ -270,6 +317,14 @@ struct PageTypeRecognition {
             }
         }
         if vectorEdges {
+            // An unnumbered first leaf immediately before the imprint is
+            // often a title page in a print PDF with no jacket.
+            if count>2,groups[1]==2,groups[0]==5,!groups.contains(1),
+               !explicit.contains(0),!scan.protected(0),limit>0,
+               let layout=scan.layout[0],!layout.blank,!layout.picture,layout.colorFraction<0.08,
+               (text[0] ?? "").count<220 {
+                assign(0,1,"版权页之前的独立短题名页，须核对是否另有封面",true)
+            }
             // Prefer the inner title, even when only the cover text matches
             // the filename exactly. An embedded font can return garbled text.
             func available(_ i:Int)->Bool {
@@ -282,7 +337,7 @@ struct PageTypeRecognition {
                 let short=(3...180).contains(t.count) && !scan.narrow(inner)
                 let publisher=["出版社","書局","书局","書店","书店","印書館","印书馆"].contains{t.contains($0)}
                 if !groups.contains(1),available(inner),short,
-                   publisher || (c==2 && (available(0) || groups[0]==0)) {
+                   publisher || (c==2 && (available(0) || groups[0]==0 || (text[0] ?? "").count<200 && scan.layout[0]?.blank==false)) {
                     assign(inner,1,"版权页前的短题名页，须核对扉页",true)
                 }
             }
@@ -301,6 +356,18 @@ struct PageTypeRecognition {
                         assign(0,0,"首页与扉页题名重复",true)
                     }
                 }
+            }
+        }
+        // A repeated short title and author before a confirmed imprint can
+        // outweigh a running head numbered as part of the preliminary section.
+        if vectorEdges,count>=4,groups[2]==2,groups[1]==5,!groups.contains(1),
+           !explicit.contains(1),reasons[1]==nil,!scan.narrow(1),
+           let start=vectorStart,start>2 {
+            let jacket=PageInspection.normalized(text[0] ?? "")
+            let inner=PageInspection.normalized(text[1] ?? "")
+            if (6...150).contains(jacket.count),(6...180).contains(inner.count),
+               inner.contains(String(jacket.prefix(6))) {
+                assign(1,1,"封面与版权页之间的重复题名，疑似扉页",true)
             }
         }
         // A secondary index sometimes has a placeholder destination on page one.
@@ -424,6 +491,12 @@ struct PageTypeRecognition {
                       (originallyTyped && groups[i] != 5) || plate(value) != nil else {finishRun();continue}
                 if scan.layout[i]==nil,let image=try? book.pageImage(at:i,thumbnailLimit:480) {
                     scan.layout[i] = .init(image,checkCover:false)
+                }
+                // A single-colour flyleaf between jacket and title often has
+                // a small series logo. Colour coverage alone is not a plate.
+                if reasons[i]=="前折页或封面与扉页之间",scan.layout[i]?.uniformTint==true,
+                   !artCaption,plate(value)==nil,value.filter({$0.isLetter}).count<20 {
+                    finishRun();continue
                 }
                 if scan.layout[i]?.illustrated==true || (scan.layout[i]?.colorFraction ?? 0)>0.08 ||
                     artCaption || plate(value) != nil ||
@@ -560,8 +633,22 @@ struct PageTypeRecognition {
                     firstContents.map{i>$0}==true
             }
             let lastFront=front.last { [0,1,2,3,4,8,14].contains(groups[$0]) } ?? -1
-            let detected=needsEvidence ? ScannedPageEvidence.bodyStart(scan.folios,after:lastFront,count:count):nil
+            let detected=needsEvidence ? ScannedPageEvidence.bodyStart(scan.folios,after:lastFront,count:count):vectorStart
             var anchor=start ?? detected ?? outlineStart
+            if vectorEdges,let a=anchor,a>0 {
+                // Independent preliminary numbering may restart after editorial
+                // matter. Do not carry the previous chapter type across the reset.
+                for i in 1..<a where groups[i]==5 && reasons[i]==nil {
+                    if let t=text[i],ScannedPageEvidence.matter(t,front:true),!scan.protected(i) {
+                        assign(i,14,"编纂、资助或出版信息",true)
+                    } else if (text[i] ?? "").count>150,
+                              groups[i-1]==14 || (i>1 && groups[i-2]==14 && (text[i-1] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty),
+                              scan.folios[i+1]==2,scan.folios[i+2]==3,
+                              i+2<a,groups[i+1] != 4,groups[i+2] != 4 {
+                        assign(i,3,"正文前独立起号的长文，疑似序言",true)
+                    }
+                }
+            }
             if needsEvidence,let a=anchor,a>1,groups[0]==0,groups[1]==5,!groups.contains(1),
                (text[1] ?? "").count<120,!scan.narrow(1),!scan.protected(1),scan.layout[1]?.picture==false {
                 assign(1,1,"封面后短题名页，须核对是否为扉页",true)
@@ -589,6 +676,12 @@ struct PageTypeRecognition {
                 var prior=14
                 if outlineStart==anchor,start==nil {uncertain[anchor]="根据目录首个正文篇章推定正文第1页；正文夹页和未印页码须核对"}
                 for i in 0..<anchor {
+                    if vectorEdges,prior==3,i+1<anchor,groups[i]==5,groups[i+1]==4,
+                       scan.folios[i]==nil,(text[i] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                       let image=try? book.pageImage(at:i,thumbnailLimit:480),
+                       ScannedPageEvidence.Layout(image,checkCover:false).blank {
+                        assign(i,14,"前言与目录之间的空白隔页",true)
+                    }
                     if groups[i]==5 {assign(i,prior,"文前段落范围推测",true)}
                     else if [3,4,14].contains(groups[i]) {prior=groups[i]}
                     else if [1,2,18,19].contains(groups[i]) {prior=14}

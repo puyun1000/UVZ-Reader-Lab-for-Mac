@@ -345,10 +345,7 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
     }
 
     func present(on parent: NSWindow) {
-        let available = (parent.screen ?? NSScreen.main)?.visibleFrame.size ?? window.frame.size
-        let height = min(1120, max(710, floor(available.height * 0.86)))
-        let width = min(1360, max(1060, 580 + floor((height - 236) * 0.78)))
-        window.setContentSize(NSSize(width: min(width, available.width - 32), height: height))
+        window.setContentSize(NamingFormLayout.reviewSize(on:parent))
         NativeDialog.present(window, on: parent)
         prepareForDisplay()
     }
@@ -677,6 +674,12 @@ final class RenameSheet: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSSpli
 }
 /// Shared layout for the editable book record in both naming windows.
 enum NamingFormLayout {
+    static func reviewSize(on parent:NSWindow)->NSSize {
+        let available = (parent.screen ?? NSScreen.main)?.visibleFrame.size ?? parent.frame.size
+        let height = min(1120, max(710, floor(available.height * 0.86)))
+        let width = min(1360, max(1060, 580 + floor((height - 236) * 0.78)))
+        return NSSize(width: min(width, available.width - 32), height: height)
+    }
     static func row(_ views: [NSView]) -> NSStackView {
         let row = NSStackView(views: views)
         row.spacing = 8

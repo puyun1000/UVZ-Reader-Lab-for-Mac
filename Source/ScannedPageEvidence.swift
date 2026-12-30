@@ -10,6 +10,7 @@ struct ScannedPageEvidence {
         var illustrated:Bool=false
         var blank:Bool
         var colorFraction:Double=0
+        var uniformTint=false
         var barcode:Bool
         init(aspect:Double,picture:Bool=false,blank:Bool=false,barcode:Bool=false) {
             self.aspect=aspect;self.picture=picture;self.blank=blank;self.barcode=barcode
@@ -36,12 +37,18 @@ struct ScannedPageEvidence {
                                space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue),
                let data=c.data?.assumingMemoryBound(to:UInt8.self) {
                 c.draw(image,in:CGRect(x:0,y:0,width:48,height:64))
-                var colored=0
+                var colored=0,tones=[Int]()
                 for i in stride(from:0,to:48*64*4,by:4) {
                     let r=data[i],g=data[i+1],b=data[i+2]
+                    tones.append((Int(r)+Int(g)+Int(b))/3)
                     if max(r,g,b)-min(r,g,b)>26 {colored+=1}
                 }
                 colorFraction=Double(colored)/3072
+                if colorFraction>0.9 {
+                    tones.sort()
+                    let trim=tones.count/20
+                    uniformTint=tones[tones.count-1-trim]-tones[trim]<=24
+                }
             }
             if checkCover {
                 let request=VNDetectBarcodesRequest()
@@ -172,7 +179,7 @@ struct ScannedPageEvidence {
     }
     static func matter(_ text:String,front:Bool)->Bool {
         let s=text.components(separatedBy:.newlines).prefix(6).joined().filter{!$0.isWhitespace}
-        let keywords=front ? ["内容提要","內容提要","作者简介","作者簡介","作者介绍","作者介紹","译者简介","譯者簡介","内容简介","內容簡介","本书简介","本書簡介","编委会","編委會","编审委员会","編審委員會","编辑委员会","編輯委員會","出版资助","出版資助","出版基金","编写人员","編寫人員"] :
+        let keywords=front ? ["国家社会科学基金","國家社會科學基金","学术指导委员会","學術指導委員會","编纂人员","編纂人員","编撰人员","編撰人員","编纂出版委员会","編纂出版委員會","内容提要","內容提要","作者简介","作者簡介","作者介绍","作者介紹","译者简介","譯者簡介","内容简介","內容簡介","本书简介","本書簡介","编委会","編委會","编审委员会","編審委員會","编辑委员会","編輯委員會","出版资助","出版資助","出版基金","编写人员","編寫人員"] :
             ["丛书书目","叢書書目","系列书目","系列書目","已出版书目","已出版書目","出版社简介","出版社簡介","出版社介绍","出版社介紹","本社新书","本社新書","新书推荐","新書推薦","本社图书","本社圖書","推荐书目","推薦書目","更多好书","更多好書","相关图书","相關圖書","读者服务","讀者服務","本丛书已出版","本叢書已出版","本套丛书","本套叢書","同系列图书","同系列圖書"]
         if !front,s.localizedCaseInsensitiveContains("documentgenerated"),text.contains("pdf_") {return true}
         if keywords.contains(where:{s.prefix(50).contains($0)}) {return true}

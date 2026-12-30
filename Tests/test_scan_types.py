@@ -104,4 +104,26 @@ with TemporaryDirectory() as td:
                   '仅有连续物理页号的 PDF 仍能识别封面、扉页、封底及正文起页')
         else:
             check(result['groups']==[5]*24,'首尾均为连续正文，末页含联系方式和定价也不视为封底')
+    book=Path(td)/'三段编号与侧边页码.pdf'
+    pdf=canvas.Canvas(str(book),pagesize=(500,760))
+    def outer(title,n=None,sub=None):
+        pdf.setFont('STSong-Light',16)
+        pdf.drawString(80,610,title)
+        if sub:pdf.drawString(80,565,sub)
+        if n is not None:
+            pdf.setFont('Helvetica',12)
+            pdf.drawString(22 if n%2==0 else 458,360,str(n))
+        pdf.showPage()
+    outer('学术著作示例 甲乙著 示例出版社')
+    outer('图书在版编目（CIP）数据')
+    outer('研究编编纂出版委员会')
+    for i in range(1,21):outer('学问与历史的流转' if i==1 else '独立编号的序文示例段落',i,'——学术文库研究编序言' if i==1 else None)
+    for i in range(1,5):outer('目 录' if i==1 else '学术文库篇章题名示例',i)
+    for i in range(1,49):outer('正文独立编号内容示例文字',i if i>1 else None)
+    pdf.save()
+    d=run('--apply')
+    check(d['groups'][:3]==[1,2,14],'无单独外封的扉页、版权及编委信息')
+    check(d['groups'][3:23]==[3]*20 and d['groups'][23:27]==[4]*4,'文前独立编号且目录起页超过前二十二页')
+    check(d['groups'][27:]==[5]*48 and d['numbers'][27:]==list(range(1,49)),'左右侧栏印刷页码回推缺号的正文首页')
+    check(run()['originalGroups']==d['groups'],'应用自动建议后逐页回读类型')
 print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))

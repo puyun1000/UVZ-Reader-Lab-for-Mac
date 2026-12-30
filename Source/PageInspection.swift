@@ -199,7 +199,7 @@ enum PageInspection {
                     lines.append(EvidenceLine(text:line,box:CGRect(x:0,y:0,width:1,height:0.1),confidence:1))
                 }
             }
-            if let n=printedNumber(lines) {return n}
+            if let n=printedNumber(lines) ?? PageTypeRecognition.nativeFolio(page) {return n}
         }
         let image=try book.pageImage(at:index)
         return try printedImage(image)

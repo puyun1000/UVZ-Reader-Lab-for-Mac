@@ -188,7 +188,7 @@ if args.count==7 && args[1]=="--verify-bookmark-store" {
             panel.adoptDirectory()
             guard editor.textView.string.hasSuffix(panel.text.string) else {throw ReaderFailure("未添加到草稿。")}
             let rows=try ContentsTextCodec.chapters(panel.text.string,book:book)
-            try emit(["count":rows.count,"ss":panel.ssid.stringValue,"offset":delta,"pages":rows.map(\.page),"levels":rows.map(\.level)])
+            try emit(["count":rows.count,"ss":panel.ssid.stringValue,"originalCount":book.chapters.count,"matchedBeforeShift":check.orderedMatches,"offset":delta,"pages":rows.map(\.page),"levels":rows.map(\.level)])
             exit(0)
         } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
     }
@@ -204,7 +204,7 @@ if args.count==5 && args[1]=="--verify-bookmark-shift" {
         else if let n=Int(args[4]) {delta=n}
         else {throw ReaderFailure("请输入偏移量。")}
         let text=try review.shifted(by:delta)
-        try emit(["offset":delta,"suggested":review.suggestion as Any? ?? NSNull(),"text":text])
+        try emit(["offset":delta,"matched":review.orderedMatches,"summary":review.summary,"suggested":review.suggestion as Any? ?? NSNull(),"text":text])
         exit(0)
     } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
 }

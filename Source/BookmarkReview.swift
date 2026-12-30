@@ -9,6 +9,7 @@ struct BookmarkReview {
     }
     let book:BookArchive, base:Int, lines:[String], targets:[Target]
     let reference:[String:Int], summary:String, suggestion:Int?
+    let orderedMatches:Int
     static func key(_ title:String)->String {
         title.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars.filter {
             CharacterSet.alphanumerics.contains($0)
@@ -24,6 +25,7 @@ struct BookmarkReview {
         let lines=source.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n")
         let map=PageAddressing(book,base:base)
         var targets=[Target](),prior = -1,count=0,reverse=0,last=0
+        var matches=0,difference:Int?
         for (i,line) in lines.enumerated() where !line.trimmingCharacters(in:.whitespaces).isEmpty {
             count+=1
             let level=line.prefix(while:{$0=="\t"}).count
@@ -31,13 +33,25 @@ struct BookmarkReview {
             let title=fields[0].trimmingCharacters(in:.whitespaces)
             guard level<=prior+1,level<=32,!title.isEmpty,!title.contains("|"),fields.count<=2 else {throw ReaderFailure("第 \(i+1) 行的标题、层级或分隔符有误。")}
             prior=level
-            guard fields.count==2 else {continue}
+            guard fields.count==2 else {
+                if difference==nil {difference=i+1}
+                continue
+            }
             let token=fields[1].trimmingCharacters(in:.whitespaces)
             let physical:Int,address:(group:Int,number:Int)
             do {
                 address=try PageAddressing.address(token)
                 physical=try map.resolve(token)
             } catch {throw ReaderFailure("第 \(i+1) 行 "+error.localizedDescription)}
+            // Compare in order. Do not fold duplicate titles, equal-page
+            // parents and children, or different punctuation into one row.
+            if count<=book.chapters.count {
+                let row=book.chapters[count-1]
+                if row.pageIndex+1==physical,row.level==level,
+                   row.title.trimmingCharacters(in:.whitespacesAndNewlines)==title {
+                    matches+=1
+                } else if difference==nil {difference=i+1}
+            } else if difference==nil {difference=i+1}
             if address.group==5,address.number>0 {
                 if physical<last {reverse+=1}
                 last=physical
@@ -63,6 +77,16 @@ struct BookmarkReview {
         } else if pairs.isEmpty {
             message+=reference.isEmpty ? " · 无原目录可比，请核对原页":" · 未匹配到唯一同名项，请确认册次"
         } else {message+=" · \(pairs.count) 项同名，证据不足或偏移不一致"}
+        self.orderedMatches=matches
+        if !book.chapters.isEmpty {
+            if count != book.chapters.count {
+                message+=" · 原目录 \(book.chapters.count) 项，条数不同，请核对册次及缺项"
+            } else if let difference {
+                message+=" · 逐项一致 \(matches)/\(count)，请从第 \(difference) 行核对题名、层级和跳页"
+            } else {
+                message+=" · 题名、层级、跳页逐项一致"
+            }
+        }
         self.lines=lines;self.book=book;self.base=base;self.targets=targets
         self.reference=reference;self.suggestion=shift;self.summary=message
     }

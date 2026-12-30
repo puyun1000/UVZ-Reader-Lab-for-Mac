@@ -21,6 +21,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     let numberField = CenteredTextField(string:"1")
     let search = NSSearchField(), physicalField = CenteredTextField(string:"1")
     let preview = PageProofImageView()
+    private let main=NSSplitView()
     private let proof=ProofWindow()
     let backup = NSButton(checkboxWithTitle:"保存前备份",target:nil,action:nil)
     let preserveDates = NSButton(checkboxWithTitle:"保持文件日期",target:nil,action:nil)
@@ -49,16 +50,17 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     private(set) var isSaving = false
     private(set) var didScan = false
     private var closed = false, scanGeneration = UUID(), previewGeneration = UUID()
-    private let scanQueue = OperationQueue(), previewQueue = OperationQueue()
+    private let scanQueue = OperationQueue(), previewQueue = OperationQueue(), folioQueue = OperationQueue()
     var onApplied: ((BookArchive,[Int:Int]) -> Void)?
     var onClosed: (() -> Void)?
     init(book: BookArchive, current: Int, extra: [InspectionTarget] = [], findings: [PageFinding]? = nil) {
         extended=book.storesNativeInformation || book.isZip && !book.pages.contains{$0.pdfPage != nil}
         self.book = book;sequence=PageSequence(book);self.extra = extra; self.findings = findings ?? PageInspection.structural(book)
         super.init(); rows = Array(book.pages.indices);positions=Dictionary(uniqueKeysWithValues:rows.map{($0,$0)})
-        window.title = "页面校对与缺页检查 — " + book.title; window.isReleasedWhenClosed = false; window.minSize = NSSize(width:1000,height:760); window.delegate = self
+        window.title = "页面校对与缺页检查 — " + book.title; window.isReleasedWhenClosed = false; window.minSize = NSSize(width:980,height:650); window.delegate = self
         scanQueue.maxConcurrentOperationCount = 1; scanQueue.qualityOfService = .utility
         previewQueue.maxConcurrentOperationCount = 1; previewQueue.qualityOfService = .userInitiated
+        folioQueue.maxConcurrentOperationCount=1;folioQueue.qualityOfService = .utility
         let intro=CenteredTextField(wrappingLabelWithString:extended
             ? "编号并排序：空白按正文，按类型排列。　按行编号：空白继承上一类型，首行空白按正文。　两种方式都处理全书，点击应用后才写入。"
             : "选择一页或多页，点击类型，填写起始页号后点“选页设号”。")
@@ -81,7 +83,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let right=NSStackView(views:[previewBar,preview]);right.orientation = .vertical;right.spacing=8
         previewBar.widthAnchor.constraint(equalTo:right.widthAnchor).isActive=true
         preview.widthAnchor.constraint(equalTo:right.widthAnchor).isActive=true
-        let main = NSSplitView(); main.isVertical = true; main.dividerStyle = .thin; main.addArrangedSubview(left); main.addArrangedSubview(right)
+        main.isVertical = true; main.dividerStyle = .thin; main.addArrangedSubview(left); main.addArrangedSubview(right)
         left.widthAnchor.constraint(greaterThanOrEqualToConstant:530).isActive = true; preview.widthAnchor.constraint(greaterThanOrEqualToConstant:320).isActive = true
         func tool(_ title:String,_ symbol:String,_ action:Selector,_ tag:Int=0)->NSButton {
             let b=button(title,action);b.tag=tag
@@ -138,6 +140,13 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         scanButton.target = self; scanButton.action = #selector(startScan); scanButton.bezelStyle = .rounded
         typeScanButton.target=self;typeScanButton.action=#selector(startTypeScan);typeScanButton.isHidden = !extended
         let checking = NSStackView(views:[scanButton,typeScanButton,button("采用所选建议",#selector(useFinding)),NSView()]); checking.spacing = 8
+        for item in [checking,issues] {
+            left.addArrangedSubview(item)
+            item.widthAnchor.constraint(equalTo:left.widthAnchor).isActive=true
+        }
+        pages.heightAnchor.constraint(greaterThanOrEqualToConstant:120).isActive=true
+        preview.setContentHuggingPriority(.defaultLow,for:.vertical)
+        preview.imageAlignment = .alignCenter
         let secondaryTypes=NSStackView(views:[sections,NSView(),extras]);secondaryTypes.spacing=10
         backup.state = AppSettings().backups ? .on : .off; preserveDates.state = AppSettings().preserveFileDates ? .on : .off
         saveButton.target = self; saveButton.action = #selector(applyChanges); saveButton.bezelStyle = .rounded
@@ -145,12 +154,12 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let footer = NSStackView(views:[backup,preserveDates,NSView(),close,saveButton]); footer.spacing = 12
         message.font = .systemFont(ofSize:11); message.textColor = .secondaryLabelColor
         evidenceLabel.font = .systemFont(ofSize:12); evidenceLabel.textColor = .secondaryLabelColor
-        let root = NSStackView(views:[tools,types,secondaryTypes,intro,main,edits,checking,issues,evidenceLabel,message,footer]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
+        let root = NSStackView(views:[tools,types,secondaryTypes,intro,main,edits,evidenceLabel,message,footer]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
         let host = NSView(); window.contentView = host; root.translatesAutoresizingMaskIntoConstraints = false; host.addSubview(root)
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:16),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-16),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16),main.heightAnchor.constraint(greaterThanOrEqualToConstant:210)])
-        for view in [tools,types,secondaryTypes,intro,main,edits,checking,issues,evidenceLabel,message,footer] where !view.isHidden { view.widthAnchor.constraint(equalTo:root.widthAnchor).isActive = true }
+        for view in [tools,types,secondaryTypes,intro,main,edits,evidenceLabel,message,footer] where !view.isHidden { view.widthAnchor.constraint(equalTo:root.widthAnchor).isActive = true }
         main.setContentHuggingPriority(.defaultLow,for:.vertical)
-        window.contentView?.layoutSubtreeIfNeeded(); main.setPosition(620,ofDividerAt:0)
+        window.contentView?.layoutSubtreeIfNeeded()
         pageTable.selectRowIndexes(IndexSet(integer:min(max(0,current),rows.count-1)),byExtendingSelection:false)
         updateMessage()
     }
@@ -160,7 +169,14 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         table.dataSource = self; table.delegate = self; table.rowHeight = 29; table.usesAlternatingRowBackgroundColors = true; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
     }
     func show(on parent: NSWindow,automaticallyRecognize:Bool=false) {
-        NativeDialog.present(window,on:parent);window.contentView?.layoutSubtreeIfNeeded();selectPreview()
+        window.setContentSize(NamingFormLayout.reviewSize(on:parent))
+        NativeDialog.present(window,on:parent)
+        window.contentView?.layoutSubtreeIfNeeded()
+        // Keep room for a full portrait leaf; the divider remains draggable.
+        let width=max(320,(main.bounds.height-34)*0.78)
+        main.setPosition(max(530,main.bounds.width-width-main.dividerThickness),ofDividerAt:0)
+        window.contentView?.layoutSubtreeIfNeeded()
+        selectPreview()
         if automaticallyRecognize {startTypeScan()} else {startScan()}
     }
     func numberOfRows(in tableView: NSTableView) -> Int { tableView === pageTable ? rows.count : findings.count }
@@ -247,7 +263,8 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         reloadPages(selecting:rows.isEmpty ? IndexSet():IndexSet(integer:0))
     }
     private func selectPreview() {
-        let generation=UUID();previewGeneration=generation;previewQueue.cancelAllOperations();preview.image=nil
+        guard window.isVisible else {return}
+        let generation=UUID();previewGeneration=generation;previewQueue.cancelAllOperations();folioQueue.cancelAllOperations();preview.image=nil
         let ids=selected
         selectionLabel.stringValue="已选 \(ids.count) 页" + (extended ? " · 可拖动排序":"")
         guard !closed,!isSaving,let id=ids.first,let key=sequence.keys[id] else {folio.stringValue="";refreshTypes();return}
@@ -260,18 +277,33 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             let image=try? snapshot.inserts[id].map{try snapshot.blank($0)} ?? book.pageImage(at:id)
             DispatchQueue.main.async {
                 guard let self,!self.closed,self.previewGeneration==generation else {return}
-                self.preview.image=image.map{NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height))}
-            }
-            guard needsReading,let image else {return}
-            let number=try? PageInspection.printedImage(image)
-            DispatchQueue.main.async {
-                guard let self,!self.closed,self.previewGeneration==generation else {return}
-                self.folios[id]=number
-                self.folio.stringValue=number.map{"印刷页 \($0)"} ?? "印刷页未识别"
+                guard let image else {
+                    self.folio.stringValue="原页预览失败，请重新选择该页"
+                    return
+                }
+                self.preview.image=NSImage(cgImage:image,size:NSSize(width:image.width,height:image.height))
+                guard needsReading else {return}
+                // OCR for a previous selection must not block the next image.
+                self.folioQueue.addOperation { [weak self,book] in
+                    let native=(try? book.vectorPage(at:id)).flatMap{PageTypeRecognition.nativeFolio($0)}
+                    let number=native ?? (try? PageInspection.printedImage(image))
+                    DispatchQueue.main.async {
+                        guard let self,!self.closed,self.previewGeneration==generation else {return}
+                        self.folios[id]=number
+                        self.folio.stringValue=number.map{"印刷页 \($0)"} ?? "印刷页未识别"
+                    }
+                }
             }
         }
     }
+    private func stopTypeScanForEdit() {
+        guard typeScanning else {return}
+        scanGeneration=UUID();scanQueue.cancelAllOperations();typeScanning=false
+        typeScanButton.title="自动识别类型"
+        evidenceLabel.stringValue="已停止自动识别，保留手动修改。"
+    }
     private func remember(){
+        stopTypeScanForEdit()
         history.append((sequence,pending,selected,typeReview,findings,evidenceLabel.stringValue))
         if history.count>12 {history.removeFirst()}
     }
@@ -334,12 +366,13 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
     @objc func removeSelection(){
         guard !isSaving,let last=history.popLast() else {return}
+        stopTypeScanForEdit()
         sequence=last.0;pending=last.1;typeReview=last.3;findings=last.4;findingTable.reloadData();evidenceLabel.stringValue=last.5
         focus(last.2);updateMessage()
     }
     @objc func clearChanges(){
         guard !isSaving else {return}
-        if typeScanning {scanGeneration=UUID();scanQueue.cancelAllOperations();typeScanning=false;typeScanButton.title="自动识别类型"}
+        stopTypeScanForEdit()
         bodyStart.integerValue=1;sequence=PageSequence(book);pending.removeAll();history.removeAll();typeReview.removeAll();findings=PageInspection.structural(book);findingTable.reloadData()
         evidenceLabel.stringValue="已恢复原有页面类型。"
         focus([min(book.pages.count-1,max(0,physicalField.integerValue-1))]);updateMessage()
@@ -513,7 +546,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         let changes = Array(pending.values)
         do { if useSequence {try draft.validate()} else {_ = try PageCorrectionPlan(book:book,changes:changes)} } catch { message.stringValue = error.localizedDescription; return }
-        edgeScroll.stop();thumbnailQueue.cancelAllOperations();previewQueue.cancelAllOperations()
+        edgeScroll.stop();thumbnailQueue.cancelAllOperations();previewQueue.cancelAllOperations();folioQueue.cancelAllOperations()
         isSaving = true; scanButton.title="检查缺页与错编";saveButton.isEnabled = false; pageTable.isEnabled = false; findingTable.isEnabled = false; scanQueue.cancelAllOperations(); scanGeneration = UUID()
         message.stringValue = "正在校验图书并应用页面修改…"
         let backups = backup.state == .on, preserve = preserveDates.state == .on
@@ -533,7 +566,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             }
         }
     }
-    @objc func closeWindow() { guard !isSaving else { return }; closed = true; edgeScroll.stop();thumbnailQueue.cancelAllOperations(); proof.close(); scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
+    @objc func closeWindow() { guard !isSaving else { return }; closed = true; edgeScroll.stop();thumbnailQueue.cancelAllOperations(); proof.close(); scanGeneration = UUID(); previewGeneration = UUID(); scanQueue.cancelAllOperations(); previewQueue.cancelAllOperations();folioQueue.cancelAllOperations(); NativeDialog.dismiss(window); onClosed?() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { closeWindow(); return false }
 }
 
