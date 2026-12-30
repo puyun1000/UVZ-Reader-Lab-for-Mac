@@ -389,3 +389,73 @@ extension CatalogPage {
     link.click();return true;
     """#
 }
+
+extension CatalogPage {
+    // Use only the book tab's visible “目次” and “在结果中检索” controls.
+    // A hit list is not a native tree. Never request hidden rows or infer depth.
+    static let chapterSearch = #"""
+    const shown=e=>e&&e.getClientRects().length&&getComputedStyle(e).visibility==='visible';
+    const all=(p,s)=>Array.from(p.querySelectorAll(s)).filter(shown);
+    if(!document.body||document.readyState==='loading')return {state:'wait'};
+    if(all(document,'input[type=password],input[autocomplete=one-time-code]').length||
+       /访问频繁|安全验证|请输入验证码|拖动滑块|访问异常|请完成验证|登录已失效/.test(document.body.innerText.slice(0,1200)))return {state:'verify'};
+    const field=document.querySelector('#slt6'),input=document.querySelector('#topsw');
+    if(!shown(field)||!shown(input)||field.type!=='radio'||input.type!=='text'||
+       !/^目次$/.test(field.closest('label')?.innerText.trim()||''))return {state:'unsupported'};
+    const same=(a,file)=>{
+      let u;try{u=new URL(a.href)}catch{return false}
+      if(u.protocol!=='https:'||u.origin!==location.origin||u.username||u.password||!u.pathname.endsWith('/'+file+'.jsp'))return false;
+      const ids=[...u.searchParams].filter(([key])=>/^(dxNumber|dxid)$/i.test(key));
+      return ids.length===1&&ids[0][1]===dx;
+    };
+    if(!begin&&(!field.checked||input.value.trim()!==keyword))return {state:'mismatch'};
+    const links=all(document,'dt.books-title a[href]').filter(a=>same(a,'bookDetail')&&/^《.+》$/.test(a.innerText.trim()));
+    if(links.length!==1)return {state:links.length?'mismatch':'empty'};
+    const book=links[0].closest('dl');
+    if(!book||all(book,'dt.books-title').length!==1||
+       all(book,'a[href*="bookDetail.jsp"]').some(a=>!a.closest('.catalog-wrap')&&/bookDetail\.jsp$/i.test(a.pathname)&&!same(a,'bookDetail')))return {state:'mismatch'};
+    if(begin){
+      const within=all(document,'a').filter(x=>x.innerText.trim()==='在结果中检索');
+      if(within.length!==1||field.disabled||input.disabled)return {state:'unsupported'};
+      if(!field.checked)field.click();
+      if(!field.checked)return {state:'unsupported'};
+      input.value=keyword;input.dispatchEvent(new Event('input',{bubbles:true}));
+      within[0].click();return {state:'submitted'};
+    }
+    const labels=all(book,'label').filter(l=>/^目录\s*[：:]$/.test(l.innerText.trim()));
+    const box=labels[0]?.nextElementSibling;
+    if(labels.length!==1||!shown(box)||!box.matches('.flex-1'))return {state:'empty'};
+    const preview=all(box,':scope > a[href]').filter(a=>!a.matches('.catalog-more'));
+    if(!preview.length||preview.some(a=>!same(a,'goreadqw')))return {state:'mismatch'};
+    const more=box.querySelector(':scope > .catalog-more');
+    let text=box.innerText;
+    if(more){
+      const content=box.querySelector('.catalog-wrap .catalog-main__content-bottom');
+      if(!shown(content)){
+        if(expand&&shown(more)&&/^更多[. …]*$/.test(more.innerText.trim()))more.click();
+        return {state:'expanding'};
+      }
+      // The expanded heading may wrap its same-book link in a JavaScript
+      // action. Never invoke it. Compare the visible title and any DX echo.
+      const modal=content.closest('.catalog-wrap');
+      const headings=all(modal,'.catalog-main__content-header a');
+      if(headings.length!==1||headings[0].innerText.trim()!==links[0].innerText.trim())return {state:'mismatch'};
+      const echo=Array.from((headings[0].getAttribute('href')||'').matchAll(/[?&](?:dxNumber|dxid)=([0-9]+)/ig),m=>m[1]);
+      if(echo.length!==1||echo[0]!==dx)return {state:'mismatch'};
+      text=content.innerText;
+    }
+    if(text.length>100000)return {state:'invalid'};
+    const rows=[];
+    for(const line of text.trim().split(/\n+/)){
+      const m=line.trim().match(/^第\s*([1-9]\d{0,4})\s*页\s*(.+)$/);
+      if(!m||m[2].length>500||/[|\t]|(?:\.{3}|…)$/.test(m[2]))return {state:'invalid'};
+      rows.push({title:m[2].trim(),page:Number(m[1]),depth:0});
+    }
+    // A modal must contain the same leading hits as this book's visible links.
+    const key=t=>t.replace(/\s+/g,'');
+    if(rows.length>200||preview.some((a,i)=>!rows[i]||key(a.innerText)!==key(rows[i].title)||
+        key(a.previousElementSibling?.innerText||'')!=='第'+rows[i].page+'页'))return {state:'mismatch'};
+    if(more)box.querySelector('.catalog__close')?.click();
+    return {state:'hits',rows};
+    """#
+}

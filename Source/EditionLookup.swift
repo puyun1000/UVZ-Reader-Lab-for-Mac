@@ -7,7 +7,7 @@ enum EditionLookup {
         let cfg=URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage=nil;cfg.urlCache=nil;cfg.urlCredentialStorage=nil
         cfg.timeoutIntervalForRequest=14;cfg.timeoutIntervalForResource=22
-        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.12 (Macintosh; macOS; public book catalogue)"]
+        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.13 (Macintosh; macOS; public book catalogue)"]
         if url.host=="books.google.com" {cfg.httpAdditionalHeaders?["Accept-Language"]="en-US"}
         let session=URLSession(configuration:cfg,delegate:BookmarkStore.Remote(),delegateQueue:nil)
         defer {session.invalidateAndCancel()}

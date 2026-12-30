@@ -255,7 +255,30 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     private static let lastReadyKey="catalog.zhejiang.lastReady"
     private var restoring=false
     private var firstZhejiangVisit=true
-    // Warm up only the local profile. Do not contact the library at launch.
+    private static let reconnectKey="catalog.zhejiang.reconnectOnLaunch"
+    private lazy var reconnect=NSButton(checkboxWithTitle:"启动时连接浙图",target:self,action:#selector(toggleReconnect))
+    private var startupAttempt=false
+    @objc private func toggleReconnect() {
+        UserDefaults.standard.set(reconnect.state == .on && keepLogin.state == .on,forKey:Self.reconnectKey)
+    }
+    // Default startup only warms the profile. No search, proxy address or
+    // book information is involved in the separately opted-in connection.
+    @MainActor static func reconnectIfRequested(on parent:NSWindow) {
+        let prefs=UserDefaults.standard
+        guard prefs.bool(forKey:reconnectKey),!prefs.bool(forKey:"catalog.useTemporaryLogin") else {return}
+        Task { @MainActor [weak parent] in
+            guard let parent,parent.isVisible,!parent.hasDocumentDialog,shared.owner==nil,
+                  !shared.clearing,!shared.ready,shared.web.url==nil else {return}
+            shared.startupAttempt=true
+            defer {shared.startupAttempt=false}
+            do {
+                try await shared.connect(on:parent,source:.zhejiang) { _ in }
+            } catch {
+                // Optional warm-up never interrupts reading. An explicit query
+                // can reconnect and present the usual diagnostics.
+            }
+        }
+    }
     static func prepareProfile() {
         let prefs=UserDefaults.standard
         guard prefs.bool(forKey:lastReadyKey),!prefs.bool(forKey:"catalog.useTemporaryLogin") else {return}
@@ -263,7 +286,30 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     }
     private lazy var fillButton=NSButton(title:"填入已存账号",target:self,action:#selector(useSavedLogin))
     private lazy var loginButton=NSButton(title:"浙图快捷登录…",target:self,action:#selector(loginOptions))
+    private lazy var refill=NSButton(checkboxWithTitle:"重新验证时填入已存账号",target:self,action:#selector(toggleRefill))
+    @objc private func toggleRefill() {
+        guard isLibrarySite,keepLogin.state == .on else {setLoginControls();return}
+        if refill.state == .on {
+            guard LibraryLogin.savedState()==true else {
+                refill.state = .off
+                loginOptions();return
+            }
+            UserDefaults.standard.set(true,forKey:Self.autoFillKey)
+            watchLogin()
+        } else {
+            pendingLogin?.cancel();pendingLogin=nil
+            UserDefaults.standard.removeObject(forKey:Self.autoFillKey)
+        }
+        setLoginControls()
+    }
     private func setLoginControls() {
+        reconnect.isHidden=keepLogin.state != .on || route != .zhejiang
+        reconnect.state = !reconnect.isHidden && UserDefaults.standard.bool(forKey:Self.reconnectKey) ? .on:.off
+        reconnect.toolTip="下次打开应用时检查浙图登录。只连接官网，不提交书名或书单。官网要求验证时会打开登录窗。"
+        refill.isHidden=keepLogin.state != .on || route != .zhejiang || web?.url?.host != "www.zjlib.cn"
+        refill.state = !refill.isHidden && UserDefaults.standard.bool(forKey:Self.autoFillKey) ? .on:.off
+        refill.toolTip="仅填入在浙图快捷登录中保存的账号。协议、验证和提交仍由本人完成。"
+
         loginButton.isHidden=route != .zhejiang
         fillButton.isHidden=route != .zhejiang || web?.url?.host != "www.zjlib.cn"
         fillButton.toolTip="从本机钥匙串填入浙图账号和密码，仍需本人确认登录。"
@@ -359,16 +405,22 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         stop.target=self;stop.action = #selector(close)
         setLoginControls()
         let controls=NamingFormLayout.row([NSButton(title:"后退",target:self,action:#selector(back)),
-            homeButton,fillButton,loginButton,NSView(),read,skip,stop])
-        let footer=NamingFormLayout.row([status,NSView(),keepLogin,NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
+            homeButton,fillButton,loginButton,reconnect,NSView(),read,skip,stop])
+        let footer=NamingFormLayout.row([status,NSView(),refill,keepLogin,NSButton(title:"清除登录状态",target:self,action:#selector(clearSession))])
         CatalogWindow.embed(NamingFormLayout.column([controls,webHost,footer],spacing:10),in:window)
         window.contentView?.layoutSubtreeIfNeeded()
     }
-    @objc private func home(){failure=nil;ready=false;web.load(URLRequest(url:route.queryURL("") ?? Self.portal))}
+    @objc private func home(){
+        failure=nil;ready=false
+        // Revalidate the public landing page on restore. Never persist a proxy URL.
+        let policy:URLRequest.CachePolicy=restoring && route == .zhejiang ? .reloadIgnoringLocalCacheData:.useProtocolCachePolicy
+        web.load(URLRequest(url:route.queryURL("") ?? Self.portal,cachePolicy:policy))
+    }
     @objc private func back(){if web.canGoBack {web.goBack()}}
     @objc private func clearSession(){
         pendingLogin?.cancel();pendingLogin=nil;clearing=true;waitingForLogin=false;restoring=false;firstZhejiangVisit=true
         UserDefaults.standard.removeObject(forKey:Self.lastReadyKey)
+        UserDefaults.standard.removeObject(forKey:Self.reconnectKey)
         UserDefaults.standard.removeObject(forKey:Self.autoFillKey)
         close()
         web.navigationDelegate=nil;web.uiDelegate=nil
@@ -394,6 +446,11 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     }
     func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
     private func reserve(_ parent:NSWindow,source:CatalogSource) throws ->Int {
+        // A deliberate query supersedes a silent warm-up. Leave a visible
+        // verification panel alone so that typed text is not discarded.
+        if startupAttempt,owner != nil,!window.isVisible {
+            startupAttempt=false;close();failure="重新连接"
+        }
         guard !clearing,owner==nil else {
             if window.isVisible {window.makeKeyAndOrderFront(nil)}
             throw ReaderFailure(clearing ? "正在清除登录状态，请稍后重试。" : "另一个窗口正在使用读秀，请先完成或停止检索。")
@@ -504,6 +561,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
     }
     @MainActor private func validate(_ id:Int) throws {
         try Task.checkCancellation()
+        if id==generation,startupAttempt,owner?.isVisible != true {close();throw CancellationError()}
         guard id==generation,owner != nil else {throw CancellationError()}
         if let failure {throw ReaderFailure(failure)}
     }
@@ -604,6 +662,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         var lastCommit=committed
         var grantedLoadTime=false
         var returnedToResources=false
+        var afterLogin:Date?
         var didRecover=false
         if mode=="detail" {deadline=Date().addingTimeInterval(12)}
         while true {
@@ -644,16 +703,19 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                 guard version==committed else {continue}
                 if state as? String != "login",loginSince != nil {
                     loginSince=nil;attemptedFill = -1;deadline=Date().addingTimeInterval(90)
+                    if waitingForLogin {afterLogin=Date()}
                 }
                 if state as? String != "portal" {portalSince=nil}
                 switch state as? String {
                 case "ready":
                     confirmed();return ["state":"ready"]
                 case "resource":
-                    if waitingForLogin,!returnedToResources,
-                       let since=entryTime,Date().timeIntervalSince(since)>6 {
-                        // An SPA may dismiss the login dialog without leaving the list.
+                    if waitingForLogin,!returnedToResources,let since=afterLogin,
+                       Date().timeIntervalSince(since)>1.5 {
+                        // Wait for the portal to finish its own redirect first.
+                        // Time spent typing must not count towards the retry.
                         returnedToResources=true;entered=false
+                        progress("正在从浙图返回读秀…")
                     }
                 case "portal":
                     // A library may return to its home page after authentication.
@@ -676,20 +738,30 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
                     ready=false
                     let login=state as? String=="login"
                     if login {
-                        waitingForLogin=true
-                        if loginSince==nil {loginSince=Date()}
+                        if loginSince==nil {loginSince=Date();afterLogin=nil}
                         // A password panel may be visible while the portal is still restoring SSO.
                         if let since=loginSince,Date().timeIntervalSince(since)<(restoring && web.isLoading ? 8:1.2) {break}
+                        waitingForLogin=true
+                        // A visible portal form invalidates the readiness hint.
+                        // Do not re-click the resource while the form is open.
+                        if isLibrarySite {
+                            entered=true;returnedToResources=false
+                            if entryTime==nil {entryTime=Date()}
+                        }
                     }
                     if !waiting {
                         let text=login ? (route == .zhejiang && restoring && UserDefaults.standard.bool(forKey:Self.lastReadyKey) ? "浙图要求重新验证，登录后自动继续。" : route == .carsi ? "点击 CARSI 登录，选择所属机构。登录后自动继续。":"请在所选入口登录，完成后自动继续。") : "请在网页完成验证后继续。"
                         present(text);progress(text);waiting=true
+                        if login,isLibrarySite,keepLogin.state == .on {
+                            UserDefaults.standard.removeObject(forKey:Self.lastReadyKey)
+                        }
                     }
                     if login,automaticLoginAvailable,attemptedFill != committed,pendingLogin==nil {
                         startFill(nil,automatic:true)
                     }
-                    deadline=Date().addingTimeInterval(35);entered=false
+                    deadline=Date().addingTimeInterval(35)
                     if login {phase=submitting;previous = -1;restoring=false}
+                    else if !waitingForLogin {entered=false}
                 case "submitted":
                     confirmed();lastQuery=Date();previous=version;phase="result";hide()
                     waiting=false;deadline=Date().addingTimeInterval(35)
@@ -798,6 +870,7 @@ extension CatalogBrowser {
     return verified;
     """#
     @objc private func loginOptions(){
+        defer {setLoginControls()}
         let sheet=NSAlert()
         sheet.messageText="浙图快捷登录"
         let saved=LibraryLogin.savedState()
@@ -1090,5 +1163,85 @@ extension CatalogBrowser {
         let config=WKWebViewConfiguration()
         config.websiteDataStore=store
         return config
+    }
+}
+
+extension CatalogBrowser {
+    /// A single user-entered term against a specific title result. Never expand
+    /// into a series of searches, or fall back to another book or provider.
+    @MainActor func chapters(_ keyword:String,fields:CatalogRecord.Fields,on parent:NSWindow,
+                              progress:@escaping(String)->Void) async throws -> ZhejiangDirectoryResult {
+        let key=keyword.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard (1...60).contains(key.count),key.rangeOfCharacter(from:.alphanumerics) != nil,
+              key.rangeOfCharacter(from:.controlCharacters)==nil else {throw ReaderFailure("请输入 1 至 60 字的目次关键词。")}
+        let ss=fields["SS号"] ?? ""
+        if !ss.isEmpty {_=try ZhejiangBookmarkCodec.ssid(ss)}
+        var dx=fields["DX号"] ?? ""
+        let terms=CatalogHits.terms(fields)
+        guard !terms.isEmpty else {throw ReaderFailure("请提供书名或 ISBN，在同册结果内检索目次。")}
+        if dx.isEmpty && !ss.isEmpty {
+            let hits=try await search(fields,on:parent,progress:progress)
+            let exact=hits.records.filter{$0.warning.isEmpty && !$0.inferredSS && $0.values["SS号"]==ss}
+            guard exact.count==1,let verified=exact.first?.values["DX号"] else {
+                throw ReaderFailure("无法用 SS 号唯一核实同册。请在图书信息中核对 DX 号。")
+            }
+            dx=verified
+        }
+        guard RecordIDs.digits(dx,6...20) else {throw ReaderFailure("请先核对本册 DX 号或 SS 号。")}
+        try Task.checkCancellation()
+        let id=try reserve(parent,source:.zhejiang)
+        defer {if id==generation {hide();owner=nil;web.configuration.preferences.inactiveSchedulingPolicy = .throttle}}
+        skip.isHidden=true;read.isHidden=true;stop.title="停止检索"
+        var found=false
+        for term in terms {
+            progress("正在按书名或 ISBN 核对目次所属图书…")
+            let records=try await lookup(term,id:id,progress:progress).records.filter{$0.values["DX号"]==dx}
+            if records.isEmpty {continue}
+            guard records.count==1,let record=records.first,
+                  record.warning.isEmpty || record.warning=="封面编号未确定",
+                  ss.isEmpty || record.values["SS号"].map({$0==ss}) != false else {
+                throw ReaderFailure("检索结果的册次或编号有冲突，已停止目次查询。")
+            }
+            found=true;break
+        }
+        guard found else {throw ReaderFailure("在检索结果中未找到同一 DX 号。请核对书名、ISBN 与分册。")}
+        progress("已核对 DX 号，正在本书结果中检索目次…")
+        let previous=committed
+        let args:[String:Any]=["keyword":key,"dx":dx]
+        let delay=1.6+lastQuery.timeIntervalSinceNow
+        if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
+        try validate(id)
+        guard committed==previous,isBook else {throw ReaderFailure("检索页已切换，请重试。")}
+        let start=await runScript(CatalogPage.chapterSearch,args.merging(["begin":true,"expand":false]){$1}) as? [String:Any]
+        try validate(id)
+        guard start?["state"] as? String=="submitted" else {throw ReaderFailure("未能在同册书目中定位“目次”和“在结果中检索”控件。")}
+        lastQuery=Date()
+        var expanded=false
+        let deadline=Date().addingTimeInterval(30)
+        while Date()<deadline {
+            try await Task.sleep(nanoseconds:350_000_000)
+            try validate(id)
+            guard committed != previous,isBook else {continue}
+            let version=committed
+            let raw=await runScript(CatalogPage.chapterSearch,args.merging(["begin":false,"expand":!expanded]){$1}) as? [String:Any]
+            try validate(id)
+            guard version==committed else {continue}
+            switch raw?["state"] as? String {
+            case "hits":
+                guard let hits=raw?["rows"] as? [[String:Any]],!hits.isEmpty else {throw ReaderFailure("目次没有可用条目。")}
+                let rows=try hits.map { item -> ZhejiangDirectoryRow in
+                    guard let title=item["title"] as? String,let page=item["page"] as? Int,page>0 else {throw ReaderFailure("未能核实目次页码。")}
+                    return .init(title:title,depth:0,page:page)
+                }
+                let text=try rows.map{try NativeDirectory.format($0.title,level:0,page:$0.page,type:6)}.joined(separator:"\n")
+                return .init(ssid:ss,rows:rows,text:text,note:"读秀目次命中 \(rows.count) 条，仅含部分标题，未提供层级。请核对正文页号。")
+            case "expanding": expanded=true
+            case "wait",nil: continue
+            case "empty": throw ReaderFailure("未找到同册目次命中。可改用其他关键词，这不代表原书没有目录。")
+            case "verify": throw ReaderFailure("目次查询需要验证，请点“连接浙图”完成验证后重试。")
+            default: throw ReaderFailure("无法核对目次的书号、标题或页码，未采用结果。")
+            }
+        }
+        throw ReaderFailure("读秀未在时限内显示同册目次，请稍后重试。")
     }
 }

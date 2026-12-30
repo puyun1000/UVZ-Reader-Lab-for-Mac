@@ -25,7 +25,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
     let ssid=CenteredTextField(),text=ChineseTextView(),status=CenteredTextField(wrappingLabelWithString:"")
     let bookmarkButton=NSButton(title:"查询目录",target:nil,action:nil),adopt=NSButton(title:"添加到目录编辑…",target:nil,action:nil)
     private var task:Task<Void,Never>? { didSet {
-        for control in [numberButton,storeButton,publicButton,volumeButton,moveButton,probeButton,base,offsetBox] as [NSControl] {control.isEnabled=task==nil}
+        for control in [numberButton,storeButton,chapterButton,publicButton,volumeButton,moveButton,probeButton,base,offsetBox] as [NSControl] {control.isEnabled=task==nil}
         restoreButton.isEnabled=task==nil && unshifted != nil
     } }
     private var directorySSID:String?,closed=false
@@ -86,8 +86,9 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         reviewLabel.font = .systemFont(ofSize:12);reviewLabel.textColor = .secondaryLabelColor
         let checks=NSStackView(views:[button("重新校验",#selector(refreshReview)),probeButton,volumeButton,NSView(),CenteredTextField(labelWithString:"正文偏移"),offsetBox,moveButton,restoreButton])
         checks.spacing=8;checks.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let root=NSStackView(views:[controls,explanation,scroll,baseRow,checks,reviewLabel,status,credit,bottom]);root.orientation = .vertical;root.distribution = .fill;root.alignment = .leading;root.spacing=12;root.translatesAutoresizingMaskIntoConstraints=false;let host=NSView();window.contentView=host;host.addSubview(root)
-        for v in [controls,explanation,scroll,baseRow,checks,reviewLabel,status,bottom] {v.widthAnchor.constraint(equalTo:root.widthAnchor).isActive=true;if v !== scroll {v.setContentHuggingPriority(.required,for:.vertical)}}
+        let referenceRow=NSStackView(views:[chapterButton,explanation,NSView()])
+        let root=NSStackView(views:[controls,referenceRow,scroll,baseRow,checks,reviewLabel,status,credit,bottom]);root.orientation = .vertical;root.distribution = .fill;root.alignment = .leading;root.spacing=12;root.translatesAutoresizingMaskIntoConstraints=false;let host=NSView();window.contentView=host;host.addSubview(root)
+        for v in [controls,referenceRow,scroll,baseRow,checks,reviewLabel,status,bottom] {v.widthAnchor.constraint(equalTo:root.widthAnchor).isActive=true;if v !== scroll {v.setContentHuggingPriority(.required,for:.vertical)}}
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:20),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-20),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16)])
         status.stringValue="查询结果可核对后导入目录草稿；只有在目录编辑器保存后才改动图书。";adopt.isEnabled=false
     }
@@ -693,6 +694,73 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                 status.stringValue="已识别本书目录页，请核对标题、层级和页码。"+(missed.isEmpty ? "" : "未读出物理页 "+missed.map(String.init).joined(separator:"、"))
             }
             finish()
+        }
+    }
+    private lazy var chapterButton=button("查读秀目次…",#selector(findChapters))
+    @objc private func findChapters() {
+        guard task==nil,!closed else {return}
+        let sheet=NSAlert()
+        sheet.messageText="在本书目次中检索"
+        sheet.informativeText="浙图读秀将按书名或 ISBN 定位同册，再检索下方关键词。只返回命中的部分标题与正文页号，不含层级。"
+        let keyword=CenteredTextField(frame:NSRect(x:0,y:0,width:390,height:26))
+        keyword.placeholderString="输入章节关键词"
+        sheet.accessoryView=keyword;sheet.window.initialFirstResponder=keyword
+        sheet.addButton(withTitle:"检索");sheet.addButton(withTitle:"取消")
+        guard sheet.runModal() == .alertFirstButtonReturn else{return}
+        var values=fields
+        let ss=ssid.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard ss==sourceSSID || sourceSSID.isEmpty && knownDX.isEmpty else {
+            status.stringValue="查询号已更改，请先核实本书编号。";return
+        }
+        values["SS号"]=ss
+        let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        if term != CatalogHits.terms(fields).first {
+            values["ISBN"]=CatalogRecord.isbn(term)
+            values["书名"]=values["ISBN"]==nil ? term:nil
+        }
+        text.isEditable=false;query.isEnabled=false;ssid.isEnabled=false;adopt.isEnabled=false
+        bookmarkButton.isEnabled=false;localButton.isEnabled=false;portalButton.isEnabled=false
+        task=Task { @MainActor [weak self] in
+            guard let self else {return}
+            defer {finish()}
+            do {
+                let result=try await CatalogBrowser.shared.chapters(keyword.stringValue,fields:values,on:window){[weak self] in self?.status.stringValue=$0}
+                guard !closed,!Task.isCancelled else {return}
+                let panel=NSAlert()
+                panel.messageText="读秀目次 · 部分结果"
+                let view=ChineseTextView()
+                let scroll=ocrTextScroll(view,editable:false,font:.monospacedSystemFont(ofSize:13,weight:.regular))
+                scroll.frame=NSRect(x:0,y:0,width:440,height:235)
+                view.string=result.text
+                var note=result.note
+                if directorySSID==ss,let check=try? review() {
+                    let byTitle=Dictionary(grouping:check.targets,by:\.key)
+                    let map=PageAddressing(check.book,base:check.base)
+                    var matches=0,conflicts=0
+                    for row in result.rows {
+                        guard let targets=byTitle[BookmarkReview.key(row.title)],targets.count==1,
+                              let actual=try? map.resolve(String(row.page)) else {continue}
+                        if actual==targets[0].physical {matches+=1} else {conflicts+=1}
+                    }
+                    note+="\n与预览中唯一同名项比较，页位一致 \(matches) 条，页位不同 \(conflicts) 条。"
+                }
+                let replacing = !text.string.isEmpty
+                if replacing {note+="\n替换会清空当前预览及其层级。可仅复制命中项。"}
+                panel.informativeText=note
+                panel.accessoryView=scroll
+                panel.addButton(withTitle:"复制命中项")
+                panel.addButton(withTitle:"取消")
+                let put=panel.addButton(withTitle:replacing ? "替换当前预览":"放入预览")
+                put.hasDestructiveAction=replacing
+                switch panel.runModal() {
+                case .alertFirstButtonReturn:
+                    NSPasteboard.general.clearContents();NSPasteboard.general.setString(result.text,forType:.string)
+                    status.stringValue="已复制部分目次，原预览未改动。"
+                case .alertThirdButtonReturn:
+                    receiveDirectory(result.text,ssid:ss);status.stringValue=result.note
+                default:status.stringValue="已保留原预览。"
+                }
+            } catch {if !closed {status.stringValue=error.localizedDescription}}
         }
     }
     @objc func fetchDirectory() {

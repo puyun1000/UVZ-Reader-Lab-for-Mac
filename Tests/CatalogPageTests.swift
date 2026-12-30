@@ -93,6 +93,37 @@ import AppKit
           if(prior===null)tree.removeAttribute(name);else tree.setAttribute(name,prior);
         }
         tree.lastChild.removeAttribute('data-body-page');if(visibleTree())return false;
+        const chapter=(begin=false,expand=true)=>{\(CatalogPage.chapterSearch)};
+        const keyword='标题';
+        const template='<label><input id="slt6" type="radio" checked>目次</label><input type="text" id="topsw" value="标题"><a>在结果中检索</a>'+
+          '<dl><dt class="books-title"><a href="bookDetail.jsp?dxNumber='+dx+'">《书名》</a></dt>'+
+          '<dd><label>目录：</label><div class="flex-1"><font>第23页</font> <a href="goreadqw.jsp?dxNumber='+dx+'">标题甲</a><br>'+
+          '<font>第23页</font> <a href="goreadqw.jsp?dxNumber='+dx+'">标题乙</a></div></dd></dl>';
+        document.body.innerHTML=template;
+        let clicks=0;
+        document.querySelector('a').onclick=()=>clicks++;
+        if(chapter(true).state!=='submitted'||clicks!==1)return false;
+        const hits=chapter().rows;
+        if(hits?.length!==2||hits[1].page!==23||hits[1].title!=='标题乙'||hits[0].depth!==0)return false;
+        const box=document.querySelector('.flex-1');
+        box.insertAdjacentHTML('beforeend','<a class="catalog-more">更多...</a><div class="catalog-wrap" style="display:none"><div class="catalog-main__content-header"><a href="javascript:void(0)?dxNumber='+dx+'">《书名》</a></div><div class="catalog-main__content-bottom">第23页 标题甲<br>第23页 标题乙<br>第37页 标题丙</div></div>');
+        box.querySelector('.catalog-more').onclick=()=>box.querySelector('.catalog-wrap').style.display='block';
+        if(chapter().state!=='expanding'||chapter(false,false).rows?.length!==3)return false;
+        box.querySelector('.catalog-main__content-bottom').innerText='第24页 标题甲';
+        if(chapter().state!=='mismatch')return false;
+        for(const [key,replacement] of [
+          ['goreadqw.jsp?dxNumber='+dx,'goreadqw.jsp?dxNumber=000000999999'],
+          ['bookDetail.jsp?dxNumber='+dx,'bookDetail.jsp?dxNumber='+dx+'&dxid=111111'],
+          ['bookDetail.jsp','https://example.org/bookDetail.jsp'],
+          ['第23页','第?页'],['value="标题"','value="其他"'],['checked','']
+        ]) {
+            document.body.innerHTML=template.replace(key,replacement);
+            if(chapter().rows)return false;
+        }
+        document.body.innerHTML=template+template;
+        if(chapter().state!=='mismatch')return false;
+        document.body.innerHTML=template+'<input type="password">';
+        if(chapter().state!=='verify')return false;
         const getXML=async()=>{\(CatalogPage.catalogXML)};
         document.body.innerHTML='<div id="ztree" param="https://example.org/cat/cat2xml.dll?fixture"></div>';
         if((await getXML())!==null)return false;

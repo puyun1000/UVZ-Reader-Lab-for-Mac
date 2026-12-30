@@ -96,7 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         if smokeOutput != nil {
             smokePrimary = readers.first; smokeDeadline = Date().addingTimeInterval(repairTest || batchTest ? 240 : 60); if conversionTest {ConversionUITest.run(app:self,folder:batchFolderURL!,output:smokeOutput!)} else if policyTest { policyTick() } else if batchTest { batchTick() } else if identityTest { identityTick() } else if repairTest { repairTick() } else if pagingTest { pagingTick() } else if regionTest { regionTick() } else if metadataTest { metadataTick() } else if editorTest { editorTick() } else { smokeTick() }
-        } else { NSApplication.shared.activate(ignoringOtherApps: true) }
+        } else {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            if let parent=active?.window {CatalogBrowser.reconnectIfRequested(on:parent)}
+        }
     }
     @discardableResult func createWindow() -> ReaderController {
         let reader = ReaderController(); reader.smokeMode = smokeOutput != nil

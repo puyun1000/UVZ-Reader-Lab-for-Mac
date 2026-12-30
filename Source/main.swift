@@ -266,7 +266,9 @@ if args.count==6,args[1]=="--verify-directory-pages" {
     }
     NSApp.run()
 }
-if args.count>=5,(args.count-2)%3==0,args[1]=="--verify-zhejiang-directory" {
+let chapterTest=args.count>=6 && args[1]=="--verify-zhejiang-chapters"
+let directoryStride=chapterTest ? 4:3
+if args.count>=5,(args.count-2)%directoryStride==0,(chapterTest || args[1]=="--verify-zhejiang-directory") {
     _=NSApplication.shared
     // Keep a diagnostic session from occupying the installed app's identity indefinitely.
     NSApp.setActivationPolicy(.accessory)
@@ -278,16 +280,22 @@ if args.count>=5,(args.count-2)%3==0,args[1]=="--verify-zhejiang-directory" {
     parent.title="浙图目录实测"; parent.center();parent.makeKeyAndOrderFront(nil)
     Task { @MainActor in
         do {
-            for i in stride(from:2,to:args.count,by:3) {
+            for i in stride(from:2,to:args.count,by:directoryStride) {
                 let supplied=args[i]=="-" ? "":args[i]
-                let result=try await CatalogBrowser.shared.fetchDirectory(ssid:supplied,fields:["书名":args[i+1],"SS号":supplied,"DX号":args[i+2]],on:parent,verifiedSS:{_ in fputs("已从同册题录核实 SS 号。\n",stderr)}) { fputs($0+"\n",stderr) }
+                let fields=["书名":args[i+1],"SS号":supplied,"DX号":args[i+2]]
+                let result:ZhejiangDirectoryResult
+                if chapterTest {
+                    result=try await CatalogBrowser.shared.chapters(args[i+3],fields:fields,on:parent){fputs($0+"\n",stderr)}
+                } else {
+                    result=try await CatalogBrowser.shared.fetchDirectory(ssid:supplied,fields:fields,on:parent,verifiedSS:{_ in fputs("已从同册题录核实 SS 号。\n",stderr)}) { fputs($0+"\n",stderr) }
+                }
                 let lines=result.text.split(separator:"\n")
                 let pages=lines.compactMap { line -> Int? in
                     guard let tab=line.lastIndex(of:"\t") else{return nil}
                     return Int(line[line.index(after:tab)...])
                 }
                 try emit(["count":lines.count,"targets":pages,"status":result.note])
-                if i+3<args.count {try await Task.sleep(nanoseconds:2_000_000_000)}
+                if i+directoryStride<args.count {try await Task.sleep(nanoseconds:2_000_000_000)}
             }
             exit(0)
         } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
