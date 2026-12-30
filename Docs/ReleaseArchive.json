@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.42.12",
+      "status": "original-release",
+      "sourceCommit": "920f8ad1f3cc73d4f228c0acf5341e820d49e08e",
+      "releaseId": 503272464,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.12",
+      "publishedAt": "2026-12-30T01:34:01Z",
+      "releaseNotes": "- 图书信息与重命名窗口按屏幕可用空间安排表单和原页。打开、翻页和调整窗口时，整页模式保留四边并居中。手动放大后可点“整页”恢复。\n- 安装镜像改为双图标拖放布局，标明安装方向、版本与系统要求。应用声明为图书类，发布核验后清除测试副本的注册，减少同名旧版干扰系统 App 列表。\n- 浙图查询缺 SS 时可按书名或 ISBN 检索，核准 DX 和册次后尝试补入 SS，再检查同册阅读页。仅凭 DX 仍不能保证取得目录，未提供目录树时保留已核对的 SS 供选用。\n\nApple 芯片 Mac，macOS 14 及以上。临时签名，未经 Apple 公证。系统 App 列表刷新由 macOS 管理。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.42.12-macOS-arm64.dmg",
+          "bytes": 18399603,
+          "sha256": "9aad20be3f831760112995b165d98577655eac8080521bdb145132fb5afd4b24",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.12/UVZReaderLab-0.42.12-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.42.12-SHA256SUMS.txt",
+          "bytes": 299,
+          "sha256": "fe102eb882a9e64f4b145b554c922fe466c8f114ada51d41b9411eef2822abc9",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.12/UVZReaderLab-0.42.12-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.42.12-verification.json",
+          "bytes": 2594,
+          "sha256": "33b555cbafaa04c453b3b5302909e4fb9a3825704c888c5ce806f64186881193",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.12/UVZReaderLab-0.42.12-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.42.12.zip",
+          "bytes": 29954995,
+          "sha256": "e3e54c768b775383d27bdfa984c9fc5d3e0a1c5feeedca9c6a23ffac097b5da6",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.12/UVZReaderLab-0.42.12.zip"
+        }
+      ]
+    },
+    {
       "version": "0.42.11",
       "status": "original-release",
       "sourceCommit": "ef547ea6bf1261f16044a2a060933604a9026c58",
