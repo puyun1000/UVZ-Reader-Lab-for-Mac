@@ -1,7 +1,42 @@
 {
-  "auditedOn": "2026-12-30",
+  "auditedOn": "2026-12-31",
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
+    {
+      "version": "0.42.15",
+      "status": "original-release",
+      "sourceCommit": "866cebba46e73820607bdef029f7f67959435f34",
+      "releaseId": 504989982,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.15",
+      "publishedAt": "2026-12-31T06:21:40Z",
+      "releaseNotes": "## 0.42.15 · 2026.12.31\n\n- 单本和批量检索优先读取豆瓣展开后的完整内容简介。网页需要加载时等待展开结果，避免重复短版或把作者简介填入内容提要。\n- 当当、京东的网页核对与自动检索共用单品详情读取逻辑。增加图书简介、丛书、页数和明确标注的原书定价等字段，保留书号、套装和版本检查。\n- 改进多作者、译者和长简介的核对与填入。综合核对同一份简介时合并来源名称，不再重复展示全文。\n- 书签与原目录有多条标题却完全不匹配时，添加前提示核对。序言与正文同号时可在“核对本册”中预览单项修正并还原。\n\nApple 芯片 Mac，需 macOS 14 或更高版本。临时签名，未经 Apple 公证。网站要求登录或验证时需本人处理。整书目录仍需可用的书签来源。\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.42.15-SHA256SUMS.txt",
+          "bytes": 299,
+          "sha256": "3a0de20c864f0b9eca4fe40d5abdb155daf997913b22653a67b412b6b8f61cc7",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.15/UVZReaderLab-0.42.15-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.42.15-macOS-arm64.dmg",
+          "bytes": 18464416,
+          "sha256": "fb8049ffad82b1f599259d4315cc3b40ebc9c5d3954c98d842edab1d9d5cd51c",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.15/UVZReaderLab-0.42.15-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.42.15-verification.json",
+          "bytes": 2761,
+          "sha256": "375ddeb74d52185f8a6b241de3a8629efbaf878b6a2fd9af5db9a86fa1338e39",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.15/UVZReaderLab-0.42.15-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.42.15.zip",
+          "bytes": 30039672,
+          "sha256": "3b7496364a3134fd9e8376be37e040a025e197fdafb653863fbaac41ec32af54",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.15/UVZReaderLab-0.42.15.zip"
+        }
+      ]
+    },
     {
       "version": "0.42.14",
       "status": "original-release",
