@@ -40,12 +40,14 @@ struct PageSequence {
     }
     mutating func renumber(_ mode:Numbering,bodyStart:Int=1) throws {
         guard (0...999999).contains(bodyStart) else {throw ReaderFailure("正文起号须在 0—999999 之间。")}
+        if localOnly && mode == .sorted {throw ReaderFailure("本机校对不改变页序，请使用按行编号。")}
         var counters=[5:bodyStart-1,7:1],previous=5,frontSeen=false
         var result=[Int:PageKey]()
         for id in order {
             let category=marks[id] ?? (mode == .inPlace ? previous:5)
             guard PageKey.prefixes.indices.contains(category) else {throw ReaderFailure("页面类型无法编号。")}
-            if !PageKey.supplements.contains(category) {previous=category}
+            // An isolated front cover is not the start of a run of back covers.
+            if !PageKey.supplements.contains(category) {previous=(localOnly && category==0) ? 5:category}
             // cov001 is the front. Further cov marks share the back
             // cover counter with explicit back-cover marks.
             let group=category == 0 && frontSeen ? 7:category
@@ -178,7 +180,7 @@ struct PageSequence {
         let wasSorted=zip(order,order.dropFirst()).allSatisfy{keys[$0]! <= keys[$1]!}
         for (i,id) in ids.enumerated() {keys[id]=Self.key(group,number+i);marks[id]=group}
         unnumbered.subtract(ids)
-        if wasSorted {sortByKey()}
+        if !localOnly && wasSorted {sortByKey()}
     }
     /// Gap is in the full draft, before the selected pages are lifted.
     mutating func drop(_ selected:Set<Int>,at gap:Int) throws {
@@ -288,9 +290,52 @@ struct PageSequence {
         order.removeAll(where:selected.contains)
         if !needsNumbering {useCurrentTypes()}
     }
+    var localOnly:Bool {book.loose?.localMapReason != nil}
+
+    // The local record may only change logical page labels. All physical
+    // identities, bookmarks and bytes stay in the original document.
+    private static let localLock=NSLock()
+    func persistLocalMap(clear:Bool=false) throws -> (BookArchive,[Int:Int]) {
+        guard localOnly,let source=book.loose,let file=LooseBook.mapURL(source.nativeDigest) else {
+            throw ReaderFailure("当前图书不使用本机校对记录。")
+        }
+        if !clear {try validate()}
+        Self.localLock.lock();defer {Self.localLock.unlock()}
+        let fm=FileManager.default
+        let previous=fm.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8):nil
+        guard previous==source.localMap,
+              Data(SHA256.hash(data:try Data(contentsOf:book.url,options:.mappedIfSafe)))==source.nativeDigest else {
+            throw ReaderFailure("原书或本机校对记录已变更，请重新打开后核对。")
+        }
+        let next=clear ? nil:encoded
+        if !clear { _=try LooseBook.pageKeys(next,count:book.pages.count,name:book.url.lastPathComponent) }
+        func store(_ text:String?) throws {
+            if let text {
+                try fm.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                try Data(text.utf8).write(to:file,options:.atomic)
+            } else if fm.fileExists(atPath:file.path) {try fm.removeItem(at:file)}
+        }
+        try store(next)
+        do {
+            let updated=try BookArchive(url:book.url)
+            guard updated.loose?.nativeDigest==source.nativeDigest,updated.loose?.localMap==next,
+                  updated.pages.count==book.pages.count,clear || PageSequence(updated).encoded==next else {
+                throw ReaderFailure("本机页号回读校验失败。")
+            }
+            return (updated,Dictionary(uniqueKeysWithValues:updated.pages.indices.map{($0,$0)}))
+        } catch {
+            try store(previous)
+            throw error
+        }
+    }
     func validate() throws {
         guard book.canCorrectPages,book.isZip || book.storesNativeInformation,!order.isEmpty,order.count<=100000,Set(order).count==order.count else {throw ReaderFailure("页面顺序无效。")}
-        guard !book.hasUnreadableContents else {throw ReaderFailure("原目录无法完整读取，未修改图书。")}
+        if localOnly {
+            guard order.elementsEqual(book.pages.indices),inserts.isEmpty,redirected.isEmpty,
+                  anchors==book.chapters.map({$0.pageIndex<0 ? Int.min:$0.pageIndex}) else {
+                throw ReaderFailure("本机校对只保存类型和页号，不支持增删、移动页面或改指书签。")
+            }
+        } else if book.hasUnreadableContents {throw ReaderFailure("原目录无法完整读取，未修改图书。")}
         if book.isZip,book.pages.contains(where:{$0.pdfPage != nil}) {throw ReaderFailure("多页文本 PDG 请先转为 PDF 再调整页序。")}
         guard !needsNumbering else {throw ReaderFailure("类型已标记，请先选择一种重新编号方式。")}
         var seen=Set<Int>()
@@ -459,6 +504,7 @@ struct PageSequence {
     }
     func save(backup:Bool,preserveDates:Bool) throws -> (BookArchive,[Int:Int]) {
         try validate()
+        guard !localOnly else {throw ReaderFailure("此 PDF 仅支持在 Reader Lab 本机保存页面类型与页号，原书未修改。")}
         let fm=FileManager.default,url=book.url,dates=try FileDateRecord(url)
         func verifySource() throws {
             if let loose=book.loose,!loose.storedMetadata.isEmpty {throw ReaderFailure("文档还有旧版外置题录。请先在图书信息窗口保存到文档内，再进行页面调整。")}

@@ -64,6 +64,9 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let intro=CenteredTextField(wrappingLabelWithString:extended
             ? "编号并排序：空白按正文，按类型排列。　按行编号：空白继承上一类型，首行空白按正文。　两种方式都处理全书，点击应用后才写入。"
             : "选择一页或多页，点击类型，填写起始页号后点“选页设号”。")
+        if let reason=book.loose?.localMapReason {
+            intro.stringValue=reason+"。类型与页号仅保存在本机，原书及目录保持不变。请用“按行编号”或“选页设号”。"
+        }
         intro.font = .systemFont(ofSize:12);intro.textColor = .secondaryLabelColor
         search.placeholderString = "按文件名或类型筛选"; search.target = self; search.action = #selector(filterRows)
         physicalField.widthAnchor.constraint(equalToConstant:60).isActive = true; physicalField.target = self; physicalField.action = #selector(goPhysical)
@@ -104,6 +107,11 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             CenteredTextField(labelWithString:"正文起号"),bodyStart,NSView(),side,
             tool("插入缺页","doc.badge.ellipsis",modify,2),tool("空白页","doc.badge.plus",modify,1),
             tool("删除","trash",modify,3)])
+        if sequence.localOnly {
+            for v in tools.arrangedSubviews where v===side || v===sorted || (v as? NSButton)?.action==modify {
+                v.isHidden=true
+            }
+        }
         tools.isHidden = !extended;tools.spacing=7
         let types=NSStackView();types.spacing=5
         let extras=NSStackView();extras.spacing=5;extras.isHidden = !extended
@@ -128,7 +136,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         types.addArrangedSubview(button("沿用现有",#selector(restoreTypes)))
         numberField.widthAnchor.constraint(equalToConstant:70).isActive=true
         let jump=NSStackView(views:[CenteredTextField(labelWithString:"移至第"),destination,tool("移动","arrow.up.arrow.down",modify)])
-        jump.isHidden = !extended
+        jump.isHidden = !extended || sequence.localOnly
         let edits=NSStackView(views:[CenteredTextField(labelWithString:"选页起号"),numberField,button("选页设号",#selector(queueSelection)),jump,NSView(),selectionLabel,tileSize,
             tool("撤销","arrow.uturn.backward",#selector(removeSelection)),button("重置",#selector(clearChanges))])
         edits.spacing=8
@@ -151,7 +159,19 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         backup.state = AppSettings().backups ? .on : .off; preserveDates.state = AppSettings().preserveFileDates ? .on : .off
         saveButton.target = self; saveButton.action = #selector(applyChanges); saveButton.bezelStyle = .rounded
         let close = button("关闭",#selector(closeWindow)); close.keyEquivalent = "\u{1b}"
-        let footer = NSStackView(views:[backup,preserveDates,NSView(),close,saveButton]); footer.spacing = 12
+        let footer = NSStackView()
+        if sequence.localOnly {
+            saveButton.title="仅存本机"
+            let clear=button("清除本机校对…",#selector(clearLocalMap))
+            clear.isEnabled=book.loose?.localMap != nil
+            footer.addArrangedSubview(clear)
+            footer.addArrangedSubview(CenteredTextField(labelWithString:clear.isEnabled ? "已载入本机校对":"原 PDF 不会改动"))
+        } else {
+            footer.addArrangedSubview(backup)
+            footer.addArrangedSubview(preserveDates)
+        }
+        for v in [NSView(),close,saveButton] {footer.addArrangedSubview(v)}
+        footer.spacing=12
         message.font = .systemFont(ofSize:11); message.textColor = .secondaryLabelColor
         evidenceLabel.font = .systemFont(ofSize:12); evidenceLabel.textColor = .secondaryLabelColor
         let root = NSStackView(views:[tools,types,secondaryTypes,intro,main,edits,evidenceLabel,message,footer]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 8
@@ -340,7 +360,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         refreshTypes();updateMessage()
     }
     @objc func renumber(_ sender:NSButton) {
-        guard extended,!isSaving else {return}
+        guard extended,!isSaving,(!sequence.localOnly || sender.tag==1) else {return}
         guard let start=Int(bodyStart.stringValue.trimmingCharacters(in:.whitespaces)) else {
             message.stringValue="请输入正文起号。";return
         }
@@ -386,6 +406,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         focus([change.page-1]);updateMessage()
     }
     @objc func modifyPages(_ sender:NSButton) {
+        guard !sequence.localOnly else {return}
         let ids=selected
         guard !isSaving,let id=ids.first,let pos=positions[id] else {message.stringValue="请先选择页面。";return}
         var next=sequence,selection=ids
@@ -444,13 +465,13 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
     private func updateMessage() {
         let changed=extended ? sequence.changed:!pending.isEmpty
-        for b in numberingButtons {b.isEnabled=extended && !isSaving}
+        for b in numberingButtons {b.isEnabled=extended && !isSaving && (!sequence.localOnly || b.tag==1)}
         saveButton.isEnabled=changed && !isSaving
         message.textColor = .secondaryLabelColor
         if sequence.needsNumbering {
             saveButton.isEnabled=false
             if extended,selected.contains(where:{PageKey.supplements.contains(sequence.marks[$0] ?? -1)}) {
-                message.stringValue="无页码图像只标记所选行。保留原书位置请选“仅编号”，确认页序和正文起号后再应用。"
+                message.stringValue="无页码图像只标记所选行。保留原书位置请选“按行编号”，确认页序和正文起号后再应用。"
                 return
             }
             message.stringValue=extended ? "已标记 \(sequence.marks.count) 页 · 全书 \(sequence.order.count) 页。请选择编号方式，或用“选页设号”单独修改选中页。":"标记后请点击“选页设号”。"
@@ -460,6 +481,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         do {
             if extended {try sequence.validate()}
             else {_=try PageCorrectionPlan(book:book,changes:Array(pending.values))}
+            if sequence.localOnly {message.stringValue="本机校对只记类型和页号。相同文件改名后仍可使用。";return}
             message.stringValue="调整后共 \(sequence.order.count) 页 · 新增 \(sequence.inserts.count) 页 · 删除 \(sequence.removed.count) 页。目录及阅读位置跟随原图。"
         } catch {message.stringValue=error.localizedDescription;message.textColor = .systemRed;saveButton.isEnabled=false}
     }
@@ -517,6 +539,16 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             }
         }; scanQueue.addOperation(operation)
     }
+    @objc private func clearLocalMap() {
+        guard !isSaving,!typeScanning,sequence.localOnly,book.loose?.localMap != nil else {return}
+        let alert=NSAlert()
+        alert.messageText="清除这本书的本机校对？"
+        alert.informativeText="将恢复原书的类型和页号，并放弃当前校对草稿。内容完全相同的副本共用记录。原 PDF 不会改动。"
+        alert.addButton(withTitle:"取消")
+        alert.addButton(withTitle:"清除本机校对")
+        guard alert.runModal() == .alertSecondButtonReturn else {return}
+        commit(sequence,changes:[],clearLocal:true)
+    }
     @objc func applyChanges() {
         guard !isSaving,!typeScanning,saveButton.isEnabled else {return}
         let draft=sequence,useSequence=extended
@@ -546,12 +578,17 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         let changes = Array(pending.values)
         do { if useSequence {try draft.validate()} else {_ = try PageCorrectionPlan(book:book,changes:changes)} } catch { message.stringValue = error.localizedDescription; return }
+        commit(draft,changes:changes)
+    }
+    private func commit(_ draft:PageSequence,changes:[PageCorrection],clearLocal:Bool=false) {
+        let useSequence=extended
         edgeScroll.stop();thumbnailQueue.cancelAllOperations();previewQueue.cancelAllOperations();folioQueue.cancelAllOperations()
         isSaving = true; scanButton.title="检查缺页与错编";saveButton.isEnabled = false; pageTable.isEnabled = false; findingTable.isEnabled = false; scanQueue.cancelAllOperations(); scanGeneration = UUID()
-        message.stringValue = "正在校验图书并应用页面修改…"
+        message.stringValue = draft.localOnly ? "正在核对本机页号记录…":"正在校验图书并应用页面修改…"
         let backups = backup.state == .on, preserve = preserveDates.state == .on
         DispatchQueue.global(qos:.userInitiated).async { [weak self,book] in
             let result = Result { () throws -> (BookArchive,[Int:Int]) in
+                if draft.localOnly {return try draft.persistLocalMap(clear:clearLocal)}
                 if useSequence {return try draft.save(backup:backups,preserveDates:preserve)}
                 let plan = try PageCorrectionPlan(book:book,changes:changes)
                 _ = try book.correctPages(changes,backup:backups,preserveDates:preserve)
@@ -561,7 +598,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
                 guard let self else { return }; self.isSaving = false; self.pageTable.isEnabled = true; self.findingTable.isEnabled = true
                 switch result {
                 case .success(let (updated,map)): self.onApplied?(updated,map); self.closeWindow()
-                case .failure(let error): if self.showingGrid {self.syncGrid(reveal:false)}; self.selectPreview();self.message.stringValue = error.localizedDescription; self.message.textColor = .systemRed; self.saveButton.isEnabled = true; self.scanButton.isEnabled = true
+                case .failure(let error): self.updateMessage(); if self.showingGrid {self.syncGrid(reveal:false)}; self.selectPreview();self.message.stringValue = error.localizedDescription; self.message.textColor = .systemRed; self.scanButton.isEnabled = true
                 }
             }
         }
@@ -869,7 +906,7 @@ extension PageRepairWindow {
         }
         return currentGap(info,in:view,fallback:fallback)
     }
-    private var canReorder:Bool {extended && !isSaving && !closed}
+    private var canReorder:Bool {!sequence.localOnly && extended && !isSaving && !closed}
     private func pageWriter(at index:Int)->NSPasteboardWriting? {
         guard canReorder,rows.indices.contains(index) else {return nil}
         let item=NSPasteboardItem()

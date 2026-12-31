@@ -50,6 +50,65 @@ with TemporaryDirectory() as tmp:
         run(exe,'--page-sequence',path,'[[0,1],[0,1],[0,1],[0,1],[0,1]]',reject=True)
         check(before==path.read_bytes(),ext+' 拒绝删除所有页面并保留原文件')
 
+    # One untitled outline and an otherwise ordinary, editable document.
+    # A unique identifier keeps this test's local record separate from other runs.
+    import uuid
+    for protected in [False,True]:
+        w=PdfWriter()
+        for _ in range(4):w.add_blank_page(420,620)
+        w.add_metadata({'/Title':str(uuid.uuid4())})
+        w.add_outline_item('Chapter',1)
+        if protected:
+            w.encrypt(user_password='',owner_password=str(uuid.uuid4()),permissions_flag=0,algorithm='AES-128')
+        else:
+            w.add_outline_item('',2)
+        path=d/('local'+str(protected)+'.pdf')
+        w.write(path)
+        original=path.read_bytes()
+        before=json.loads(run(exe,'--inspect',path))
+        check(before['pageCount']==4 and (protected or before['contentsNotice']), '本机模式源文件 '+str(protected))
+        cmd='--local-page-map'
+        try:
+            run(exe,'--page-sequence',path,'[[4,1,0,1]]',reject=True)
+            run(exe,cmd,path,'[[8,1,0],[10,1]]')
+            check([x['group'] for x in json.loads(run(exe,'--inspect',path))['pages']]==[0,5,5,5],'单独标记封面不连带后续正文 '+str(protected))
+            run(exe,cmd,path,'[[4,3,2,1]]')
+            check([x['group'] for x in json.loads(run(exe,'--inspect',path))['pages']]==[0,5,2,5],'本机模式选页设号不按类型挪动中间页 '+str(protected))
+            run(exe,cmd,path,'clear')
+            run(exe,cmd,path,'[[4,1,0,1],[4,4,7,2]]')
+            changed=json.loads(run(exe,'--inspect',path))
+            check([x['group'] for x in changed['pages']]==[0,5,5,7] and changed['chapters']==before['chapters'],'跨进程重开仅恢复类型及页号 '+str(protected))
+            copy=d/'same-copy.pdf'
+            copy.write_bytes(original)
+            check(json.loads(run(exe,'--inspect',copy))['pages'][0]['group']==0,'内容相同的副本共享本机校对 '+str(protected))
+            copy.write_bytes(original+b'\n')
+            check(json.loads(run(exe,'--inspect',copy))['pages'][0]['group']==5,'内容变更后不套用 '+str(protected))
+            for op in ['[[0,1]]','[[3,2,3]]','[[1,2,1]]','[[4,2,5,3]]']:
+                run(exe,cmd,path,op,reject=True)
+            check(json.loads(run(exe,'--inspect',path))['pages']==changed['pages'],'拒绝结构操作和重号，保留上次本机记录 '+str(protected))
+        finally:
+            run(exe,cmd,path,'clear')
+        check(path.read_bytes()==original and not Path(str(path)+'.uvzmeta').exists() and json.loads(run(exe,'--inspect',path))==before,'清除后恢复初始页号且原文件不变 '+str(protected))
+    w=PdfWriter()
+    for _ in range(3):w.add_blank_page(450,630)
+    w.add_metadata({'/Title':str(uuid.uuid4())})
+    w.add_outline_item('Valid',1)
+    path=d/'read-only.pdf'
+    w.write(path)
+    original=path.read_bytes()
+    path.chmod(0o444)
+    try:
+        run(exe,'--page-sequence',path,'[[4,1,0,1]]',reject=True)
+        run(exe,cmd,path,'[[4,1,0,1]]')
+        check(path.read_bytes()==original,'只读 PDF 只保存本机校对')
+        path.chmod(0o644)
+        check(json.loads(run(exe,'--inspect',path))['pages'][0]['group']==0,'恢复写入权限后仍沿用本机校对')
+    finally:
+        path.chmod(0o644)
+        run(exe,cmd,path,'clear')
+    check(json.loads(run(exe,'--inspect',path))['pages'][0]['group']==5,'恢复权限并清除后使用原始编号')
+    run(exe,'--page-sequence',path,'[[4,1,0,1]]')
+    check(path.read_bytes()!=original and json.loads(run(exe,'--inspect',path))['pages'][0]['group']==0,'清除后允许正常写回可编辑 PDF')
     path=d/'document.pdf'
     pdf=canvas.Canvas(str(path),pagesize=(320,460))
     pdf.setTitle('Sequence test')

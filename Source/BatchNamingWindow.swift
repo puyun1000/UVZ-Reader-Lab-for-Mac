@@ -1044,7 +1044,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                            proposal.metadata["页数",default:""].isEmpty {
                             proposal.metadata["页数"]=String(count);item.proposal=proposal
                         }
-                        self?.bookmarksSaved(for:item,message:"页面类型已保存")
+                        self?.bookmarksSaved(for:item,message:updated.loose?.localMapReason==nil ? "页面类型已保存":(updated.loose?.localMap==nil ? "已清除本机校对":"页面类型仅存本机"))
                     }
                     controller.onClosed={ [weak self] in self?.typeReview=nil;self?.loadDetails();self?.updateControls() }
                     controller.show(on:self.window,automaticallyRecognize:true)

@@ -37,6 +37,17 @@ final class LooseBook {
     let storedMetadata: [String: Data]
     let nativeDigest: Data
     static let mapKey="ReaderLabPageMap"
+    // A local classification belongs to the exact PDF bytes, not its filename.
+    // Only numeric runs are persisted. Never write into a restricted document.
+    private(set) var localMapReason:String?
+    private(set) var localMap:String?
+    static func mapURL(_ digest:Data)->URL? {
+        guard digest.count==32,
+              let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else {return nil}
+        let key=digest.map{String(format:"%02x",$0)}.joined()
+        return folder.appendingPathComponent("UVZ Reader Lab/LocalPageMaps",isDirectory:true)
+            .appendingPathComponent(key+".map")
+    }
     private(set) var typedPages=false
     private(set) var stalePageMap=false
     // Each run contains category, initial folio and length in physical order.
@@ -98,7 +109,7 @@ final class LooseBook {
                     for i in 0..<node.numberOfChildren {
                         guard let child = node.child(at: i) else { invalidNativeOutline = true; continue }
                         let destination = child.destination ?? (child.action as? PDFActionGoTo)?.destination
-                        if let label=child.label,!label.isEmpty {
+                        if let label=child.label,!label.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                             let index=destination?.page.map {document.index(for:$0)} ?? -1
                             if index == -1 || (0..<count).contains(index) {
                                 nativeChapters.append(BookChapter(title: label, pageIndex: index, level: level, path: nil, pdfOutlineIndex: nativeChapters.count))
@@ -108,6 +119,31 @@ final class LooseBook {
                     }
                 }
                 if let root = document.outlineRoot { nativeHasContents = true; visit(root, level: 0) }
+                // A label-only edit does not need to rewrite a protected file.
+                let fm=FileManager.default
+                var permissions:CGPDFDictionaryRef?
+                let restricted=document.documentRef?.catalog.map {
+                    CGPDFDictionaryGetDictionary($0,"Perms",&permissions)
+                } ?? false
+                if document.isEncrypted || restricted || !document.allowsDocumentChanges || !document.allowsDocumentAssembly {
+                    localMapReason="PDF 已加密或限制修改"
+                } else if invalidNativeOutline {
+                    localMapReason="PDF 原目录无法完整读取"
+                }
+                if localMapReason==nil, !fm.isWritableFile(atPath:url.path) ||
+                    !fm.isWritableFile(atPath:url.deletingLastPathComponent().path) ||
+                    (try? url.resourceValues(forKeys:[.isUserImmutableKey]).isUserImmutable)==true {
+                    localMapReason="PDF 文件或所在文件夹为只读"
+                }
+                // Moving to a writable folder must not make earlier work disappear.
+                if let file=Self.mapURL(nativeDigest),fm.fileExists(atPath:file.path),
+                   let text=try? String(contentsOf:file,encoding:.utf8) {
+                    if localMapReason==nil {localMapReason="此 PDF 已有本机校对，清除后可恢复直接保存"}
+                    localMap=text
+                    if (try? Self.pageKeys(text,count:count,name:url.lastPathComponent)) != nil {
+                        encodedMap=text
+                    }
+                }
             } else if ["djvu", "djv"].contains(kind) {
                 pdf = nil
                 let raw=try NativeDocumentMetadata.djvuRaw(url)
@@ -153,6 +189,9 @@ final class LooseBook {
             chapters = nativeChapters
             notice = invalidNativeOutline ? "PDF 含无法完整载入的书签，原目录暂不可覆盖。" : (stalePageMap ? "文件内页号表已失效，已按物理顺序显示，请重新校对。" : nil)
             hasUnreadableContents = invalidNativeOutline
+        }
+        if kind=="pdf",hasUnreadableContents,localMapReason==nil {
+            localMapReason="PDF 的外置目录无法完整读取"
         }
         hasContents = contents != nil || nativeHasContents
     }

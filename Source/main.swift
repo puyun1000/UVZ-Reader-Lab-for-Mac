@@ -506,10 +506,14 @@ if args.count==2,args[1]=="--pdf-studio-tests" {
         try emit(["passed":checks.count,"checks":checks]);exit(0)
     } catch {FileHandle.standardError.write(Data(error.localizedDescription.utf8));exit(1)}
 }
-if args.count==4,args[1]=="--page-sequence" {
+if args.count==4,["--page-sequence","--local-page-map"].contains(args[1]) {
     do {
         let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
         var draft=PageSequence(book)
+        if args[1]=="--local-page-map",args[3]=="clear" {
+            let (updated,_)=try draft.persistLocalMap(clear:true)
+            try emit(["cleared":updated.loose?.localMap==nil]);exit(0)
+        }
         let operations=try JSONDecoder().decode([[Int]].self,from:Data(args[3].utf8))
         for op in operations {
             guard op.count>=2,op[1]>0,op[1]<=draft.order.count else {throw ReaderFailure("页序操作越界。")}
@@ -530,7 +534,7 @@ if args.count==4,args[1]=="--page-sequence" {
             default:throw ReaderFailure("未知的页面调整。")
             }
         }
-        let (updated,_)=try draft.save(backup:false,preserveDates:true)
+        let (updated,_)=try args[1]=="--local-page-map" ? draft.persistLocalMap():draft.save(backup:false,preserveDates:true)
         try emit(["pages":updated.pages.map{$0.label},"chapters":updated.chapters.map{$0.pageIndex+1}])
         exit(0)
     } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
