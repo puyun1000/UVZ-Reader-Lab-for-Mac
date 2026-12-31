@@ -155,7 +155,7 @@ extension CatalogSource {
         if selected.duxiu {
             return try await CatalogBrowser.shared.search(fields,on:parent,query:query,source:selected,allowSkip:allowSkip,progress:progress)
         }
-        if selected.retail {return try await EditionLookup.retail(term,site:selected)}
+        if selected.retail {return try await EditionLookup.retail(term,site:selected,parent:parent)}
         if selected == .google {return try await EditionLookup.google(term)}
         if selected == .sanmin {return try await SanminCatalog.search(lookupTerm,fields)}
         if selected == .open,let isbn=CatalogRecord.isbn(term) {
@@ -192,6 +192,7 @@ extension CatalogSource {
         guard numbers.contains(isbn) else {throw ReaderFailure("Open Library 返回的版本与 ISBN 不一致。")}
         func names(_ key:String)->[String] {(item[key] as? [[String:Any]] ?? []).compactMap{$0["name"] as? String}}
         var fields=["书名":title,"ISBN":isbn,"作者":names("authors").joined(separator:"，"),"主题词":names("subjects").prefix(10).joined(separator:"；")]
+        fields["摘要"]=(item["description"] as? String) ?? (item["description"] as? [String:Any])?["value"] as? String
         if let sub=item["subtitle"] as? String,!sub.isEmpty {fields["书名"]=title+": "+sub}
         fields["出版社"]=names("publishers").first;fields["出版地"]=names("publish_places").first
         if let pages=item["number_of_pages"] as? Int {fields["页数"]=String(pages)}
@@ -208,7 +209,7 @@ extension CatalogSource {
         return try CatalogSource.open.hits(fields,term:isbn)
     }
     func hits(_ input:[String:String],term:String) throws ->CatalogHits {
-        var fields=input.filter{BookMetadata.fields.contains($0.key) && !["SS号","DX号","币种"].contains($0.key) && $0.value.count<5000}
+        var fields=input.filter{BookMetadata.fields.contains($0.key) && !["SS号","DX号","币种"].contains($0.key) && ($0.key=="摘要" ? MetadataResolver.usable("摘要",$0.value) : $0.value.count<5000)}
         guard let title=fields["书名"],!title.isEmpty,title.count<400,fields.count>=2 else {throw ReaderFailure("请先打开单本图书详情，或选择“粘贴题录”。")}
         if var edition=fields["数字版次"] {
             if (self == .taiwan || self == .primo || self == .hkall),let digit=BookMetadata.captures("^第?([一二三四五六七八九十])版$",edition).first?.first,
@@ -254,7 +255,7 @@ extension CatalogSource {
 /// location, recommendation, search box or search term as edition metadata.
 enum SitePage {
     static let inspect = #"""
-    (()=>{
+    (async()=>{
       const host=location.hostname,path=location.pathname;
       const visible=e=>e&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
       const text=(document.body?.innerText||'').slice(0,95000);
@@ -263,7 +264,73 @@ enum SitePage {
       const lines=text.split(/\n/).map(clean).filter(Boolean);
       const links=Array.from(document.links).filter(a=>visible(a)&&a.protocol==='https:'&&!a.username&&!a.password&&!a.port);
       const f={};
-      const put=(k,v)=>{v=clean(v);if(v&&!f[k]&&v.length<1200)f[k]=v};
+      const put=(k,v)=>{v=clean(v);if(v&&!f[k]&&v.length<=(k==="摘要"?32768:1199))f[k]=v};
+      // Extract only this edition's synopsis. Many product pages also have an
+      // author bio, a preview, an unrelated recommendations tab and a TOC.
+      const synopsisTitle=/^(?:[◎【\[]\s*)?(?:内容简介|图书简介|内容提要|内容介绍|书籍简介|图书介绍|內容簡介|圖書簡介|商品簡介|內容提要|本書簡介)(?:\s*[】\]])?\s*[:：]?$/;
+      const expand=/^[（(]?\s*(?:展开全部|显示全部|阅读全文|展开全文|查看全部|展开更多|展開全部|顯示全部|展开|更多)\s*[）)]?$/;
+      const control=/^(?:收起(?:全文|全部)?|隐藏|收合|顯示較少)$/;
+      const excluded='script,style,noscript,template,iframe,svg,form,nav,aside,button,[role=button],.recommend,.comment,.author-intro,.ad,.more-link,.short-link';
+      const readText=node=>{
+        if(!node)return '';
+        const copy=node.cloneNode(true);
+        for(const e of copy.querySelectorAll(excluded))e.remove();
+        for(const e of copy.querySelectorAll('a,span')){
+          const label=clean(e.textContent);
+          if(expand.test(label)||control.test(label))e.remove();
+        }
+        for(const e of copy.querySelectorAll('br,p,li,div,h2,h3,h4'))e.after('\n');
+        const paragraphs=[];
+        for(const line of copy.textContent.split(/\n+/).map(clean)){
+          if(!line||synopsisTitle.test(line)||expand.test(line)||control.test(line))continue;
+          if(/^[◎【\[]?\s*(?:作者简介|作者介绍|作者簡介|編者簡介|编辑推荐|目\s*录|目錄|媒体评论|精彩书摘|前言|商品评论)\s*[】\]]?[:：]?$/.test(line))break;
+          paragraphs.push(line);
+        }
+        return clean(paragraphs.join(' '));
+      };
+      const synopsis=async(selectors,region='',douban=false)=>{
+        const locate=()=>{
+          for(const selector of selectors){
+            const nodes=document.querySelectorAll(selector);
+            if(nodes.length>1)return null;
+            if(nodes.length===1)return nodes[0];
+          }
+          if(!region)return null;
+          const titles=Array.from(document.querySelectorAll(region)).filter(e=>synopsisTitle.test(clean(e.textContent))&&!e.closest('aside,.recommend,.comment'));
+          if(titles.length!==1)return null;
+          const title=titles[0];
+          const body=title.nextElementSibling||title.parentElement?.nextElementSibling;
+          return body?.matches('.descrip,.book-detail-content,.content,.item-detail,.text,.book_intro,.con,.bd,dd,p')?body:null;
+        };
+        const extract=()=>{
+          const section=locate();
+          if(!section||section.closest('aside,.recommend,.comment'))return {};
+          // The hidden .all and visible .short are two versions of the same
+          // synopsis. Never join them or include the neighbouring author's bio.
+          const full=section.querySelector(douban?'.all .intro, .all.intro':'.intro-full, .full-text')||section.querySelector('.all');
+          const body=full||(douban?section.querySelector('.intro'):section.querySelector('.descrip,.book-detail-content,.item-detail'))||section;
+          const text=readText(body);
+          const more=Array.from(section.querySelectorAll('a,button,[role=button]')).find(e=>visible(e)&&expand.test(clean(e.innerText)));
+          const preview=more||body.closest('.short')||body.querySelector('.short')||/(?:…|\.\.\.|[（(]展开全部[）)])$/.test(text);
+          if(text&&(full||!preview))return {text};
+          return {more,text:'',preview:text};
+        };
+        let result=extract();
+        const button=result.more;
+        const link=button?.closest('a');
+        if(button&&!button.closest('form')&&!link?.hasAttribute('target')&&!link?.hasAttribute('download')&&
+          /^(?:#|javascript:\s*(?:void\s*\(\s*0\s*\)\s*;?|;))?$/i.test((link?.getAttribute('href')||'').trim())&&
+          !button.dataset.readerExpanded){
+          button.dataset.readerExpanded='1';
+          button.click();
+          for(let i=0;i<12;++i){
+            await new Promise(r=>setTimeout(r,100));
+            const after=extract();
+            if(after.text&&after.text!==result.preview){result=after;break}
+          }
+        }
+        put('摘要',result.text);
+      };
       const next=(k)=>{let i=lines.indexOf(k);return i<0?'':lines[i+1]};
       const isbn=s=>clean(s).match(/(?:97[89][ -]?)?\d(?:[ -]?\d){8}[ -]?[\dX](?!\d)/i)?.[0];
       const pages=s=>clean(s).match(/(\d+)\s*(?:页|頁|p\b|pages|$)/i)?.[1];
@@ -275,12 +342,15 @@ enum SitePage {
           put(k,k==='ISBN'?isbn(m[2]):k==='页数'?pages(m[2]):m[2]);
         }
       };
+      if(host.endsWith('.dangdang.com')&&Array.from(document.scripts).some(s=>s.textContent.slice(0,3000).includes('CF_APP_WAF')))return {verify:true};
+      if(document.documentElement.querySelector('form#nocaptcha-form,#nocaptcha,.nc-container,#captchaWrap')||
+         /验证访问|安全验证|访问验证|访问受限|访问过于频繁/.test(document.title))return {verify:true};
       if(!text.trim())return {};
       if(/请完成验证|访问过于频繁|請輸入驗證碼|人机验证|异常请求|安全验证/.test(text.slice(0,750))||
         Array.from(document.querySelectorAll('input[type=password]')).some(visible))return {verify:true};
       if(host==='julac-cuhk.primo.exlibrisgroup.com'&&path.endsWith('/search')&&/沒有找到符合|無符合您|沒有符合您|沒有搜尋結果|未找到任何結果|No results found/i.test(text))return {empty:true};
       if(/找到\s*0\s*筆|沒有符合.+的檢索結果|系統建議使用|没有关于 .+ 的结果|未找到相关图书|共\s*0\s*个搜索结果|検索結果\s*0\s*件/.test(text))return {empty:true};
-      const labels={'著者':'作者','作者':'作者','出版年':'出版日期','出版时间':'出版日期','出版社':'出版社','ISBN':'ISBN','页数':'页数','定价':'原书定价','版次':'数字版次','丛书':'丛书名'};
+      const labels={'著者':'作者','作者':'作者','出版年':'出版日期','出版时间':'出版日期','出版社':'出版社','ISBN':'ISBN','页数':'页数','定价':'原书定价','版次':'数字版次','丛书':'丛书名','丛书名':'丛书名','出版地':'出版地','正文页数':'页数','原书定价':'原书定价','中图分类号':'中图法分类号','中图法分类号':'中图法分类号'};
       // Compare printed ISBN-10/13 pairs, reject records mixing distinct editions.
       const singleISBN=values=>{
         const ids=[...new Set(values.flatMap(v=>Array.from(v.matchAll(/(?:^|[^\d])((?:97[89][ -]?)?\d(?:[ -]?\d){8}[ -]?[\dX])(?!\d)/gi),m=>m[1].replace(/[ -]/g,'').toUpperCase())))];
@@ -292,43 +362,73 @@ enum SitePage {
       };
       if((host==='item.jd.com'||host==='product.dangdang.com')&&/^\/\d+\.html$/.test(path)){
         const dd=host==='product.dangdang.com';
-        const nodes=Array.from(document.querySelectorAll(dd?'#detail_describe ul.key':'ul.parameter2,ul#parameter2')).filter(visible);
+        const nodes=Array.from(document.querySelectorAll(dd?'#detail_describe ul.key,ul.key.clearfix':'ul.parameter2,ul#parameter2')).filter(visible);
         if(nodes.length!==1)return {};
         const ids=[];
         for(const li of nodes[0].querySelectorAll(':scope>li')){
           if(!visible(li))continue;
           const m=clean(li.innerText).match(/^([^：:]+)[：:]\s*(.+)$/);if(!m)continue;
-          const k=m[1].replace(/\s/g,'');
-          if(k==='是否套装'&&m[2]!=='否')return {};
-          if(['ISBN','国际标准书号ISBN'].includes(k)){ids.push(m[2]);continue}
-          if(labels[k]||k==='书名')put(labels[k]||k,m[2]);
+          const k=m[1].replace(/\s/g,''),v=m[2];
+          if(k==='是否套装'&&v!=='否')return {ambiguous:true};
+          if(['ISBN','国际标准书号ISBN','国际标准书号'].includes(k)){ids.push(v);continue}
+          const name=k==='书名'?k:labels[k];
+          if(!name)continue;
+          if(f[name]&&f[name]!==v)return {ambiguous:true};
+          put(name,v);
         }
-        if(ids.length!==1||!singleISBN(ids))return {};
+        if(ids.length!==1||!singleISBN(ids)||!/^[0-9Xx -]{10,20}$/.test(ids[0]))return {};
         put('ISBN',singleISBN(ids));put('书名',first(dd?'h1':'.sku-name'));
-        if(dd)labeled(first('.show_info .messbox_info'),labels);
+        if(dd){
+          const box=document.querySelector('.show_info .messbox_info,.messbox_info')||document;
+          for(const [selector,name,key] of [['#author','作者','作者'],['[dd_name="出版社"]','出版社','出版社'],['[dd_name="出版时间"]','出版时间','出版日期']]){
+            const values=Array.from(box.querySelectorAll(selector)).filter(visible);
+            if(values.length===1)put(key,clean(values[0].innerText).replace(new RegExp('^'+name+'\\s*[:：]\\s*'),''));
+          }
+          const dates=Array.from(box.querySelectorAll('span')).filter(visible).map(e=>clean(e.innerText).match(/^出版时间\s*[:：]\s*(\d{4}(?:[年.\/-]\d{1,2}月?)?)$/)?.[1]).filter(Boolean);
+          if(dates.length===1)put('出版日期',dates[0]);
+          labeled(first('.show_info .messbox_info'),{...labels,'查看作品':'','出品方':''});
+          put('原书定价',first('#original-price,#dd_dingjia,.price_m .price_m_data').replace(/^定价\s*[:：]?\s*/,''));
+          await synopsis(['#detail_describe #content','#content.section','#content[dd_name="内容简介"]','#abstract-content','#book-intro','#content .descrip'],
+                         '#detail_describe .title,#detail_describe h3,#detail_describe h4,#detail_describe .title span,.section .title span');
+        }else{
+          put('作者',first('#p-author').replace(/^作者\s*[:：]\s*/,''));
+          await synopsis(['#detail-tag-id-3 .book-detail-content','#detail-tag-id-3 .item-detail','#book-intro','#detail .book-intro'],
+                         '#detail .item-mt h3,#detail h3,#detail .book-detail-h2,#detail .title,.book-detail-h2');
+        }
         return f['书名']?{fields:f}:{};
       }
       if(host==='meta.nlc.cn'&&path.startsWith('/v2/detail/')){
         const b=text.split('馆藏分布')[0];
         put('书名',b.split('著者：')[0].trim().split('\n').pop());
         labeled(b,{...labels,'语种':'','中图分类':'中图法分类号','价格':'原书定价','相关主题':'主题词'});
-      }else if(host==='book.douban.com'&&/^\/subject\/\d+/.test(path)){
-        const title=first('h1 [property="v:itemreviewed"],h1')||document.title.replace(/\s*\(豆瓣\).*$/,'');
-        const block=document.getElementById('info')?.innerText||text.split('豆瓣评分')[0];
-        const sub=first('[property="v:subtitle"]')||block.match(/副标题\s*[:：]\s*([^\n]+)/)?.[1];
-        put('书名',title+(sub&&!title.includes(sub)?'：'+sub:''));
-        labeled(block,labels);
-        if(f['作者']&&block.match(/译者\s*[:：]\s*([^\n]+)/)?.[1])
-          f['作者']+='；'+clean(block.match(/译者\s*[:：]\s*([^\n]+)/)[1])+'译';
-        put('摘要',first('#link-report .intro, #link-report .all'));
+      }else if(host==='book.douban.com'&&/^\/subject\/\d+\/?$/.test(path)){
+        const title=first('h1 [property="v:itemreviewed"]')||first('h1')||document.title.replace(/\s*\(豆瓣\).*$/,'');
+        const info=document.getElementById('info');
+        if(!info||!visible(info)||!title)return {};
+        const block=info.innerText;
+        const sub=first('#info [property="v:subtitle"]')||block.match(/副标题\s*[:：]\s*([^\n]+)/)?.[1];
+        put('书名',title+(sub&&!title.includes(sub)?'：'+clean(sub):''));
+        labeled(block,{...labels,'ISBN':'','作者':'','著者':'','译者':'','原作名':'','出品方':'','副标题':'','装帧':''});
+        const codes=Array.from(block.matchAll(/ISBN\s*[:：]\s*([^\n]+)/gi),m=>m[1]);
+        if(codes.length&&!singleISBN(codes))return {ambiguous:true};
+        put('ISBN',singleISBN(codes));
+        const people=key=>{
+          const value=block.match(new RegExp('(?:^|\\n)\\s*(?:'+key+')\\s*[:：]\\s*([^\\n]+)'))?.[1];
+          return clean(value).split(/\s+\/\s+/).map(s=>s.replace(/^[【\[]([^】\]]{1,12})[】\]]\s*/,'（$1）')).join('，');
+        };
+        const author=people('作者|著者'),translator=people('译者');
+        if(author)put('作者',author+(translator?'；'+translator+(/译$/.test(translator)?'':'译'):''));
+        await synopsis(['#link-report'], '',true);
       }else if(host==='item.kongfz.com'&&/^\/(?:item\/)?book\/\d+/.test(path)){
         put('书名',first('h1')||text.split('编辑封面')[0].trim().split('\n').pop());
         labeled(text.split(/\d+人买过|在售商品/)[0].slice(0,1300),labels);
+        await synopsis(['#bookIntro','.book-intro .content','.book-intro-content','.book-detail .book-intro'],'.book-detail h3,.book-detail .title,.book-info h2');
       }else if(host==='ndlsearch.ndl.go.jp'&&path.startsWith('/books/')){
         put('书名',next('タイトル')||first('h1'));put('作者',next('著者・編者')||next('著者'));
         put('ISBN',isbn(next('ISBN')));put('出版日期',next('出版年'));put('出版社',next('出版者'));
         put('丛书名',next('シリーズタイトル'));put('页数',pages(next('ページ数・大きさ等')));
         put('出版地',next('出版地'));put('版本说明',next('版'));
+        put('摘要',next('要約等')||next('内容紹介'));
       }else if(host==='webcat.hkpl.gov.hk'&&path.includes('/lib/item')){
         const body=text.split(/你可能有興趣|讀者也借閱|其他讀者|相似館藏|相關書目|推薦書目|相關項目/)[0];
         const fields=body.split(/\n/).map(clean).filter(Boolean);
@@ -375,6 +475,7 @@ enum SitePage {
         const cols=detail.split('\n').map(l=>l.split('\t').map(clean).filter(Boolean));
         const field=k=>cols.find(c=>c[0]===k)?.[1];
         put('书名',field('書名'));put('作者',field('作者'));put('出版社',field('出版機構'));
+        put('摘要',field('內容簡介')||field('圖書簡介')||field('摘要'));
         put('主题词',field('主題標題')?.replace(/[;；\s]+$/,''));put('丛书名',field('叢書名'));
         put('数字版次',field('出版版次'));
         // Retain a common publication month even when the binding is ambiguous.
@@ -438,7 +539,7 @@ enum SitePage {
         if(singleISBN(ids)){
           put('ISBN',singleISBN(ids));put('书名',field('題名|書名'));put('数字版次',field('版次'));
           put('页数',field('格式')?.match(/(\d+)\s*(?:面|頁|页)/)?.[1]);
-          put('丛书名',field('叢書名|集叢名'));
+          put('丛书名',field('叢書名|集叢名'));put('摘要',field('摘要'));
           const pub=field('出版項')||'';
           const pair=pub.match(/^([^:：;；]{1,22})\s*[:：]\s*([^,，;；]{1,120})/);
           if(pair){put('出版地',pair[1]);put('出版社',pair[2])}
@@ -554,8 +655,8 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
     private var failed=false
     private var lostConnection=false
     private var submitted=false
-    private func start(_ site:CatalogSource,_ term:String,_ parent:NSWindow) throws -> WKWebView {
-        guard web==nil,let url=site.queryURL(term),site.allows(url) else {throw ReaderFailure("请先完成或关闭其他检索窗口。")}
+    private func start(_ site:CatalogSource,_ term:String,_ parent:NSWindow,product:URL?=nil) throws -> WKWebView {
+        guard web==nil,let url=product ?? site.queryURL(term),site.allows(url) else {throw ReaderFailure("请先完成或关闭其他检索窗口。")}
         source=site;query=term;owner=parent;committed=false;failed=false;lostConnection=false;submitted=false
         let config=WKWebViewConfiguration()
         config.websiteDataStore = Self.worker(site).temporaryData
@@ -591,6 +692,8 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             let state=await inspect(w)
             guard self.web===w,w.url==url,let receive else {return}
             do {
+                if state["verify"] as? Bool==true {throw AccessIssue.verification}
+                if state["ambiguous"] as? Bool==true {throw ReaderFailure("详情涉及多个版本或套装，请核对单册。")}
                 let fields=state["fields"] as? [String:String] ?? [:]
                 let hits=try source.retail ? EditionLookup.retailRecord(fields,site:source,isbn:CatalogRecord.isbn(query) ?? ""):source.hits(fields,term:query)
                 guard !hits.records.isEmpty else {throw ReaderFailure("未找到可用字段。")}
@@ -648,6 +751,27 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             }
         }
     }
+    /// Fixture runner for the same DOM reader used by both interactive and batch lookup.
+    /// No website scripts, network resources or navigation from the supplied HTML.
+    @MainActor static func fixture(_ html:String,url:URL,site:CatalogSource,isbn:String) async throws ->CatalogHits {
+        guard html.utf8.count<=2_097_152,site.allows(url),
+              html.range(of:#"(?i)<meta\b[^>]*http-equiv"#,options:.regularExpression)==nil else {throw AccessIssue.unavailable}
+        let config=WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript=false
+        let view=WKWebView(frame:NSRect(x:0,y:0,width:1050,height:720),configuration:config)
+        defer {view.stopLoading()}
+        let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"#
+        view.loadHTMLString(policy+html,baseURL:url)
+        for _ in 0..<90 {
+            try await Task.sleep(nanoseconds:50_000_000)
+            guard !view.isLoading,view.url==url else {continue}
+            let result=try await view.callAsyncJavaScript("return "+SitePage.inspect,arguments:["requestedISBN":isbn],in:nil,contentWorld:.defaultClient)
+            guard let state=result as? [String:Any],let fields=state["fields"] as? [String:String] else {throw AccessIssue.unavailable}
+            return try site.retail ? EditionLookup.retailRecord(fields,site:site,isbn:isbn):site.hits(fields,term:isbn)
+        }
+        throw AccessIssue.timeout
+    }
     enum AccessIssue:LocalizedError {
         case verification,unavailable,timeout
         var errorDescription:String? {
@@ -690,11 +814,11 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         guard candidates.count==1,let url=URL(string:candidates[0]),site.allows(url) else {return nil}
         return url
     }
-    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow,fields:CatalogRecord.Fields=[:]) async throws ->CatalogHits {
+    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow,fields:CatalogRecord.Fields=[:],product:URL?=nil) async throws ->CatalogHits {
         let delay=1.4+last.timeIntervalSinceNow
         if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
         try Task.checkCancellation()
-        let view=try start(site,term,parent)
+        let view=try start(site,term,parent,product:product)
         window.contentView=view
         last=Date()
         defer {if web===view {close()}}
@@ -702,7 +826,8 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         // sign-in page or a challenge. Each list/detail step gets one retry.
         var retryURL=(site == .hk || site == .hkall) ? site.queryURL(term):nil
         var transition:URL?
-        var opened=false,expanded=false
+        var opened=product != nil,expanded=false
+        var productReady:Date?
         let budget:TimeInterval
         switch site {
         case .taiwan:
@@ -731,13 +856,21 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             if current==transition {continue}
             transition=nil
             submitTaiwan(view)
+            if let product,current.host != product.host || current.path != product.path {throw AccessIssue.verification}
             let data=await inspect(view)
             try Task.checkCancellation()
             guard web===view,view.url==current else {continue}
             if data["verify"] as? Bool==true {throw AccessIssue.verification}
-            if data["ambiguous"] as? Bool==true {throw ReaderFailure("馆藏含不同版本的 ISBN，请人工核对版本。")}
+            if data["ambiguous"] as? Bool==true {throw ReaderFailure("详情涉及多个版本或套装，请核对单册。")}
             if data["empty"] as? Bool==true {return CatalogHits(records:[])}
             if let fields=data["fields"] as? [String:String],!view.isLoading || fields["ISBN"] != nil {
+                if site.retail {
+                    // Allow the product's own script to populate late description tabs.
+                    if productReady==nil {productReady=Date()}
+                    if fields["摘要"]==nil,let ready=productReady,Date().timeIntervalSince(ready)<1.6 {continue}
+                    return try EditionLookup.retailRecord(fields,site:site,isbn:term)
+                }
+                if site == .douban,fields["摘要"]==nil,view.isLoading {continue}
                 return try site.hits(fields,term:term)
             }
             if !opened,let links=data["links"] as? [String],!links.isEmpty {

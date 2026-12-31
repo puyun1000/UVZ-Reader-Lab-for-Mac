@@ -87,5 +87,22 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text("第一章\t3\n\t第二章\t4\n第三章\t@7")
     different=run('--verify-bookmark-shift',book,source,'0')
     verify(different['matched']==2 and '第 2 行' in different['summary'],'同名同页但不同父子层级须核对')
+    unmarked=d/'no-toc.uvz'
+    with zipfile.ZipFile(unmarked,'w') as z:
+        for name in ['cov001','fow001','000001','000002']:
+            z.writestr(name+'.pdg',img.getvalue())
+    source.write_text("\n书序 张三\t1\n\n第一章\t1\n\t同页子目\t1\n第二章\t2")
+    fixed=run('--verify-volume-review',unmarked,source)
+    verify(fixed['pages']==[2,3,3,4] and fixed['restored'] and fixed['corrected']==1,'无原目录时序与正文同号只修正序')
+    for a,b,why in [('第一章\t1','第二章\t1','普通同页条目'),('前言\t1','\t子目\t1','同页父子'),('序言\t@3','正文\t1','指定物理页'),('序言\t正文1','正文\t1','指定正文类型')]:
+        source.write_text(a+'\n'+b)
+        verify(run('--verify-volume-review',unmarked,source)['corrected']==0,why+'不建议改动')
+    other=d/'ref.uvz'
+    with zipfile.ZipFile(other,'w') as z:
+        for n in range(1,7):z.writestr('%06d.pdg'%n,img.getvalue())
+        z.writestr('BookContents.dat','\n'.join('圖書目錄%d|%02d|%d|0|6'%(n,n,n) for n in range(1,7)).encode('gb18030'))
+    for title,warning in [('其他书名',True),('图书目录',False)]:
+        source.write_text('\n'.join('%s%d\t%d'%(title,n,n) for n in range(1,7)))
+        verify(run('--verify-bookmark-shift',other,source,'0')['differentBook']==warning,'异书提示与繁简核对 '+title)
     verify(hashlib.sha256(book.read_bytes()).digest()==initial,'原书未改动')
 print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))

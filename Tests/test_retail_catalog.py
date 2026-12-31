@@ -1,5 +1,9 @@
 """Synthetic bookshop search / single-edition fixtures. Never visits a live site."""
 import json
+import io
+import zipfile
+from PIL import Image
+from pypdf import PdfWriter
 import subprocess
 import tempfile
 from pathlib import Path
@@ -40,4 +44,44 @@ with tempfile.TemporaryDirectory() as td:
         try: run(a,b,fail=True)
         except AssertionError as e: raise AssertionError(n) from e
         checks.append('拒绝'+n)
+    # The synopsis must survive the browser reader, edition guards and the merged catalogue.
+    dd='<div id="detail_describe">'+store+'<div id="content" class="section"><div class="title">内容简介</div><div class="descrip"><p>开头&amp;说明</p><p>末尾。</p></div></div><div id="authorIntroduction">作者简介 干扰</div></div>'
+    r=run(card,dd)
+    check(r['record']['摘要']==r['values']['摘要']=='开头&说明 末尾。','当当简介独立于作者简介')
+    r=run(card,dd.replace('售价：8.00','<span id="original-price">￥48.00</span>售价：8.00'))
+    check(r['record']['原书定价']=='48.00','仅原书定价')
+    jdtext='<div id="detail"><div class="item-mt"><h3>图书简介</h3></div><div class="item-detail"><p>第一段。</p><p>第二段。</p></div><h3>目录</h3><div class="item-detail">泄入</div></div>'
+    check(run(jd,item+jdtext,'京东图书')['record']['摘要']=='第一段。 第二段。','京东图书简介')
+    base='<h1>测试书</h1><div id="info">作者: [英] 作者甲 / 作者乙<br>译者: 译甲 / 译乙<br>出版社: 甲社<br>出版时间: 2023-4<br>ISBN: '+isbn+'<br>页数: 330<br>丛书: 书系</div>'
+    short='<span class="short"><div class="intro">前段……<a href="#">(展开全部)</a></div></span>'
+    long='甲乙。'*2100
+    full='<span class="all hidden" style="display:none"><div class="intro"><p>前段</p><p>'+long+'结束。</p><a href="#">收起</a></div></span>'
+    def db(text):
+        return run('',base+'<div id="link-report">'+text+'</div><div class="intro">作者简介，不能混入。</div>','豆瓣读书')
+    r=db(short+full)
+    check(r['record']['摘要']==r['values']['摘要']=='前段 '+long+'结束。','豆瓣长简介只取全文一次')
+    plan=folder/'save.json'
+    plan.write_text(json.dumps({'stem':'long','metadata':r['values']},ensure_ascii=False),encoding='utf8')
+    for ext in ['pdf','uvz']:
+        file=folder/('long.'+ext)
+        if ext=='pdf':
+            document=PdfWriter()
+            document.add_blank_page(420,610)
+            document.write(file)
+        else:
+            image=io.BytesIO()
+            Image.new('RGB',(160,230),'white').save(image,format='PNG')
+            with zipfile.ZipFile(file,'w') as z:
+                z.writestr('000001.pdg',image.getvalue())
+        subprocess.run([exe,'--update-information',file,plan],capture_output=True,check=True,timeout=20)
+        saved=json.loads(subprocess.check_output([exe,'--inspect',file],timeout=20))
+        check(saved['metadata']['摘要']==r['record']['摘要'],ext+'长简介保存回读')
+    check(r['record']['丛书名']=='书系' and r['record']['页数']=='330' and r['record']['出版日期']=='2023.04','书系页数年月')
+    check(r['record']['作者']=='（英）作者甲，作者乙；译甲，译乙译','多作者与多译者')
+    check(db('<div class="intro"><p>内容简介</p><p>开头。<br>结尾。</p></div>')['record']['摘要']=='开头。 结尾。','未折叠段落')
+    check('摘要' not in db('<span class="short"><div class="intro">残缺…</div></span>')['record'],'未取得全文不用节选')
+    check('摘要' not in db('<div class="intro">残缺……<a href="https://example.invalid/">展开全部</a></div>')['record'],'不点开外站')
+    check('摘要' not in db('<div class="intro">'+'甲'*32769+'</div>')['record'],'超长内容不截取冒充全文')
+    check('摘要' not in run(card,store+'<div id="recommend"><h3>内容简介</h3><p>其他版本</p></div>')['record'],'排除推荐书')
+    check(run(card,dd.replace(isbn,'9780140328721'),fail=True) is None,'简介不能绕过异号检查')
 print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))

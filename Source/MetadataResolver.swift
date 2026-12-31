@@ -11,6 +11,7 @@ enum MetadataResolver {
     static func credible(_ e: NamingEvidence) -> Bool { !e.inferred && ["CIP著录","出版信息","书名页","封面","封底","书末候选页","正文页面统计"].contains(e.source) }
     static func usable(_ key: String,_ value: String) -> Bool {
         let value = value.trimmingCharacters(in:.whitespacesAndNewlines)
+        if key=="摘要" {return !value.isEmpty && value.utf16.count<=32768}
         guard !value.isEmpty,value.count<=2000 else { return false }
         if key == "ISBN" { return CopyrightMetadata.validISBN(value.filter {$0.isNumber || $0 == "X" || $0 == "x"}.uppercased()) }
         if key == "出版日期" { return BookMetadata.date(value).range(of:"^[12][0-9]{3}(?:\\.(?:0[1-9]|1[0-2]))?$",options:.regularExpression) != nil }

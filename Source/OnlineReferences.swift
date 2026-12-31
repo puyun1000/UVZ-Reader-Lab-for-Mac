@@ -469,6 +469,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         offsetBox.stringValue=""
         do {
             let check=try review()
+            reviewLabel.textColor=check.differentBook ? .systemOrange:.secondaryLabelColor
             reviewLabel.stringValue=check.summary
             if let n=check.suggestion {offsetBox.stringValue=BookmarkReview.signed(n)}
         } catch {reviewLabel.stringValue=error.localizedDescription}
@@ -817,6 +818,13 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
            !(1...book.pages.count).contains(firstBodyPage ?? 0) {
             status.stringValue="请填写正文第 1 页对应的有效物理页码。"
             return
+        }
+        if let check=try? review(),check.differentBook {
+            let alert=NSAlert()
+            alert.messageText="这份书签可能属于其他图书"
+            alert.informativeText="来稿与原目录都包含多条标题，但未找到相同标题。请核对书名、册次和页码。仍可将结果加入编辑草稿。"
+            alert.addButton(withTitle:"返回核对");alert.addButton(withTitle:"仍添加到草稿")
+            guard alert.runModal() == .alertSecondButtonReturn else {return}
         }
         if onDirectory?(text.string) != true {status.stringValue="请先处理编辑器中的提示，再添加目录。"}
     }

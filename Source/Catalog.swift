@@ -155,7 +155,7 @@ struct CatalogRecord {
     static let coverIndex = Bundle.main.resourceURL.flatMap { try? CoverIndex(folder:$0.appendingPathComponent("ReaderCatalog")) }
     static let names = ["ss号":"SS号","ss號":"SS号","ssid":"SS号","dx号":"DX号","dx號":"DX号","dxnumber":"DX号","dxid":"DX号",
         "isbn":"ISBN","isbn号":"ISBN","题名":"书名","书名":"书名","责任者":"作者","出版年":"出版日期","丛书名称":"丛书名",
-        "分类号":"中图法分类号","原价":"原书定价","价格":"原书定价","出版时间":"出版日期","内容摘要":"摘要","简介":"摘要"]
+        "分类号":"中图法分类号","原价":"原书定价","价格":"原书定价","出版时间":"出版日期","内容摘要":"摘要","简介":"摘要","图书简介":"摘要","圖書簡介":"摘要","内容介绍":"摘要","內容介紹":"摘要","书籍简介":"摘要"]
     static func field(_ name:String)->String {
         let k=name.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
         return names[k.lowercased()] ?? BookMetadata.aliases[k] ?? k

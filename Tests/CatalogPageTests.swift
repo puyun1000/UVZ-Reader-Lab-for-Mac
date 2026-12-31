@@ -175,6 +175,9 @@ import AppKit
         ("ndlsearch.ndl.go.jp/books/1","タイトル<br>甲<br>著者・編者<br>乙 著<br>ISBN<br>4-10-101001-3<br>ページ数・大きさ等<br>610p",["书名":"甲","ISBN":"4-10-101001-3","页数":"610"]),
         ("search.catalog.loc.gov/instances/1","Book<br>Title.<br>Publisher<br>Press, Boston<br>Published: 2020<br>Physical description<br>126 pages",["书名":"Title","出版地":"Boston","出版日期":"2020","页数":"126"]),
         ("webcat.hkpl.gov.hk/search/query","系統建議使用 9780141387451",["state":"empty"]),
+        ("book.douban.com/subject/1/","<h1>甲</h1><div id='info'>作者: 乙</div><div id='link-report'><div class='intro'>节选…<a href='#' onclick=\"setTimeout(()=>this.parentNode.innerHTML='首段。<br>末段。',140);return false\">展开全部</a></div></div>",["摘要":"首段。 末段。"]),
+        ("item.kongfz.com/item/book/1","<h1>甲</h1>作者: 乙<br><div class='book-detail'><h3>图书简介</h3><div class='content'>甲书介绍</div><h3>作者简介</h3><p>乙作者</p></div>",["摘要":"甲书介绍"]),
+        ("product.dangdang.com/123456.html","<div id='nocaptcha'></div><script>const appkey='CF_APP_WAF'</script>",["state":"verify"]),
         ("book.douban.com/subject/1/","<input type='password'>请登录",["state":"verify"])
     ]
     var index=0

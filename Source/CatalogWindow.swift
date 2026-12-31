@@ -256,7 +256,10 @@ final class CatalogWindow:NSObject,NSWindowDelegate {
                 let warning=record.comparison?.conflicts.contains(key)==true
                 let held=key=="页数" ? "正文页数未获两家确认":"仅供核对"
                 let label=warning ? "有差异，待核对":(new.isEmpty ? held:"建议  "+new)
-                b.stringValue=label+"\n"+detail.joined(separator:"\n")
+                if key=="摘要",!warning,!new.isEmpty {
+                    let sources=detail.filter{$0.hasSuffix("  "+new)}.map{String($0.dropLast(new.count+2))}
+                    b.stringValue=sources.count==detail.count ? sources.joined(separator:"、")+"\n"+new : detail.joined(separator:"\n")
+                } else {b.stringValue=label+"\n"+detail.joined(separator:"\n")}
                 b.toolTip=b.stringValue
                 b.textColor=warning ? .systemOrange:(new.isEmpty ? .secondaryLabelColor:.labelColor)
             }

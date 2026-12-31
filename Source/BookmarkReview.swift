@@ -10,6 +10,30 @@ struct BookmarkReview {
     let book:BookArchive, base:Int, lines:[String], targets:[Target]
     let reference:[String:Int], summary:String, suggestion:Int?
     let orderedMatches:Int
+    let differentBook:Bool
+    /// A printed "1" can refer to a preface and again to the start of the body.
+    /// An explicit type, a child entry, or an existing body target wins.
+    static func prefacePage(_ lines:[String],map:PageAddressing)->Int? {
+        guard map.book.usesPDGNumbering else {return nil}
+        let pair=Array(lines.lazy.filter{!$0.trimmingCharacters(in:.whitespaces).isEmpty}.prefix(2))
+        guard pair.count==2,pair.allSatisfy({!$0.hasPrefix("\t")}) else {return nil}
+        let fields=pair.map{$0.components(separatedBy:"\t")}
+        guard fields.allSatisfy({$0.count==2}),
+              let n=Int(fields[0][1]),n>0,Int(fields[1][1])==n,
+              let current=try? map.resolve(String(n)),let page=try? map.resolve("前言\(n)"),page<current,
+              map.book.chapters.first?.pageIndex != current-1,
+              fields[0][0].range(of:#"(?:序言|前言|自序|代序|译序|譯序|序)(?:[一二三四五六七八九十0-9]+|[ &　][\p{Han}·]{2,8})?$"#,options:.regularExpression) != nil else {return nil}
+        return page
+    }
+    /// Disjoint title sets warrant a warning, never a claim of a wrong edition.
+    /// Compare both scripts and disregard punctuation, whitespace and repeated titles.
+    private static func disjoint(_ local:Set<String>,_ received:Set<String>)->Bool {
+        guard local.count>=5,received.count>=5,local.isDisjoint(with:received) else {return false}
+        let transform=StringTransform("Traditional-Simplified")
+        func simplify(_ key:String)->String {key.applyingTransform(transform,reverse:false) ?? key}
+        let names=Set(local.map(simplify))
+        return !received.contains(where:{names.contains(simplify($0))})
+    }
     static func key(_ title:String)->String {
         title.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars.filter {
             CharacterSet.alphanumerics.contains($0)
@@ -69,10 +93,17 @@ struct BookmarkReview {
             guard target.key.count>=2,frequency[target.key]?.count==1,let p=reference[target.key],p>0 else {return nil}
             return (target.physical,p)
         }
-        let shift=Self.consensus(pairs)
+        let opening=Self.prefacePage(lines,map:map)
+        let mismatch=Self.disjoint(Set(keys.filter{$0.count>=2}),Set(frequency.keys.filter{$0.count>=2}))
+        self.differentBook=mismatch
+        let shift=opening==nil && !mismatch ? Self.consensus(pairs):nil
         var message="已检查 \(count) 项 · 正文目标 \(targets.count) 项"
         if reverse>0 {message+=" · \(reverse) 处页序回退"}
-        if let shift {
+        if mismatch {
+            message="与本书原目录未找到相同标题，请核对是否同册。"+message
+        } else if let page=opening {
+            message="序言与正文同号，请核对序言是否应跳到物理第 \(page) 页。"+message
+        } else if let shift {
             message+=" · \(pairs.count) 项同名，"+(shift==0 ? "跳页一致":"建议偏移 \(Self.signed(shift)) 页")
         } else if pairs.isEmpty {
             message+=reference.isEmpty ? " · 无原目录可比，请核对原页":" · 未匹配到唯一同名项，请确认册次"
@@ -159,7 +190,7 @@ struct BookmarkReview {
 /// missing leaf within the numbered run belongs to a different volume.
 struct VolumeReview {
     let text:String, details:[String], corrected:Int, outside:Int, structural:Int
-    var summary:String { "同名跳页建议 \(corrected) 项 · 册外候选 \(outside) 项 · 层级差异 \(structural) 项" }
+    var summary:String { "跳页建议 \(corrected) 项 · 册外候选 \(outside) 项 · 层级差异 \(structural) 项" }
     init(_ source:String,book:BookArchive,base:Int=1) throws {
         guard !source.isEmpty,source.utf8.count<=2_097_152,(1...book.pages.count).contains(base) else {
             throw ReaderFailure("请核对目录及正文基准页。")
@@ -201,6 +232,7 @@ struct VolumeReview {
             if let n=Int(r.token),n>0,(try? map.resolve(r.token))==c.pageIndex+1 {anchors.insert(c.pageIndex)}
         }
         var edited=rows.map(\.line),removed=Set<Int>(),notes=[String](),fixes=0,diffs=0,inside=Set<Int>()
+        let opening=BookmarkReview.prefacePage(edited,map:map)
         let frontLabels=["前言页":3,"目录页":4,"版权页":2,"书名页":1]
         var front=true
         for (i,row) in rows.enumerated() {
@@ -221,6 +253,13 @@ struct VolumeReview {
                     fixes+=1
                     notes.append("第 \(i+1) 项　\(row.title)　\(row.token) → \(token)（物理第 \(target) 页）")
                 }
+            } else if i==0,let target=opening,book.chapters.isEmpty || anchors.count>=3,
+                      !resolvedKeys.contains(row.key),counts[row.key]?.count==1 {
+                let token=map.token(target)
+                guard try map.resolve(token)==target else {throw ReaderFailure("序言页无法唯一定位。")}
+                edited[i]=row.title+"\t"+token
+                fixes+=1
+                notes.append("第 1 项　\(row.title)　\(row.token) → \(token)（物理第 \(target) 页，序言与正文同号，请核对原页）")
             } else if book.usesPDGNumbering,let group=label,anchors.count>=3,
                       !resolvedKeys.contains(row.key),counts[row.key]?.count==1,n==1,
                       let target=try? map.resolve(PageAddressing.targetToken(group:group,number:1)),

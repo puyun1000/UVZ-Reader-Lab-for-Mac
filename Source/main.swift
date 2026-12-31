@@ -33,17 +33,22 @@ if args.count==5,args[1]=="--verify-dx-lookup" {
     RunLoop.main.run()
 }
 if args.count==6,args[1]=="--verify-store-edition" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
     Task { @MainActor in
         do {
-            guard let site=CatalogSource(rawValue:args[2]),site.retail else {throw ReaderFailure("请选择书店。")}
+            guard let site=CatalogSource(rawValue:args[2]),site.retail || site == .douban else {throw ReaderFailure("请选择书店。")}
             let local=try JSONDecoder().decode([String:String].self,from:Data(contentsOf:URL(fileURLWithPath:args[3])))
             guard let isbn=CatalogRecord.isbn(local["ISBN"]) else {throw PublicDirectory.noISBN}
             let hits:CatalogHits
-            if args[4]=="--online" {hits=try await EditionLookup.retail(isbn,site:site)}
+            if args[4]=="--online" {hits=try await EditionLookup.retail(isbn,site:site,parent:NSWindow())}
+            else if site == .douban {
+                hits=try await SiteBrowser.fixture(String(contentsOfFile:args[5],encoding:.utf8),url:URL(string:"https://book.douban.com/subject/1/")!,site:site,isbn:isbn)
+            }
             else {
                 let list=try String(contentsOfFile:args[4],encoding:.utf8)
-                guard try EditionLookup.retailLinks(list,site:site).count==1 else {throw ReaderFailure("没有单品链接。")}
-                hits=try EditionLookup.retailPage(String(contentsOfFile:args[5],encoding:.utf8),site:site,isbn:isbn)
+                guard let link=try EditionLookup.retailLinks(list,site:site).first else {throw ReaderFailure("没有单品链接。")}
+                hits=try await SiteBrowser.fixture(String(contentsOfFile:args[5],encoding:.utf8),url:link,site:site,isbn:isbn)
             }
             var audit=CatalogComparison()
             audit.include(hits,site:site,local:local)
@@ -204,7 +209,7 @@ if args.count==5 && args[1]=="--verify-bookmark-shift" {
         else if let n=Int(args[4]) {delta=n}
         else {throw ReaderFailure("请输入偏移量。")}
         let text=try review.shifted(by:delta)
-        try emit(["offset":delta,"matched":review.orderedMatches,"summary":review.summary,"suggested":review.suggestion as Any? ?? NSNull(),"text":text])
+        try emit(["offset":delta,"matched":review.orderedMatches,"differentBook":review.differentBook,"summary":review.summary,"suggested":review.suggestion as Any? ?? NSNull(),"text":text])
         exit(0)
     } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
 }
