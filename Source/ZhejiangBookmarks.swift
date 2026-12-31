@@ -142,11 +142,19 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
                 return try format(fields[0],level:level,page:n,type:t)
             }.joined(separator:"\n")
         }
+        return try parseXML(bytes,expectedSS:expectedSS,expectedDX:expectedDX).text
+    }
+
+    // Online XML must identify the requested edition in the response itself.
+    // A manually chosen file can still be reviewed when it has no identifiers.
+    static func parseXML(_ bytes:Data, expectedSS:String, expectedDX:String,
+                         onlineKind:String?=nil) throws -> (text:String,ss:String) {
+        guard bytes.count<=2_097_152 else {throw ReaderFailure("目录超过 2 MB，请先核对来源。")}
         guard let source=BookArchive.legacyText(bytes),!source.localizedCaseInsensitiveContains("<!DOCTYPE"),
               !source.localizedCaseInsensitiveContains("<!ENTITY") else {throw ReaderFailure("无法读取该目录 XML 的编码或文档声明。")}
         let utf8=source.replacingOccurrences(of:#"^\s*<\?xml[^>]*\?>"#,with:"",options:.regularExpression)
         let reader=NativeDirectory()
-        reader.identity=Identity(ss:expectedSS,dx:expectedDX)
+        if onlineKind==nil {reader.identity=Identity(ss:expectedSS,dx:expectedDX)}
         let parser=XMLParser(data:Data(utf8.utf8))
         parser.shouldResolveExternalEntities=false
         parser.delegate=reader
@@ -155,7 +163,17 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
         guard parsed,parser.parserError==nil,!reader.invalid,!reader.lines.isEmpty else {
             throw ReaderFailure("未能完整解析超星 XML 目录，请核对标题、层级和页号。")
         }
-        return reader.lines.joined(separator:"\n")
+        if let onlineKind {
+            let ids=reader.identity
+            guard !ids.ss.isEmpty,expectedSS.isEmpty || expectedSS==ids.ss else {
+                throw ReaderFailure("XML 服务未返回可核实的同册 SS 号。")
+            }
+            guard (onlineKind != "DX" || !ids.dx.isEmpty),
+                  expectedDX.isEmpty || (onlineKind=="SS" && ids.dx.isEmpty) || ids.dx==expectedDX else {
+                throw ReaderFailure("XML 服务未返回可核实的同册 DX 号。")
+            }
+        }
+        return (reader.lines.joined(separator:"\n"),reader.identity.ss)
     }
 
     static func format(_ raw:String,level:Int,page:Int,type:Int)throws->String {

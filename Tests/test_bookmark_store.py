@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
             self.send_response(self.server.response)
             if self.server.response==302:self.send_header('Location','/elsewhere')
             self.end_headers()
-            self.wfile.write(payload.encode())
+            self.wfile.write(getattr(self.server,"xml",payload).encode())
     with ThreadingHTTPServer(('127.0.0.1',0),Handler) as http:
         http.paths=[];http.response=200
         threading.Thread(target=http.serve_forever,daemon=True).start()
@@ -79,8 +79,29 @@ with tempfile.TemporaryDirectory() as tmp:
         for code,error in [(302,'跳转'),(403,'授权'),(404,'未找到'),(503,'暂不可用')]:
             http.response=code
             verify(error in store(path=url,fail=True),'正确处理 HTTP '+str(code))
-        http.shutdown()
         verify(http.paths==['/bookmark/'+ss]*6,'请求仅含 SS，未跟随重定向')
+        http.paths.clear();http.response=200
+        template=url+'/tree/'
+        tree=(f'<Catalog SSID="{ss}" DXNumber="{dx}">'
+              '<Item id="1" Caption="前言" PageNumber="1" PageType="4"/>'
+              '<Item id="2" Caption="正文" PageNumber="1"/>'
+              '<Item id="2-1" Caption="同页" PageNumber="1"/>'
+              '<Item id="2-1-1" Caption="末页" PageNumber="3"/></Catalog>')
+        http.xml=tree
+        lookup=store('DX',dx,template+'{DX}')
+        verify(lookup['ss']==ss and lookup['levels']==[0,0,1,2] and lookup['pages']==[2,3,3,5],'DX 直接核号、同页父子与附属页')
+        verify(store(path=template+'{SS}')==lookup,'SS 与 DX 返回同一原生树')
+        verify(http.paths==['/tree/'+dx,'/tree/'+ss],'每次仅提交一个所选编号，保留前导零')
+        for bad,name in [(tree.replace(ss,'22222222'),'冲突 SS'),(tree.replace(dx,'000000222222'),'错误 DX'),
+                         (tree.replace(' DXNumber=', ' other='),'缺 DX'),(tree.replace(' SSID=',' other='),'缺 SS'),
+                         (tree.replace('2-1-1','2-2-1'),'断层'),('<!DOCTYPE doc>'+tree,'文档声明')]:
+            http.xml=bad
+            verify(bool(store('DX',dx,template+'{DX}',mapping,True)),'拒绝 XML '+name)
+        sent=len(http.paths)
+        for address in ['{DX}','{SS}/{SS}','{SS}?a=1','{DX}/foo']:
+            verify(bool(store(path=template+address,fail=True)),'拒绝地址或编号类型 '+address)
+        verify(len(http.paths)==sent,'地址异常不发请求')
+        http.shutdown()
     source.write_text("第一章\t3\n第二章\t4\n第三章\t@7")
     exact=run('--verify-bookmark-shift',book,source,'0')
     verify(exact['matched']==3 and '跳页逐项一致' in exact['summary'],'逐项比较题名、层级与物理跳页')

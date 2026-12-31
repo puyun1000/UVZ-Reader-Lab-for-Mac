@@ -111,6 +111,13 @@ enum BookmarkStore {
             guard !target.isEmpty else {throw ReaderFailure("该表单只接受 SS 号，请先核实本册双号或指定对照表。")}
             return try await Remote().submit(target)
         }
+        if let server,let template=try Remote.xmlTemplate(server) {
+            guard template.kind==kind else {throw ReaderFailure("查询编号类型与 XML 地址末尾的占位符不符。")}
+            let data=try await Remote().read(URLRequest(url:template.base.appendingPathComponent(number)),form:false)
+            let result=try NativeDirectory.parseXML(data,expectedSS:target.isEmpty ? ss:target,
+                                                   expectedDX:targetDX,onlineKind:kind)
+            return Result(ss:result.ss,text:result.text)
+        }
         guard let server,!target.isEmpty else {throw ReaderFailure("在线服务需要 SS 号。请先指定 DX 对照表，或核实本册的两个书号。")}
         let data=try await Remote().fetch(server,ss:target)
         return Result(ss:target,text:try decode(data,ss:target,dx:targetDX))
@@ -173,10 +180,29 @@ enum BookmarkStore {
 
     final class Remote:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
         func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){completionHandler(nil)}
-        static func endpoint(_ base:String)throws->URL {
+        // Explicit opt-in only. A placeholder is a complete final path segment,
+        // never part of a host, query, credentials or an existing service URL.
+        static func xmlTemplate(_ value:String)throws->(base:URL,kind:String)? {
+            guard value.contains("{") || value.contains("}") else {return nil}
+            let base=String(value.dropLast(5))
+            guard value.hasSuffix("/{SS}") || value.hasSuffix("/{DX}"),
+                  !base.contains("{"),!base.contains("}"),!base.hasSuffix("/") else {
+                throw ReaderFailure("XML 服务地址须以 /{SS} 或 /{DX} 结尾。")
+            }
+            return (try validatedURL(base),value.hasSuffix("/{SS}") ? "SS":"DX")
+        }
+        static func configuration(_ value:String)throws->String {
+            if try xmlTemplate(value) != nil {return value}
+            return try endpoint(value).absoluteString
+        }
+        private static func validatedURL(_ base:String)throws->URL {
             guard let u=URLComponents(string:base),let host=u.host,!host.isEmpty,u.user==nil,u.password==nil,u.query==nil,u.fragment==nil,
                   u.scheme=="https" || (u.scheme=="http" && ["127.0.0.1","localhost"].contains(host)),
                   let url=u.url else {throw ReaderFailure("请输入授权服务的 HTTPS 地址，不含账号、密码、参数或片段。")}
+            return url
+        }
+        static func endpoint(_ base:String)throws->URL {
+            let url=try validatedURL(base)
             return url.lastPathComponent=="bookmark" ? url:url.appendingPathComponent("bookmark")
         }
         func fetch(_ base:String,ss:String) async throws->Data {
@@ -216,7 +242,7 @@ enum BookmarkStore {
             let data=try await read(request,form:true)
             return try Self.formResult(data,ss:ss)
         }
-        private func read(_ request:URLRequest,form:Bool) async throws ->Data {
+        fileprivate func read(_ request:URLRequest,form:Bool) async throws ->Data {
             let config=URLSessionConfiguration.ephemeral
             config.urlCache=nil;config.httpCookieStorage=nil;config.urlCredentialStorage=nil
             config.timeoutIntervalForResource=25;config.timeoutIntervalForRequest=15

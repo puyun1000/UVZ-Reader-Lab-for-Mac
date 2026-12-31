@@ -118,7 +118,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             let defaults=UserDefaults.standard
             source.selectedSegment=(defaults.object(forKey:"BookmarkSource") as? Int).flatMap{(0...2).contains($0) ? $0:nil} ?? (defaults.bool(forKey:"BookmarkUseRemote") ? 1:db != nil ? 0:2)
             source.target=self;source.action=#selector(refresh)
-            server.placeholderString="https://…/bookmark"
+            server.placeholderString="https://…/bookmark 或 https://…/目录/{SS}"
             server.stringValue=UserDefaults.standard.string(forKey:"BookmarkStoreServer") ?? ""
             for b in [file,mapping] {
                 b.bezelStyle = .rounded
@@ -148,7 +148,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         @objc func refresh() {
             clearFeedback()
             let form=source.selectedSegment==2
-            panel.informativeText=form ? "仅向 wbfan.site 提交一次 SS 号，计入网站额度。DX 优先使用本册双号或对照表。缺少对应关系时，可在浙图读秀或移动图书馆核号。":"可使用 dx_bookmark 兼容库或自己的服务。在线查询只发送 SS 号。若库内没有 DX 列，可用本册双号或指定对照表。"
+            panel.informativeText=form ? "仅向 wbfan.site 提交一次 SS 号，计入网站额度。DX 优先使用本册双号或对照表。缺少对应关系时，可在浙图读秀或移动图书馆核号。":"普通服务仅发送 SS。授权 XML 服务请在地址末尾写 /{SS} 或 /{DX}，仅发送对应编号。DX 查询需返回同册双号。"
             file.isHidden=source.selectedSegment != 0;server.isHidden=source.selectedSegment != 1
             file.title=db?.lastPathComponent ?? "选择 SQLite 书签库…";file.toolTip=db?.path
             mapping.title=map?.lastPathComponent ?? "选择 SS、DX 对照表…";mapping.toolTip=map?.path
@@ -215,7 +215,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                     requestStore(kind,value,db:nil,map:ui.map,server:nil,form:true)
                     return
                 }
-                let endpoint=online ? try BookmarkStore.Remote.endpoint(ui.server.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)).absoluteString:nil
+                let endpoint=online ? try BookmarkStore.Remote.configuration(ui.server.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)):nil
                 guard online || ui.db != nil else {throw ReaderFailure("请先选择 SQLite 书签库。")}
                 let defaults=UserDefaults.standard
                 defaults.set(ui.source.selectedSegment,forKey:"BookmarkSource")

@@ -7,7 +7,7 @@ enum EditionLookup {
         let cfg=URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage=nil;cfg.urlCache=nil;cfg.urlCredentialStorage=nil
         cfg.timeoutIntervalForRequest=14;cfg.timeoutIntervalForResource=22
-        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.15 (Macintosh; macOS; public book catalogue)"]
+        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.42.16 (Macintosh; macOS; public book catalogue)"]
         if url.host=="books.google.com" {cfg.httpAdditionalHeaders?["Accept-Language"]="en-US"}
         let session=URLSession(configuration:cfg,delegate:BookmarkStore.Remote(),delegateQueue:nil)
         defer {session.invalidateAndCancel()}
@@ -213,41 +213,75 @@ extension PublicDirectory {
 }
 
 extension EditionLookup {
-    // Limit automatic store visits to a single ISBN and one unambiguous product.
-    // No advertising slots, related books, offers, retailer price or seller data.
-    static func retailLinks(_ html:String,site:CatalogSource)throws->[URL] {
+    // The listing determines which page to visit. The product must independently
+    // identify its seller and edition before automatic adoption.
+    struct StoreProduct: Hashable {
+        let url: URL
+        let publisher: String? // nil means platform-operated
+    }
+    static func retailProduct(_ html:String,site:CatalogSource)throws->StoreProduct? {
         guard site.retail,html.utf8.count<=2_097_152 else {throw SiteBrowser.AccessIssue.unavailable}
         if html.prefix(20000).range(of:"CF_APP_WAF|安全验证|访问受限|请完成验证|滑块验证|京东登录",options:.regularExpression) != nil {
             throw SiteBrowser.AccessIssue.verification
         }
-        let pattern=site == .dangdang
-            ? #"(?is)<a\b(?=[^>]{1,1600}\bname=["']itemlist-title["'])[^>]{0,1600}\bhref=["'](?:https:)?//product\.dangdang\.com/([0-9]{5,14})\.html(?:\?[^"']*)?["']"#
-            : #"(?is)<li\b(?=[^>]{1,400}\bclass=["'][^"']*\bgl-item\b)[^>]{0,400}\bdata-sku=["']([0-9]{5,16})["']"#
-        let root=site == .dangdang ? "https://product.dangdang.com/":"https://item.jd.com/"
+        let dd = site == .dangdang
+        let root = dd ? "https://product.dangdang.com/" : "https://item.jd.com/"
         let clean=html.replacingOccurrences(of:#"(?is)<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>"#,with:"",options:.regularExpression)
-        var list=clean
-        if site == .dangdang {
-            let cards=BookMetadata.captures(#"(?is)<li\b(?=[^>]{1,300}\bddt-pit=)[^>]{0,300}\bid=["']p([0-9]+)["'][^>]*>(.*?)</li>"#,clean)
-            if !cards.isEmpty {
-                list=cards.compactMap{ row -> String? in
-                    let body=row[1]
-                    guard !body.contains("search_shangjia"),!body.contains("icon_shangjia"),
-                          body.contains("search_book_author"),body.contains("itemlist-author"),
-                          body.contains("product.dangdang.com/"+row[0]+".html") else {return nil}
-                    return body
-                }.joined(separator:"\n")
+        let cards=BookMetadata.captures(dd
+            ? #"(?is)<li\b(?=[^>]{1,300}\bddt-pit=)[^>]{0,300}\bid=["']p([0-9]{5,14})["'][^>]*>(.*?)</li>"#
+            : #"(?is)<li\b(?=[^>]{1,600}\bclass=["'][^"']*\bgl-item\b)[^>]{0,600}\bdata-sku=["']([0-9]{5,16})["'][^>]*>(.*?)</li>"#,clean)
+        var own=Set<StoreProduct>(), official=Set<StoreProduct>()
+        for row in cards {
+            let body=row[1]
+            guard let url=URL(string:root+row[0]+".html"),
+                  body.range(of:#"(?i)(?:class=["'][^"']*\b(?:p-ad|icon_ad|ad_tag)\b|>\s*广告\s*<)"#,options:.regularExpression)==nil else {continue}
+            if dd {
+                let links=BookMetadata.captures(#"(?is)<a\b(?=[^>]{1,1600}\bname=["']itemlist-title["'])[^>]{0,1600}\bhref=["'](?:https:)?//product\.dangdang\.com/([0-9]{5,14})\.html(?:\?[^"']*)?["']"#,body)
+                guard links == [[row[0]]],body.contains("search_book_author"),body.contains("itemlist-author") else {continue}
+            }
+            // Never infer a merchant from the product title or its promotional text.
+            let names=BookMetadata.captures(dd
+                ? #"(?is)<a\b[^>]{0,700}\bname=["']itemlist-shop-name["'][^>]*>\s*([^<>]{1,90})</a>"#
+                : #"(?is)<(?:div|span)\b[^>]{0,350}\bclass=["'][^"']*\bp-shop\b[^"']*["'][^>]*>[^<]*(?:<span[^>]*>\s*)?<a\b[^>]*>\s*([^<>]{1,90})</a>"#,body)
+                .map { $0[0].trimmingCharacters(in:.whitespacesAndNewlines) }
+            guard names.count<=1 else {continue}
+            let name=names.first ?? ""
+            let selfRun = dd
+                ? (name=="当当自营" || (name.isEmpty && !body.contains("search_shangjia") && !body.contains("icon_shangjia") && !body.contains("itemlist-shop-name")))
+                : body.range(of:#"(?i)<(?:i|span)\b[^>]*\bclass=["'][^"']*\b(?:goods-icons|goods-icons2|icon-zy)\b[^"']*["'][^>]*>\s*(?:京东)?自营\s*<"#,options:.regularExpression) != nil
+            if selfRun {
+                own.insert(StoreProduct(url:url,publisher:nil))
+            } else if name.hasSuffix("官方旗舰店") {
+                let press=String(name.dropLast("官方旗舰店".count))
+                if !press.isEmpty {official.insert(StoreProduct(url:url,publisher:press))}
             }
         }
-        let ids=Set(BookMetadata.captures(pattern,list).compactMap{$0.first})
-        guard ids.count<=1 else {throw ReaderFailure("店铺返回多种商品，未自动选取。请打开书店网页核对具体版本。")}
-        return ids.compactMap{URL(string:root+$0+".html")}
+        let choices=own.isEmpty ? official:own
+        guard choices.count<=1 else {throw ReaderFailure("同一优先级有多件商品，请打开书店网页核对具体版本。")}
+        if choices.isEmpty && !cards.isEmpty {throw ReaderFailure("未找到可核对的自营或出版社官方旗舰店商品。")}
+        return choices.first
     }
-    static func retailRecord(_ raw:[String:String],site:CatalogSource,isbn:String)throws->CatalogHits {
+    static func retailRecord(_ raw:[String:String],site:CatalogSource,isbn:String,product:StoreProduct?=nil)throws->CatalogHits {
+        if let product {
+            let shop=raw["店铺"] ?? ""
+            if let press=product.publisher {
+                guard shop==press+"官方旗舰店",raw["出版社"]==press else {
+                    throw ReaderFailure("官方旗舰店与图书出版社不符或无法核对，请人工确认。")
+                }
+            } else {
+                guard shop==(site == .dangdang ? "当当自营":"京东自营") else {
+                    throw ReaderFailure("单品页未能确认平台自营，请人工核对店铺。")
+                }
+            }
+        }
         var fields=raw.filter{["书名","ISBN","作者","出版社","出版日期","丛书名","页数","数字版次","原书定价","出版地","中图法分类号","摘要"].contains($0.key)}
         guard site.retail,let title=fields["书名"],!title.isEmpty,title.count<190,
               title.range(of:#"套装|全套|套书|共[0-9一二三四五六七八九十]+册|[【\[][^】\]]*(?:特价|包邮|赠|抢购|现货|促销|套装|正版)"#,options:.regularExpression)==nil,
               CatalogRecord.isbn(isbn)==isbn,CatalogRecord.isbn(fields["ISBN"])==isbn else {
             throw ReaderFailure("书店商品的版本或套装信息需人工确认。")
+        }
+        if site == .dangdang,let author=fields["作者"] {
+            fields["作者"]=author.replacingOccurrences(of:#"[，,]\s*[^，,；;]{1,45}出品$"#,with:"",options:.regularExpression)
         }
         // A store heading can contain the author's name, imprint and an
         // advertisement. Remove only an explicit author + publisher boundary.
@@ -269,11 +303,11 @@ extension EditionLookup {
         try Task.checkCancellation()
         nextStoreVisit[site]=Date().addingTimeInterval(3)
         let html=try await fetch(url)
-        guard let link=try retailLinks(html,site:site).first else {
+        guard let link=try retailProduct(html,site:site) else {
             if html.contains("没有找到") || html.contains("未找到") {return CatalogHits(records:[])}
             throw SiteBrowser.AccessIssue.unavailable
         }
         try Task.checkCancellation()
-        return try await SiteBrowser.worker(site).lookup(site,term:isbn,parent:parent,product:link)
+        return try await SiteBrowser.worker(site).lookup(site,term:isbn,parent:parent,product:link.url,store:link)
     }
 }

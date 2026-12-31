@@ -47,8 +47,8 @@ if args.count==6,args[1]=="--verify-store-edition" {
             }
             else {
                 let list=try String(contentsOfFile:args[4],encoding:.utf8)
-                guard let link=try EditionLookup.retailLinks(list,site:site).first else {throw ReaderFailure("没有单品链接。")}
-                hits=try await SiteBrowser.fixture(String(contentsOfFile:args[5],encoding:.utf8),url:link,site:site,isbn:isbn)
+                guard let link=try EditionLookup.retailProduct(list,site:site) else {throw ReaderFailure("没有单品链接。")}
+                hits=try await SiteBrowser.fixture(String(contentsOfFile:args[5],encoding:.utf8),url:link.url,site:site,isbn:isbn,store:link)
             }
             var audit=CatalogComparison()
             audit.include(hits,site:site,local:local)

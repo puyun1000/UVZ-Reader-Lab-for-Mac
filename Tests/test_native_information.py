@@ -27,6 +27,43 @@ with tempfile.TemporaryDirectory(prefix='uvz-native013-') as td:
  assert '交叉引用表项无效' in run('--apply-draft',reserved,plan,ok=False)
  assert reserved.read_bytes()==invalid
  checks.append('PDF outline writer rejects invalid live generation without replacement')
+ # A metadata cleaner may omit /Info from a newer trailer while freeing
+ # the original reference. The old bytes must never be revived.
+ from io import BytesIO
+ w=PdfWriter()
+ for i in range(3): w.add_blank_page(width=310+i,height=430)
+ w.add_metadata({'/PrivateNote':'discarded'})
+ w.add_outline_item('keep',1)
+ buf=BytesIO();w.write(buf);base=buf.getvalue()
+ pdf=PdfReader(BytesIO(base));info=pdf.trailer.raw_get('/Info').idnum
+ previous=int(base.rsplit(b'startxref',1)[1].split()[0])
+ root=pdf.trailer.raw_get('/Root').idnum
+ def cleaned(ref,record='0000000000 00001 f',extra=''):
+  return base+(f'xref\n0 1\n{ref:010d} 65535 f \n{ref} 1\n{record} \ntrailer\n'
+               f'<< /Size {pdf.trailer["/Size"]} /Root {root} 0 R /Prev {previous} {extra} >>\nstartxref\n{len(base)}\n%%EOF\n').encode()
+ for mode in ['--page-sequence','--apply-draft','--update-information']:
+  p=f/'cleared.pdf';fixture=cleaned(info);p.write_bytes(fixture)
+  if mode=='--update-information': plan.write_text(json.dumps(dict(stem='cleared',metadata={'书名':'回读测试'})))
+  run(mode,p,'[[4,1,0,1]]' if mode=='--page-sequence' else plan)
+  assert p.read_bytes().startswith(fixture)
+  saved=PdfReader(p);assert len(saved.pages)==3 and '/PrivateNote' not in saved.metadata
+  assert saved.trailer.raw_get('/Info').idnum>=pdf.trailer['/Size']
+  if mode!='--apply-draft':assert saved.get_destination_page_number(saved.outline[0])==1
+  if mode=='--page-sequence':
+   assert run('--inspect',p)['pages'][0]['group']==0
+   run(mode,p,'[[4,3,7,2]]')
+   assert [e['group'] for e in run('--inspect',p)['pages']]==[0,5,7]
+  else:assert run('--inspect',p)['metadata']['书名']=='回读测试'
+  checks.append('PDF dropped Info stays deleted on '+mode)
+ p.write_bytes(base);run('--page-sequence',p,'[[4,1,0,1]]')
+ assert PdfReader(p).metadata['/PrivateNote']=='discarded'
+ checks.append('PDF page edits retain live private Info fields')
+ # A wrong live generation is never treated as a deletion.
+ damaged=cleaned(info,record='0000000010 00001 n')
+ p.write_bytes(damaged)
+ assert '代数不匹配' in run('--page-sequence',p,'[[4,1,0,1]]',ok=False)
+ assert p.read_bytes()==damaged
+ checks.append('PDF mismatched live Info rejected without replacement')
  for ext in ['pdf','djvu']:
   src=f/('original.'+ext)
   if ext=='djvu':

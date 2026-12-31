@@ -10,7 +10,7 @@ enum NativePDFOutline {
         let number:Int,generation:Int
         var text:String {"\(number) \(generation) R"}
     }
-    enum Entry {case free,direct(Int,Int),compressed(Int,Int)}
+    enum Entry {case free,unknown,direct(Int,Int),compressed(Int,Int)}
     struct Object {let value:Data;let stream:Data?}
     typealias Scanner=PDFInformationRevision.Scanner
     static func failure(_ detail:String)->ReaderFailure {ReaderFailure("PDF保存失败："+detail+"。未替换原文件。")}
@@ -107,7 +107,7 @@ enum NativePDFOutline {
                 let (start,n)=pair;guard start>=0,n>=0,start<count,n<=count-start,total+n<=1_000_000,n<=(bytes.count-cursor)/stride else {throw failure("交叉引用分段越界")};total += n
                 for i in 0..<n {
                     let type=widths[0]==0 ? 1:try read(widths[0]),a=try read(widths[1]),b=try read(widths[2])
-                    switch type {case 0:result[start+i] = .free;case 1:result[start+i] = .direct(a,b);case 2:result[start+i] = .compressed(a,b);default:result[start+i] = .free}
+                    switch type {case 0:result[start+i] = .free;case 1:result[start+i] = .direct(a,b);case 2:result[start+i] = .compressed(a,b);default:result[start+i] = .unknown}
                 }
             }
             return(result,values)
@@ -119,7 +119,8 @@ enum NativePDFOutline {
             guard let entry=entries[reference.number] else {throw failure("对象未列入交叉引用")}
             let result:Object
             switch entry {
-            case .free:throw failure("对象已释放")
+            case .free:throw failure("所需的 PDF 对象已被删除")
+            case .unknown:throw failure("无法识别交叉引用流中的对象类型")
             case .direct(let at,let generation):guard generation==reference.generation else {throw failure("对象代数不匹配")};result=try direct(at,expected:reference)
             case .compressed(let stream,let index):
                 guard reference.generation==0 else {throw failure("压缩对象代数无效")}
@@ -203,6 +204,17 @@ enum NativePDFOutline {
             }
             return out
         }
+        // Trailer keys are inherited along /Prev, but the newest xref decides
+        // whether an inherited /Info still exists. Never revive deleted metadata
+        // or relax object resolution for the catalog, page tree or bookmarks.
+        func informationFields() throws -> [String: Data] {
+            guard let info = trailer["Info"], info != Data("null".utf8) else { return [:] }
+            if info.starts(with: Data("<<".utf8)) { return try dict(info) }
+            let reference = try ref(info)
+            if case .free? = entries[reference.number] { return [:] }
+            let value = try object(reference).value
+            return value == Data("null".utf8) ? [:] : try dict(value)
+        }
         func pageReferences(_ catalog:[String:Data])throws->[Ref] {
             var pages:[Ref]=[],active=Set<Ref>()
             func visit(_ reference:Ref,_ depth:Int)throws {
@@ -276,7 +288,7 @@ enum NativePDFOutline {
                 var resolved:[Int:(Int,Int,Int)]=[:]
                 for (number,entry) in pdf.entries {
                     switch entry {
-                    case .free:resolved[number]=(0,0,65535)
+                    case .free,.unknown:resolved[number]=(0,0,65535)
                     case .direct(let offset,let generation):resolved[number]=(1,offset,generation)
                     case .compressed(let stream,let index):resolved[number]=(2,stream,index)
                     }
@@ -322,10 +334,7 @@ enum NativePDFOutline {
         // arrays, etc.). PDFKit exposes names such as Trapped as plain strings.
         var managed=Set(NativeDocumentMetadata.mapping.values).union([NativeDocumentMetadata.key])
         if attributes[PDFDocumentAttribute(rawValue:LooseBook.mapKey)] != nil {managed.insert(LooseBook.mapKey)}
-        var infoFields:[String:Data]=[:]
-        if let old=pdf.trailer["Info"],old != Data("null".utf8) {
-            infoFields=try dict(old.starts(with:Data("<<".utf8)) ? old:pdf.object(ref(old)).value)
-        }
+        var infoFields = try pdf.informationFields()
         infoFields=infoFields.filter {!managed.contains(decodedName($0.key))}
         for (key,value) in attributes {
             let name=(key.base as? PDFDocumentAttribute)?.rawValue ?? String(describing:key)
@@ -440,10 +449,7 @@ extension NativePDFOutline {
             for k in fields.keys.sorted(){out.append(Data("/\(k) ".utf8));out.append(fields[k]!);out.append(10)}
             out.append(Data(">>".utf8));return out
         }
-        var info=[String:Data]()
-        if let old=pdf.trailer["Info"],old != Data("null".utf8) {
-            info=try dict(old.starts(with:Data("<<".utf8)) ? old:pdf.object(ref(old)).value)
-        }
+        var info = try pdf.informationFields()
         info[LooseBook.mapKey]=Data("(\(map))".utf8)
         try revision.append(next,0,serialize(info));next+=1
         if !order.elementsEqual(pages.indices) {

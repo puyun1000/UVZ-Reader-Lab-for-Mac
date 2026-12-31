@@ -362,6 +362,48 @@ enum SitePage {
       };
       if((host==='item.jd.com'||host==='product.dangdang.com')&&/^\/\d+\.html$/.test(path)){
         const dd=host==='product.dangdang.com';
+        const shops=[...new Set(Array.from(document.querySelectorAll(dd?'.shop-name-wrap .shop-name,.shop-name-wrap .shop-name a':'.shop-name .name,#popbox .name a,.seller-infor .name,.top-shop-info .top-name'))
+          .filter(visible).map(el=>clean(el.innerText)).filter(Boolean))];
+        const jdOwn=!dd&&Array.from(document.querySelectorAll('#summary-service .jd-service,.shop-name .u-jd,.seller-infor .u-jd,#popbox .u-jd'))
+          .some(el=>visible(el)&&/^(?:京东)?自营$/.test(clean(el.innerText)));
+        if(jdOwn&&shops.length<=1)put('店铺','京东自营');
+        else if(shops.length===1)put('店铺',!dd&&/^.{1,48}京东自营旗舰店$/.test(shops[0])?'京东自营':shops[0]);
+        // Load the product's own lazily rendered section. No form submissions,
+        // purchase controls, recommendations or third-party links.
+        if(dd&&!document.querySelector('#content.section')){
+          const details=document.querySelector('#detail_describe');
+          if(details&&!details.dataset.labVisited){
+            details.dataset.labVisited='1';details.scrollIntoView({block:'start'});
+          }
+        }
+        if(!dd&&document.querySelector('.page-right-skuname .sku-title-name')){
+          const tab=document.getElementById('SPXQ-tab-column');
+          if(tab&&!tab.dataset.labVisited&&visible(tab)&&clean(tab.innerText)==='商品详情'&&
+             tab.matches('div.item')&&!tab.closest('form,a,button')&&!tab.querySelector('a,button,input')){
+            tab.dataset.labVisited='1';tab.click();
+          }
+          const spec=document.querySelectorAll('#SPXQ-title + div .attrs');
+          if(spec.length!==1||!visible(spec[0]))return {};
+          let sku='',code='';
+          for(const row of spec[0].querySelectorAll(':scope > .item')){
+            const k=clean(row.querySelector(':scope > .label')?.innerText),v=clean(row.querySelector(':scope > .value')?.innerText);
+            if(!k||!v)continue;
+            if(k==='商品编号'){if(sku)return {ambiguous:true};sku=v;continue}
+            if(k==='ISBN'){if(code)return {ambiguous:true};code=v;continue}
+            if(k==='是否套装'&&v!=='否')return {ambiguous:true};
+            const field=labels[k];if(!field)continue;
+            if(f[field]&&f[field]!==v)return {ambiguous:true};
+            put(field,v);
+          }
+          if(path!=='/'+sku+'.html'||!/^[0-9Xx -]{10,20}$/.test(code)||!singleISBN([code]))return {};
+          put('ISBN',singleISBN([code]));put('书名',first('.page-right-skuname .sku-title-name'));
+          put('作者',first('.page-right-content .author-info-panel'));
+          const prices=[...new Set(Array.from(document.querySelectorAll('.page-right-content .product-price--gray'))
+            .filter(visible).map(e=>clean(e.innerText).match(/^([¥￥]\s*[\d.]+)\s*定价$/)?.[1]).filter(Boolean))];
+          if(prices.length===1)put('原书定价',prices[0]);
+          await synopsis([],'#detail-main .audio-visual-book .item > .title');
+          return f['书名']?{fields:f}:{};
+        }
         const nodes=Array.from(document.querySelectorAll(dd?'#detail_describe ul.key,ul.key.clearfix':'ul.parameter2,ul#parameter2')).filter(visible);
         if(nodes.length!==1)return {};
         const ids=[];
@@ -689,7 +731,16 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
     @objc private func readPage() {
         guard let w=web,let url=w.url,source.allows(url),committed else {status.stringValue="请等待网页加载完成。";return}
         Task { @MainActor in
-            let state=await inspect(w)
+            var state=await inspect(w)
+            if source.retail {
+                for _ in 0..<8 {
+                    if state["verify"] != nil || state["ambiguous"] != nil ||
+                       (state["fields"] as? [String:String])?["摘要"] != nil { break }
+                    try? await Task.sleep(nanoseconds:400_000_000)
+                    guard self.web===w,w.url==url else {return}
+                    state=await inspect(w)
+                }
+            }
             guard self.web===w,w.url==url,let receive else {return}
             do {
                 if state["verify"] as? Bool==true {throw AccessIssue.verification}
@@ -701,15 +752,22 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             } catch {status.stringValue=error.localizedDescription}
         }
     }
+    // Only an interactive window can follow JD's sign-in/verification pages.
+    // Never inspect those pages, pass credentials to a lookup, or persist them.
+    private func canNavigate(_ url: URL) -> Bool {
+        if source.allows(url) { return true }
+        return receive != nil && source == .jd && url.scheme == "https" && url.port == nil &&
+            url.user == nil && url.password == nil && ["passport.jd.com","aq.jd.com"].contains(url.host ?? "")
+    }
     func webView(_ w:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
         if action.targetFrame?.isMainFrame==false {decisionHandler(.allow);return}
-        guard w===web,let u=action.request.url,source.allows(u) else {
+        guard w===web,let u=action.request.url,canNavigate(u) else {
             status.stringValue="跳转超出当前检索源范围。";decisionHandler(.cancel);return
         }
         decisionHandler(.allow)
     }
     func webView(_ w:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for action:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {
-        if action.targetFrame==nil,let u=action.request.url,source.allows(u) {w.load(action.request)}
+        if action.targetFrame==nil,let u=action.request.url,canNavigate(u) {w.load(action.request)}
         return nil
     }
     func webView(_ w:WKWebView,didFailProvisionalNavigation n:WKNavigation!,withError e:Error) {
@@ -753,7 +811,7 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
     }
     /// Fixture runner for the same DOM reader used by both interactive and batch lookup.
     /// No website scripts, network resources or navigation from the supplied HTML.
-    @MainActor static func fixture(_ html:String,url:URL,site:CatalogSource,isbn:String) async throws ->CatalogHits {
+    @MainActor static func fixture(_ html:String,url:URL,site:CatalogSource,isbn:String,store:EditionLookup.StoreProduct?=nil) async throws ->CatalogHits {
         guard html.utf8.count<=2_097_152,site.allows(url),
               html.range(of:#"(?i)<meta\b[^>]*http-equiv"#,options:.regularExpression)==nil else {throw AccessIssue.unavailable}
         let config=WKWebViewConfiguration()
@@ -768,7 +826,7 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
             guard !view.isLoading,view.url==url else {continue}
             let result=try await view.callAsyncJavaScript("return "+SitePage.inspect,arguments:["requestedISBN":isbn],in:nil,contentWorld:.defaultClient)
             guard let state=result as? [String:Any],let fields=state["fields"] as? [String:String] else {throw AccessIssue.unavailable}
-            return try site.retail ? EditionLookup.retailRecord(fields,site:site,isbn:isbn):site.hits(fields,term:isbn)
+            return try site.retail ? EditionLookup.retailRecord(fields,site:site,isbn:isbn,product:store):site.hits(fields,term:isbn)
         }
         throw AccessIssue.timeout
     }
@@ -814,7 +872,7 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
         guard candidates.count==1,let url=URL(string:candidates[0]),site.allows(url) else {return nil}
         return url
     }
-    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow,fields:CatalogRecord.Fields=[:],product:URL?=nil) async throws ->CatalogHits {
+    @MainActor func lookup(_ site:CatalogSource,term:String,parent:NSWindow,fields:CatalogRecord.Fields=[:],product:URL?=nil,store:EditionLookup.StoreProduct?=nil) async throws ->CatalogHits {
         let delay=1.4+last.timeIntervalSinceNow
         if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
         try Task.checkCancellation()
@@ -867,8 +925,8 @@ final class SiteBrowser:NSObject,WKNavigationDelegate,WKUIDelegate,NSWindowDeleg
                 if site.retail {
                     // Allow the product's own script to populate late description tabs.
                     if productReady==nil {productReady=Date()}
-                    if fields["摘要"]==nil,let ready=productReady,Date().timeIntervalSince(ready)<1.6 {continue}
-                    return try EditionLookup.retailRecord(fields,site:site,isbn:term)
+                    if fields["摘要"]==nil,let ready=productReady,Date().timeIntervalSince(ready)<3.2 {continue}
+                    return try EditionLookup.retailRecord(fields,site:site,isbn:term,product:store)
                 }
                 if site == .douban,fields["摘要"]==nil,view.isLoading {continue}
                 return try site.hits(fields,term:term)
