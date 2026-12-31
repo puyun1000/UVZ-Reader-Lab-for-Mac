@@ -3,6 +3,41 @@
   "repository": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac",
   "versions": [
     {
+      "version": "0.42.16",
+      "status": "original-release",
+      "sourceCommit": "8214461542f8059d6d020ab59a359fcfbbd4419d",
+      "releaseId": 505302160,
+      "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/tag/v0.42.16",
+      "publishedAt": "2026-12-31T11:58:36Z",
+      "releaseNotes": "## 0.42.16 · 2026.12.31\n\n- 修复部分 PDF 修改页面类型或页号后提示“对象已释放”、无法保存的问题。\n- 页面校对、目录编辑与图书信息保存统一识别已删除的旧信息记录。保存时保留有效字段，已删除的字段不会从旧记录恢复。\\n- 当当、京东自动检索优先选平台自营，其次核对出版社官方旗舰店与图书出版社。无法确认店铺、同级多件商品时留给用户核对。\n- 改进当当详情区的延迟加载。京东支持新版商品参数、丛书、页数和内容简介，手动核对窗口可完成网站登录或验证。\n- “补书签”新增授权 XML 服务地址格式。可按 SS 或 DX 查询并核对返回书号、层级和页码。需自行提供匹配的服务，未内置超星直连接口。\n\n本机通过 1242 项检查。京东实页经人工验证，XML 直连使用本机测试服务。适用于 Apple 芯片 Mac，需 macOS 14 或以上版本。临时签名，未经 Apple 公证。\n\n[验证范围与服务格式](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/blob/v0.42.16/Docs/Validation-0.42.16.md)\n",
+      "assets": [
+        {
+          "name": "UVZReaderLab-0.42.16-macOS-arm64.dmg",
+          "bytes": 18511019,
+          "sha256": "5c405397abc22ee686afd9caab1031ffa483ad53e940089fa4a9261ea6178b06",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.16/UVZReaderLab-0.42.16-macOS-arm64.dmg"
+        },
+        {
+          "name": "UVZReaderLab-0.42.16-SHA256SUMS.txt",
+          "bytes": 299,
+          "sha256": "4e54d0654fb4747bc203b8fa3c4128ffd0fa6a43fad0cc22d7c1737b905e5020",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.16/UVZReaderLab-0.42.16-SHA256SUMS.txt"
+        },
+        {
+          "name": "UVZReaderLab-0.42.16-verification.json",
+          "bytes": 2689,
+          "sha256": "ab6b3e619e932ff2263db4a6ac5ecbf53d1cdd80a2ebc77279baadbc24b70436",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.16/UVZReaderLab-0.42.16-verification.json"
+        },
+        {
+          "name": "UVZReaderLab-0.42.16.zip",
+          "bytes": 30068385,
+          "sha256": "eac01b37c36bea29d402294751e290c2c6c3ab09be2346f9b498481b33d946e3",
+          "url": "https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases/download/v0.42.16/UVZReaderLab-0.42.16.zip"
+        }
+      ]
+    },
+    {
       "version": "0.42.15",
       "status": "original-release",
       "sourceCommit": "866cebba46e73820607bdef029f7f67959435f34",
