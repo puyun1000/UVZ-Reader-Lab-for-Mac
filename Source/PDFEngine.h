@@ -40,3 +40,8 @@ static inline int labPDFSave(void *document, const char *path) {
     int ok=FPDF_SaveAsCopy(document,&writer,2);
     return fclose(file)==0 && ok;
 }
+void *FPDF_CreateNewDocument(void);
+int FPDF_GetPageCount(void *);
+int FPDF_ImportPages(void *,void *,const char *,int);
+int FPDFText_CountChars(void *);
+int FPDFText_GetText(void *,int,int,unsigned short *);

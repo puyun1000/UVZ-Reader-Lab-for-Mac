@@ -14,7 +14,7 @@ struct ExportImage {
     let dpiX: Double,dpiY: Double
     let usedFallbackDPI: Bool
     var icc: Data? = nil
-    var fax=false,predictor=false
+    var fax=false,predictor=false,adaptive=false
     var pageSize: CGSize {
         let w = Double(width)*72/dpiX,h = Double(height)*72/dpiY
         return (5...8).contains(orientation) ? CGSize(width:h,height:w) : CGSize(width:w,height:h)
@@ -81,7 +81,7 @@ struct ExportImage {
         let capacity = packed.count
         let count = packed.withUnsafeMutableBytes { dst in pixels.withUnsafeBytes { src in exportDeflate(src.baseAddress!.assumingMemoryBound(to:UInt8.self),pixels.count,dst.baseAddress!.assumingMemoryBound(to:UInt8.self),capacity) } }
         guard count>0 else { throw ReaderFailure("无损图像压缩失败。") };packed.count = count
-        var fax=false,predictor=false
+        var fax=false,predictor=false,adaptive=false
         if optimize, pixels.count>=4096,pixels.count<=96*1024*1024 {
             if bits==1,let g4=group4(pixels,w,h),g4.count+96<packed.count {
                 packed=g4;fax=true
@@ -92,8 +92,17 @@ struct ExportImage {
                 compressRows(src.baseAddress!.assumingMemoryBound(to:UInt8.self),row,h,dst.baseAddress!.assumingMemoryBound(to:UInt8.self),limit)
             }}
             if size>0,size+112<limit {alternative.count=size;packed=alternative;fax=false;predictor=true}
+            let bound=packed.count
+            var candidate=Data(count:bound)
+            let length=candidate.withUnsafeMutableBytes {dst in pixels.withUnsafeBytes {src in
+                compressAdaptive(src.baseAddress!.assumingMemoryBound(to:UInt8.self),row,h,gray ? 1:3,
+                                 dst.baseAddress!.assumingMemoryBound(to:UInt8.self),bound)
+            }}
+            if length>0,length+(predictor ? 0:112)<bound {
+                candidate.count=length;packed=candidate;fax=false;predictor=true;adaptive=true
+            }
         }
-        return Self(bytes:packed,width:w,height:h,bits:bits,colors:gray ? 1 : 3,jpeg:false,orientation:orientation,dpiX:dpi(dx),dpiY:dpi(dy),usedFallbackDPI:missing,fax:fax,predictor:predictor)
+        return Self(bytes:packed,width:w,height:h,bits:bits,colors:gray ? 1 : 3,jpeg:false,orientation:orientation,dpiX:dpi(dx),dpiY:dpi(dy),usedFallbackDPI:missing,fax:fax,predictor:predictor,adaptive:adaptive)
     }
     private static func jpegICC(_ bytes: Data) -> Data? {
         var at = 2,parts: [Int:Data] = [:],total = 0
@@ -181,6 +190,8 @@ final class PDFExportWriter {
     }
 }
 
+@_silgen_name("lab_deflate_adaptive")
+private func compressAdaptive(_ input:UnsafePointer<UInt8>,_ stride:Int,_ height:Int,_ bpp:Int,_ output:UnsafeMutablePointer<UInt8>,_ capacity:Int)->Int
 @_silgen_name("lab_deflate_rows")
 private func compressRows(_ input:UnsafePointer<UInt8>,_ stride:Int,_ height:Int,_ output:UnsafeMutablePointer<UInt8>,_ capacity:Int)->Int
 
@@ -189,11 +200,11 @@ extension ExportImage {
         try make(data:book.exportData(at:index),image:book.exportImage(at:index),fallbackDPI:dpi,
                  imageIndex:book.exportImageIndex(index),sourceDPI:book.exportDPI(at:index),optimize:optimize)
     }
-    var codec:String {jpeg ? "JPEG 原样":fax ? "CCITT G4":predictor ? "Flate 行差分":"Flate"}
+    var codec:String {jpeg ? "JPEG 原样":fax ? "CCITT G4":adaptive ? "Flate 自适应":predictor ? "Flate 行差分":"Flate"}
     var filter:String {
         if jpeg {return "/DCTDecode"}
         if fax {return "/CCITTFaxDecode /DecodeParms << /K -1 /BlackIs1 true /Columns \(width) /Rows \(height) >>"}
-        return "/FlateDecode"+(predictor ? " /DecodeParms << /Predictor 12 /Columns \(width) /Colors \(colors) /BitsPerComponent \(bits) >>":"")
+        return "/FlateDecode"+(predictor ? " /DecodeParms << /Predictor \(adaptive ? 15:12) /Columns \(width) /Colors \(colors) /BitsPerComponent \(bits) >>":"")
     }
     // Only use the OS encoder's verified single-strip, MSB-first, black-zero
     // TIFF representation. Any other layout falls back to Flate.

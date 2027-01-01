@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import Vision
 
 struct InspectionTarget: Hashable, Codable {
@@ -189,8 +190,39 @@ enum PageInspection {
         }
         return result
     }
+    // Some PDFs expose a reversed number at the end of the text stream,
+    // with zero-sized character bounds. Use the visible page, never reverse by guess.
+    static func unpositionedFolio(_ page:PDFPage)->Bool {
+        let count=page.numberOfCharacters
+        guard count>0,page.characterBounds(at:count-1).isEmpty,
+              let text=page.string as NSString?,text.length==count else {return false}
+        var i=count
+        while i>0,i>count-12,[9,10,13,32].contains(Int(text.character(at:i-1))) {i-=1}
+        let end=i
+        while i>0,end-i<6,(48...57).contains(text.character(at:i-1)),page.characterBounds(at:i-1).isEmpty {i-=1}
+        return i<end && (i==0 || [10,13].contains(Int(text.character(at:i-1))))
+    }
+    // With missing glyph bounds accept only a number supported by a run
+    // of at least three consecutive, actually present labels (including it).
+    static func supportedTail(_ page:PDFPage)->Int? {
+        guard let doc=page.document else {return nil}
+        let index=doc.index(for:page)
+        guard index>=0,index<doc.pageCount else {return nil}
+        func read(_ j:Int)->Int? {
+            guard j>=0,j<doc.pageCount,let page=doc.page(at:j),unpositionedFolio(page),
+                  let label=page.string?.split(whereSeparator:{$0.isNewline}).last else {return nil}
+            return folio(String(label))
+        }
+        guard let n=read(index) else {return nil}
+        let left=read(index-1)==n-1,right=read(index+1)==n+1
+        return (left && right) || (left && read(index-2)==n-2) || (right && read(index+2)==n+2) ? n:nil
+    }
     static func printed(_ book:BookArchive,index:Int) throws ->Int? {
         if let page=try book.vectorPage(at:index) {
+            if unpositionedFolio(page) {
+                if let value=supportedTail(page) {return value}
+                return try printedImage(book.pageImage(at:index))
+            }
             let rect=page.bounds(for:.cropBox),height=rect.height*0.12
             var lines=[EvidenceLine]()
             for y in [rect.minY,rect.maxY-height] {
@@ -271,7 +303,7 @@ enum PageInspection {
             let flipped=String(String(footer).reversed().map{ $0=="6" ? Character("9"):($0=="9" ? Character("6"):$0) })
             if Int(flipped)==read {return footer}
         }
-        if let direct=read ?? footer ?? FolioVision.header(image) {return direct}
+        if let direct=read ?? footer ?? FolioVision.header(image) ?? FolioVision.header(image,bottom:true) {return direct}
         // Read both outer strips only if the normal running head and foot were inconclusive.
         var sideNumbers=Set<Int>()
         let sideWidth=image.width/12
@@ -285,7 +317,7 @@ enum PageInspection {
         }
         return sideNumbers.count==1 ? sideNumbers.first:nil
     }
-    private static func scanDocument(_ book:BookArchive,cancelled:()->Bool,progress:(Int,Int)->Void) -> [PageFinding] {
+    static func scanDocument(_ book:BookArchive,cancelled:()->Bool,progress:(Int,Int)->Void,readings:([Int?])->Void = {_ in}) -> [PageFinding] {
         var numbers=[Int?](),result=structural(book)
         for i in book.pages.indices {
             if cancelled() {return result}
@@ -297,6 +329,7 @@ enum PageInspection {
                 result.append(PageFinding(id:"unreadable:\(i)",text:"第 \(i+1) 页未能核对，\(error.localizedDescription)",page:i+1,suggestedGroup:nil,suggestedNumber:nil))
             }
         }
+        readings(numbers)
         progress(numbers.count,numbers.count)
         if CommandLine.arguments.contains("--readings") {
             result.append(PageFinding(id:"readings",text:numbers.map{$0.map(String.init) ?? "-"}.joined(separator:","),page:nil,suggestedGroup:nil,suggestedNumber:nil))

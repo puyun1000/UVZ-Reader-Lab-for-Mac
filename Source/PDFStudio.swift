@@ -47,6 +47,9 @@ struct StudioPage {
 enum StudioEngine {
     private static let serial=DispatchQueue(label:"ReaderLab.PDFium")
     private static let initialized:Void=FPDF_InitLibrary()
+    static func withEngine<T>(_ body:()throws->T)throws->T {
+        try serial.sync { _=initialized;return try body() }
+    }
     private static func process<T>(_ data:Data,_ body:(UnsafeMutableRawPointer)throws->T)throws->T {
         try serial.sync {
             _=initialized

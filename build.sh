@@ -27,6 +27,8 @@ LAB_SDK=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
   "$LAB_ROOT/Source/ReadingSurface.swift" "$LAB_ROOT/Source/ReaderUI.swift" "$LAB_ROOT/Source/AppLifecycle.swift" "$LAB_ROOT/Source/main.swift" \
   "$LAB_BUILD/ZipBridge.o" "$LAB_BUILD/PDGDecoder.o" "$LAB_BUILD/PDZContainer.o" -lz -lc++ -framework WebKit -framework AppKit -framework ImageIO -framework CryptoKit -framework PDFKit -framework VisionKit -framework Vision \
   -o "$LAB_STAGE_APP/Contents/MacOS/UVZReaderLab"
+/bin/cp "$LAB_ROOT/Tools/BookmarkBridge/"{DirectoryHost.cs,Files.json} "$LAB_STAGE_APP/Contents/Resources/"
+/bin/cp "$LAB_ROOT/Tools/BookmarkBridge/README.md" "$LAB_STAGE_APP/Contents/Resources/BookmarkBridge.md"
 /bin/cp "$LAB_ROOT/Assets/AppIcon.icns" "$LAB_STAGE_APP/Contents/Resources/AppIcon.icns"
 /bin/cp "$LAB_ROOT/Info.plist" "$LAB_STAGE_APP/Contents/Info.plist"
 /bin/cp "$LAB_ROOT/ThirdPartyNotices.txt" "$LAB_STAGE_APP/Contents/Resources/ThirdPartyNotices.txt"

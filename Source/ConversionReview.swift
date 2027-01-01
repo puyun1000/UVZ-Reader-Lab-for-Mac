@@ -48,8 +48,8 @@ struct ConversionReview: Codable {
             }
         }
         if !gaps.isEmpty {
-            if book.exportNeedsPDFContext || book.hasUnreadableContents {
-                blocked=true;findings.append("原生或混合 PDF、目录不全的图书请先在页面校对中核对。")
+            if book.hasUnreadableContents || book.loose?.localMapReason != nil || book.loose?.stalePageMap==true {
+                blocked=true;findings.append("文档受限、页码表失效或目录不全，已暂停补页。")
             }
             findings.append("正文断号："+gaps.prefix(30).map(\.display).joined(separator:"、")+"。断号也可能来自错编或分册。")
         }
@@ -59,6 +59,8 @@ struct ConversionReview: Codable {
         let book=try BookArchive(url:url)
         var review=Self(book)
         let native=url.pathExtension.lowercased()=="pdf" ? PDFDocument(url:url):nil
+        let mixed=book.exportNeedsPDFContext && native==nil
+        var segmentReadings=[Int?](repeating:nil,count:book.pages.count)
         for i in book.pages.indices {
             if cancelled(){throw ConversionCancelled()}
             do {
@@ -66,6 +68,9 @@ struct ConversionReview: Codable {
                     if book.exportNeedsPDFContext {
                         if let pdf=native {
                             guard pdf.page(at:i) != nil else {throw ReaderFailure("PDF 页面无法加载。")}
+                        } else if book.pages[i].pdfPage != nil {
+                            guard let page=try book.vectorPage(at:i) else {throw ReaderFailure("文本页无法读取。")}
+                            segmentReadings[i]=PageTypeRecognition.nativeFolio(page)
                         } else {_=try book.exportImage(at:i)}
                     } else {_=try ExportImage.page(book,i,dpi:300,optimize:false)}
                 }
@@ -76,6 +81,20 @@ struct ConversionReview: Codable {
             progress(i+1,book.pages.count)
         }
         if !review.damage.isEmpty {review.blocked=true}
+        if mixed {
+            // A segment start may encode the physical offset. Do not overwrite
+            // it when visible page numbers disagree with the archive.
+            let issues=PageInspection.discontinuities(segmentReadings)
+            for issue in issues {review.findings.append(issue.text)}
+            for gap in review.gaps {
+                let i=gap.beforeIndex
+                if let left=segmentReadings[i-1],let right=segmentReadings[i],
+                   right-left != gap.count+1 {
+                    review.blocked=true
+                    review.findings.append("断号两侧的印刷页码与分段文件名不符，须核对原页。")
+                }
+            }
+        }
         if !review.gaps.isEmpty || book.storesNativeInformation {
             // A second, independent check when a malformed DAT has no usable
             // title to match. A folio collision is only evidence for review.
@@ -95,7 +114,12 @@ struct ConversionReview: Codable {
                 }
                 if candidates.count>64 {review.findings.append("附属页页边只抽查了前 64 张。")}
             }
-            let notes=try PageInspection.scan(book,cancelled:cancelled)
+            let notes:[PageFinding]
+            if book.url.pathExtension.lowercased()=="pdf" {
+                var numbers=[Int?]()
+                notes=PageInspection.scanDocument(book,cancelled:cancelled,progress:progress){numbers=$0}
+                if !cancelled() {review.checkFolios(numbers,book:book,pdf:native)}
+            } else {notes=try PageInspection.scan(book,cancelled:cancelled)}
             var seen=Set(review.findings)
             for n in notes where seen.insert(n.text).inserted {review.findings.append(n.text)}
             for n in notes {
@@ -109,6 +133,46 @@ struct ConversionReview: Codable {
         guard try BatchNaming.fingerprint(url,cancelled:cancelled)==hash else {throw ReaderFailure("体检时来源有变化，请重试。")}
         review.signature=hash;review.scanned=true
         return review
+    }
+    // Printed numbers provide evidence only inside a single, locally continuous run.
+    mutating func checkFolios(_ digits:[Int?],book:BookArchive,pdf:PDFDocument?) {
+        guard digits.count==book.pages.count,let pdf else {blocked=true;return}
+        let observed=Set(digits.compactMap{$0})
+        if !book.usesPDGNumbering && digits.count>=4 {
+            for i in 2..<(digits.count-1) {
+                guard let left=digits[i-1],let right=digits[i],left>1,right>left+1,
+                      right<1_000_000,digits[i-2]==left-1,digits[i+1]==right+1 else {continue}
+                let gap=ConversionGap(first:left+1,last:right-1,beforeIndex:i)
+                guard gap.count<=50 else {blocked=true;findings.append("物理第 \(i+1) 页前读数跳变过大。");continue}
+                gaps.append(gap)
+                findings.append("印刷页码断号 \(gap.display) · 物理第 \(i)、\(i+1) 页之间，须核对原图。")
+            }
+        }
+        guard !gaps.isEmpty else {return}
+        if book.loose?.localMapReason != nil || book.loose?.stalePageMap==true || book.hasUnreadableContents || pdf.isEncrypted || !pdf.allowsDocumentAssembly || !pdf.allowsDocumentChanges {
+            blocked=true;findings.append("文档受限或目录、页码表不完整，暂停补页。")
+        }
+        guard gaps.reduce(0,{$0+$1.count})<=100 else {blocked=true;findings.append("累计断号超过 100 页。");return}
+        var claimed=Set<Int>()
+        let counts=Dictionary(grouping:digits.compactMap{$0},by:{$0}).mapValues(\.count)
+        for gap in gaps {
+            let i=gap.beforeIndex
+            let missing=Set(gap.first...gap.last)
+            if !claimed.isDisjoint(with:missing) || !observed.isDisjoint(with:missing) {
+                blocked=true;findings.append("断号 \(gap.display) 在其他页出现或跨卷重号，请先核对。")
+            }
+            claimed.formUnion(missing)
+            for (j,num) in [(i-1,gap.first-1),(i,gap.last+1)] {
+                if let seen=digits[j],seen != num || counts[seen,default:0]>1 {
+                    blocked=true;findings.append("物理第 \(j+1) 页读数与编码冲突或重号，请先核对。")
+                }
+                if let page=pdf.page(at:j) {
+                    let size=page.bounds(for:.cropBox).size
+                    let wide=page.rotation%180==0 ? size.width>size.height*1.12 : size.height>size.width*1.12
+                    if wide {blocked=true;findings.append("断号旁有横向宽页，先核对拉页或拼页。")}
+                }
+            }
+        }
     }
     func plan(_ requested:Set<Int>) throws ->[Int:[Int]] {
         guard !requested.isEmpty else {return [:]}
@@ -126,7 +190,7 @@ struct ConversionReview: Codable {
 
 enum ConversionCheck {
     // Compare the two native trees directly, including unlinked grouping nodes.
-    static func unchanged(_ before:PDFDocument,_ after:PDFDocument)throws {
+    static func unchanged(_ before:PDFDocument,_ after:PDFDocument,remap:[Int:Int]?=nil)throws {
         func target(_ node:PDFOutline,_ document:PDFDocument)->Int? {
             let dest=node.destination ?? (node.action as? PDFActionGoTo)?.destination
             return dest?.page.map {document.index(for:$0)}
@@ -136,8 +200,13 @@ enum ConversionCheck {
             guard depth<=128,n==(rhs?.numberOfChildren ?? 0) else {throw ReaderFailure("原有 PDF 目录层级或条数发生变化。")}
             for i in 0..<n {
                 guard let a=lhs?.child(at:i),let b=rhs?.child(at:i),
-                      a.label==b.label,target(a,before)==target(b,after) else {
+                      a.label==b.label,target(a,before).map({remap?[$0] ?? $0})==target(b,after) else {
                     throw ReaderFailure("原有 PDF 书签无法对应，未提交输出。")
+                }
+                if let x=a.destination ?? (a.action as? PDFActionGoTo)?.destination {
+                    guard let y=b.destination ?? (b.action as? PDFActionGoTo)?.destination,x.point==y.point,x.zoom==y.zoom else {
+                        throw ReaderFailure("PDF 书签的原页位置或缩放已变化，未提交。")
+                    }
                 }
                 try visit(a,b,depth+1)
             }

@@ -97,11 +97,25 @@ with tempfile.TemporaryDirectory() as tmp:
                          (tree.replace('2-1-1','2-2-1'),'断层'),('<!DOCTYPE doc>'+tree,'文档声明')]:
             http.xml=bad
             verify(bool(store('DX',dx,template+'{DX}',mapping,True)),'拒绝 XML '+name)
+        http.xml=tree.replace('Caption="正文" PageNumber="1"/>','Caption="正文" PageNumber="1">').replace('id="2-1"','id="38"').replace('Caption="同页" PageNumber="1"/>','Caption="同页" PageNumber="1">').replace('id="2-1-1"','id="39"').replace('</Catalog>','</Item></Item></Catalog>')
+        verify(store(path=template+'?ssid={SS}')==lookup,'原生嵌套节点与 SS 参数')
+        verify(store('DX',dx,template+'?dxNumber={DX}')==lookup,'DX 参数保留前导零与完整嵌套')
+        verify(http.paths[-2:]==['/tree/?ssid='+ss,'/tree/?dxNumber='+dx],'查询只含本次书号')
+        http.xml=tree
         sent=len(http.paths)
-        for address in ['{DX}','{SS}/{SS}','{SS}?a=1','{DX}/foo']:
+        for address in ['{DX}','{SS}/{SS}','{SS}?a=1','{DX}/foo','?ssid={DX}','?token=test&ssid={SS}','?ssid={SS}&ssid={SS}']:
             verify(bool(store(path=template+address,fail=True)),'拒绝地址或编号类型 '+address)
         verify(len(http.paths)==sent,'地址异常不发请求')
         http.shutdown()
+    source.write_text("第一章\t3\n第二章\t4\n第三章\t1")
+    linked=run('--review-number-directory',book,source)
+    verify(linked['auxiliary']==1 and linked['text'].endswith('att1') and linked['matched']==3,'附录第 1 页不与正文第 1 页混用')
+    source.write_text("第一章\t3\n\t第二章\t4\n第三章\tatt1")
+    linked=run('--review-number-directory',book,source)
+    verify(linked['levels']==1 and linked['matched']==3,'同册目标完整时按原目录重建层级')
+    source.write_text("第一章\t3\n\t第二章\t4\n第三章\t1\n第三章\t1")
+    linked=run('--review-number-directory',book,source)
+    verify(linked['levels']==0 and linked['auxiliary']==0,'相同标题不强行匹配')
     source.write_text("第一章\t3\n第二章\t4\n第三章\t@7")
     exact=run('--verify-bookmark-shift',book,source,'0')
     verify(exact['matched']==3 and '跳页逐项一致' in exact['summary'],'逐项比较题名、层级与物理跳页')

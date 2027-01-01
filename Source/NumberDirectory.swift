@@ -7,7 +7,7 @@ enum NumberDirectory {
         .appendingPathComponent("Library/Application Support/UVZ Reader Lab/BookmarkBridge",isDirectory:true)
     private static let bin = root.appendingPathComponent("Wine Stable.app/Contents/Resources/wine/bin")
     private static let folder = root.appendingPathComponent("prefix/drive_c/test")
-    static let missing = "按号查询需另配《自动解压合成PDF》5.3.2、Wine 和本机连接程序。请参阅帮助 6.3，也可直接导入原生目录。"
+    static let missing = "按号查询需另配《自动解压合成PDF》5.3.4、Wine 和本机连接程序。请参阅帮助 6.3，也可直接导入原生目录。"
     static func validate(_ kind:String,_ value:String) throws {
         guard (kind=="SS" && value.count==8 || kind=="DX" && (6...20).contains(value.count)),
               value.utf8.allSatisfy({ (48...57).contains($0) }) else {
@@ -55,9 +55,9 @@ enum NumberDirectory {
 
     static var installed: Bool {
         let fm=FileManager.default
-        return fm.isExecutableFile(atPath:bin.appendingPathComponent("wine").path)
+        return fm.isReadableFile(atPath:folder.appendingPathComponent("app534/自动解压合成PDF.exe").path) && fm.isExecutableFile(atPath:bin.appendingPathComponent("wine").path)
             && fm.isExecutableFile(atPath:"/usr/bin/sandbox-exec")
-            && fm.isReadableFile(atPath:folder.appendingPathComponent("app/DirectoryHost.exe").path)
+            && fm.isReadableFile(atPath:folder.appendingPathComponent("app534/DirectoryHost.exe").path)
     }
 
     // Dedicated prefix, no macOS home volume mapping, no inherited credentials.
@@ -101,19 +101,33 @@ enum NumberDirectory {
         guard try fm.contentsOfDirectory(atPath:folder.path)==["c:"],target("c:")=="../drive_c" else {throw bad}
     }
 
+    private static func process(_ args:[String],work:URL)->Process {
+        let fm=FileManager.default,prefix=root.appendingPathComponent("prefix"),drives=prefix.appendingPathComponent("dosdevices")
+        let home=root.appendingPathComponent("home").path,cache=root.appendingPathComponent("cache").path
+        let p=Process()
+        p.executableURL=URL(fileURLWithPath:"/usr/bin/sandbox-exec")
+        p.currentDirectoryURL=work
+        p.environment=["HOME":home,"CFFIXED_USER_HOME":home,"PATH":bin.path+":/usr/bin:/bin:/usr/sbin:/sbin",
+                       "TMPDIR":cache+"/","LANG":"zh_CN.UTF-8","LC_ALL":"zh_CN.UTF-8","USER":"test","LOGNAME":"test",
+                       "WINEPREFIX":prefix.path,"WINEDEBUG":"-all","WINEDLLOVERRIDES":"winemenubuilder.exe=d;mshtml=d;mscoree=n"]
+        let params=["DRIVES":drives.path,"ROOT":root.path,"HOME":home,"PREFIX":prefix.path,"CACHE":cache,"USERHOME":fm.homeDirectoryForCurrentUser.path,
+                    "PARENT":root.deletingLastPathComponent().path,"SUPPORT":root.deletingLastPathComponent().deletingLastPathComponent().path,
+                    "LIB":fm.homeDirectoryForCurrentUser.appendingPathComponent("Library").path]
+        p.arguments=params.flatMap { ["-D",$0.key+"="+$0.value] } + ["-p",profile,bin.appendingPathComponent("wine").path]+args
+        p.standardOutput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice;p.standardInput=FileHandle.nullDevice
+        return p
+    }
+
     static func fetch(_ kind:String,_ number:String) throws -> String {
         try validate(kind,number)
         guard installed else {throw ReaderFailure(missing)}
         let fm=FileManager.default
         let prefix=root.appendingPathComponent("prefix")
-        let original=try Data(contentsOf:folder.appendingPathComponent("app/自动解压合成PDF.exe"))
-        guard SHA256.hash(data:original).map({String(format:"%02x",$0)}).joined()=="97503c5142a2cdddf8d01beba853b27748b8fe5e99536bbd51868835e20ccda8" else {
-            throw ReaderFailure("原工具与已验证的 5.3.2 版本不同，已停止联动。")
-        }
         let lock=open(root.appendingPathComponent("lookup.lock").path,O_WRONLY|O_CREAT|O_NOFOLLOW,0o600)
         guard lock>=0 else {throw ReaderFailure(missing)}
         defer { close(lock) }
         guard flock(lock,LOCK_EX|LOCK_NB)==0 else {throw ReaderFailure("另一次按号查询尚未结束，请稍后再试。")}
+        try validateInstallation()
         let drives=prefix.appendingPathComponent("dosdevices")
         try prepareDrives(drives)
         let ticket=UUID().uuidString.replacingOccurrences(of:"-",with:"")
@@ -122,19 +136,7 @@ enum NumberDirectory {
             try? fm.removeItem(at:path)
             try? fm.removeItem(at:folder.appendingPathComponent(ticket+".tmp"))
         }
-        let home=root.appendingPathComponent("home").path,cache=root.appendingPathComponent("cache").path
-        let p=Process()
-        p.executableURL=URL(fileURLWithPath:"/usr/bin/sandbox-exec")
-        p.currentDirectoryURL=folder
-        p.environment=["HOME":home,"CFFIXED_USER_HOME":home,"PATH":bin.path+":/usr/bin:/bin:/usr/sbin:/sbin",
-                       "TMPDIR":cache+"/","LANG":"zh_CN.UTF-8","LC_ALL":"zh_CN.UTF-8","USER":"test","LOGNAME":"test",
-                       "WINEPREFIX":prefix.path,"WINEDEBUG":"-all","WINEDLLOVERRIDES":"winemenubuilder.exe=d;mshtml=d;mscoree=n"]
-        let params=["DRIVES":drives.path,"ROOT":root.path,"HOME":home,"PREFIX":prefix.path,"CACHE":cache,"USERHOME":fm.homeDirectoryForCurrentUser.path,
-                    "PARENT":root.deletingLastPathComponent().path,"SUPPORT":root.deletingLastPathComponent().deletingLastPathComponent().path,
-                    "LIB":fm.homeDirectoryForCurrentUser.appendingPathComponent("Library").path]
-        p.arguments=params.flatMap { ["-D",$0.key+"="+$0.value] } + ["-p",profile,bin.appendingPathComponent("wine").path,
-                        #"C:\test\app\DirectoryHost.exe"#,kind,number,ticket]
-        p.standardOutput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice;p.standardInput=FileHandle.nullDevice
+        let p=process([#"C:\test\app534\DirectoryHost.exe"#,kind,number,ticket],work:folder)
         try Task.checkCancellation()
         try p.run()
         let deadline=ProcessInfo.processInfo.systemUptime+60
@@ -154,5 +156,150 @@ enum NumberDirectory {
             throw ReaderFailure("未收到本次查询结果。请检查专用运行环境及原工具提示。")
         }
         return try parse(Data(contentsOf:path),ticket:ticket,kind:kind,number:number)
+    }
+}
+
+extension NumberDirectory {
+    private struct Versions:Decodable {
+        let current:[String:String],legacy:[String:String]
+        static func load()throws->Self {
+            guard let url=Bundle.main.url(forResource:"Files",withExtension:"json") else {throw ReaderFailure("缺少联动程序版本清单。")}
+            return try JSONDecoder().decode(Self.self,from:Data(contentsOf:url))
+        }
+    }
+    private static func hash(_ data:Data)->String {
+        SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
+    }
+    private static func regular(_ url:URL,under base:URL,expected:String?=nil)->Bool {
+        guard url.standardizedFileURL==url.resolvingSymlinksInPath().standardizedFileURL,
+              url.path.hasPrefix(base.path+"/"),
+              let attr=try? url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
+              attr.isRegularFile==true,(attr.fileSize ?? 0)>0,(attr.fileSize ?? Int.max)<=32*1024*1024 else {return false}
+        guard let expected else {return true}
+        return (try? Data(contentsOf:url,options:.mappedIfSafe)).map(hash)==expected
+    }
+    static func prerequisites() -> [String] {
+        var needs=[String]()
+        let fm=FileManager.default
+        if !fm.isExecutableFile(atPath:bin.appendingPathComponent("wine").path) {needs.append("专用 Wine Stable 运行环境")}
+        if !fm.isReadableFile(atPath:root.appendingPathComponent("prefix/drive_c/windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe").path) {needs.append("专用 64 位 Windows 环境与 .NET Framework 4.8")}
+        if !fm.isExecutableFile(atPath:"/usr/bin/sandbox-exec") {needs.append("系统隔离工具")}
+        return needs
+    }
+    static func validateInstallation(at location:URL?=nil)throws {
+        let app=location ?? folder.appendingPathComponent("app534")
+        guard prerequisites().isEmpty else {throw ReaderFailure(missing)}
+        let v=try Versions.load()
+        for (name,digest) in v.current {
+            guard regular(app.appendingPathComponent(name),under:app,expected:digest) else {
+                throw ReaderFailure("5.3.4 的 \(name) 缺失或校验不符，未运行。")
+            }
+        }
+        guard let source=Bundle.main.url(forResource:"DirectoryHost",withExtension:"cs"),
+              regular(app.appendingPathComponent("DirectoryHost.cs"),under:app,expected:hash(try Data(contentsOf:source))),
+              regular(app.appendingPathComponent("DirectoryHost.exe"),under:app),
+              regular(app.appendingPathComponent("DirectoryHost.exe.config"),under:app,expected:v.current["自动解压合成PDF.exe.config"]) else {throw ReaderFailure("请重新配置 5.3.4 连接程序。")}
+    }
+    static func install(_ zip:URL,rehearsal:Bool=false)throws {
+        guard prerequisites().isEmpty else {throw ReaderFailure(missing)}
+        let fm=FileManager.default
+        let v=try Versions.load()
+        guard (try zip.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=64*1024*1024,
+              let source=Bundle.main.url(forResource:"DirectoryHost",withExtension:"cs") else {throw ReaderFailure("请选择原版 5.3.4 ZIP。")}
+        let data=try Data(contentsOf:zip,options:.mappedIfSafe),entries=try BookArchive.readDirectory(data)
+        let lock=open(root.appendingPathComponent("lookup.lock").path,O_WRONLY|O_CREAT|O_NOFOLLOW,0o600)
+        guard lock>=0 else {throw ReaderFailure(missing)}
+        defer {close(lock)}
+        guard flock(lock,LOCK_EX|LOCK_NB)==0 else {throw ReaderFailure("已有联动任务，请稍后再试。")}
+        try prepareDrives(root.appendingPathComponent("prefix/dosdevices"))
+        let live=folder.appendingPathComponent("app534")
+        guard rehearsal || !fm.fileExists(atPath:live.path) else {
+            try validateInstallation()
+            return
+        }
+        let stage=folder.appendingPathComponent("setup-"+UUID().uuidString)
+        guard root.resolvingSymlinksInPath().path==root.path,folder.resolvingSymlinksInPath().path==folder.path else {throw ReaderFailure("专用目录不能指向其他位置。")}
+        try fm.createDirectory(at:stage,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer {try? fm.removeItem(at:stage)}
+        for (name,digest) in v.current {
+            let matches=entries.filter{$0.name==name || $0.name=="自动解压合成PDF/"+name}
+            guard matches.count==1,let item=matches.first,item.size<32*1024*1024 else {throw ReaderFailure("安装文件不是已验证的 5.3.4 版本。")}
+            let bytes=try BookArchive.read(item,from:data)
+            guard hash(bytes)==digest else {throw ReaderFailure("原程序组件校验不符，已停止。")}
+            let dest=stage.appendingPathComponent(name)
+            try fm.createDirectory(at:dest.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try bytes.write(to:dest)
+        }
+        try fm.copyItem(at:source,to:stage.appendingPathComponent("DirectoryHost.cs"))
+        try fm.copyItem(at:stage.appendingPathComponent("自动解压合成PDF.exe.config"),to:stage.appendingPathComponent("DirectoryHost.exe.config"))
+        let p=process([#"C:\windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"#,"/codepage:65001","/platform:x64","/r:System.Windows.Forms.dll","/r:System.Core.dll","/r:System.Drawing.dll","/out:DirectoryHost.exe","DirectoryHost.cs"],work:stage)
+        try p.run()
+        let deadline=ProcessInfo.processInfo.systemUptime+90
+        while p.isRunning {
+            if ProcessInfo.processInfo.systemUptime>deadline {p.terminate();throw ReaderFailure("编译连接程序超时。")}
+            Thread.sleep(forTimeInterval:0.1)
+        }
+        guard p.terminationStatus==0 else {throw ReaderFailure("连接程序未编译成功，请检查 .NET Framework 4.8。")}
+        try validateInstallation(at:stage)
+        if !rehearsal {try fm.moveItem(at:stage,to:live)}
+    }
+    // Only files from the known 5.3.2 installation are eligible. User
+    // preferences and unknown files are retained, even inside the old folder.
+    private static func retireOld(in old:URL,move:(URL)throws->Void = {try FileManager.default.trashItem(at:$0,resultingItemURL:nil)})throws->Int {
+        let fm=FileManager.default
+        guard fm.fileExists(atPath:old.path),old.resolvingSymlinksInPath().path==old.path else {return 0}
+        let legacy=try Versions.load().legacy
+        let marker="自动解压合成PDF.exe"
+        guard let digest=legacy[marker],regular(old.appendingPathComponent(marker),under:old,expected:digest) else {return 0}
+        var moved=0
+        for name in legacy.keys.sorted().filter({$0 != marker})+[marker] {
+            let url=old.appendingPathComponent(name)
+            guard regular(url,under:old,expected:legacy[name]) else {continue}
+            try move(url);moved+=1
+        }
+        return moved
+    }
+    // Test only on copies of recognized program files. Never read user settings.
+    static func rehearseUpgrade(_ zip:URL)throws->Int {
+        try install(zip,rehearsal:true)
+        let fm=FileManager.default,legacy=try Versions.load().legacy
+        let old=folder.appendingPathComponent("app")
+        let tmp=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try fm.createDirectory(at:tmp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer {try? fm.removeItem(at:tmp)}
+        var copied=0
+        for (name,digest) in legacy {
+            let src=old.appendingPathComponent(name),dest=tmp.appendingPathComponent(name)
+            guard regular(src,under:old,expected:digest) else {continue}
+            try fm.createDirectory(at:dest.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try fm.copyItem(at:src,to:dest);copied+=1
+        }
+        let keep=["softset.ini","private.txt","autoUpdate.exe"].map { tmp.appendingPathComponent($0) }
+        if fm.fileExists(atPath:keep[2].path) {copied-=1}
+        let data=Data("test".utf8)
+        for url in keep {try data.write(to:url,options:.atomic)}
+        let n=try retireOld(in:tmp) {try fm.moveItem(at:$0,to:tmp.appendingPathComponent(UUID().uuidString))}
+        guard n>0,n==copied,keep.allSatisfy({(try? Data(contentsOf:$0))==data}),
+              try retireOld(in:tmp,move:{_ in throw ReaderFailure("重复清理")})==0 else {throw ReaderFailure("升级演练失败。")}
+        return n
+    }
+    static func retireIfInstalled() {
+        let path=Bundle.main.bundleURL.standardizedFileURL.path
+        guard path.hasPrefix("/Applications/") || path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path+"/Applications/"),
+              installed,folder.appendingPathComponent("app").resolvingSymlinksInPath().path==folder.appendingPathComponent("app").path else {return}
+        DispatchQueue.global(qos:.utility).async {
+            let lock=open(root.appendingPathComponent("lookup.lock").path,O_WRONLY|O_CREAT|O_NOFOLLOW,0o600)
+            guard lock>=0 else {return}
+            defer {close(lock)}
+            guard flock(lock,LOCK_EX|LOCK_NB)==0 else {return}
+            do {
+                let old=folder.appendingPathComponent("app")
+                guard FileManager.default.fileExists(atPath:old.appendingPathComponent("自动解压合成PDF.exe").path) else {return}
+                try validateInstallation()
+                try prepareDrives(root.appendingPathComponent("prefix/dosdevices"))
+                _=try retireOld(in:old)
+            }
+            catch {NSLog("旧版联动组件暂未清理，请检查新版配置。")}
+        }
     }
 }

@@ -391,6 +391,9 @@ final class BookArchive {
     }
 
     private let vectorDocuments=NSCache<NSNumber,PDFDocument>()
+    // A PDFPage refers weakly to its document. NSCache can evict a just
+    // inserted segment at the count limit before the caller draws its first page.
+    private var activeVectorDocument:PDFDocument?
     func vectorPage(at index:Int) throws -> PDFPage? {
         guard pages.indices.contains(index) else {return nil}
         if let loose {return try loose.vectorPage(at:index)}
@@ -401,6 +404,7 @@ final class BookArchive {
         vectorDocuments.countLimit=8
         if let cached=vectorDocuments.object(forKey:key) {doc=cached}
         else {guard let parsed=PDFDocument(data:try pageData(at:index)) else{return nil};vectorDocuments.setObject(parsed,forKey:key);doc=parsed}
+        activeVectorDocument=doc
         return doc.page(at:number)
     }
     func pageImage(at index: Int, thumbnailLimit:Int? = nil) throws -> CGImage {

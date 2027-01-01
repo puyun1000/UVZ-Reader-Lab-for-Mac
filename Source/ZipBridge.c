@@ -98,3 +98,36 @@ long lab_deflate_rows(const uint8_t *input, size_t row, size_t height,
     free(data);
     return result==Z_OK ? (long)size : -1;
 }
+
+// Try a second reversible PNG filter sequence. Row tags are part of the stream.
+// The input is the exact same samples as for the original Flate candidate.
+long lab_deflate_adaptive(const uint8_t *src, size_t row, size_t height, size_t bpp,
+                          uint8_t *output, size_t capacity) {
+    if (!row || !height || !bpp || bpp > row || row >= SIZE_MAX/height) return -1;
+    size_t n=(row+1)*height;
+    uint8_t *data=malloc(n);
+    if (!data) return -1;
+    for (size_t y=0;y<height;y++) {
+        const uint8_t *p=src+y*row;
+        const uint8_t *up=y ? p-row : NULL;
+        uint8_t *dst=data+y*(row+1);
+        uint64_t costs[3]={0};
+        for (size_t x=0;x<row;x++) {
+            int a=x<bpp ? 0 : p[x-bpp], b=up ? up[x] : 0;
+            costs[0]+=abs((int8_t)p[x]);
+            costs[1]+=abs((int8_t)(p[x]-a));
+            costs[2]+=abs((int8_t)(p[x]-b));
+        }
+        int mode=costs[0]<=costs[1] ? 0:1;
+        if (costs[2]<costs[mode]) mode=2;
+        dst[0]=(uint8_t)mode;
+        for (size_t x=0;x<row;x++) {
+            unsigned prediction=mode==2 && up ? up[x] : mode==1 && x>=bpp ? p[x-bpp] : 0;
+            dst[x+1]=(uint8_t)(p[x]-prediction);
+        }
+    }
+    uLongf size=capacity;
+    int result=compress2(output,&size,data,n,Z_DEFAULT_COMPRESSION);
+    free(data);
+    return result==Z_OK ? (long)size : -1;
+}

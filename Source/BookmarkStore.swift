@@ -113,7 +113,14 @@ enum BookmarkStore {
         }
         if let server,let template=try Remote.xmlTemplate(server) {
             guard template.kind==kind else {throw ReaderFailure("查询编号类型与 XML 地址末尾的占位符不符。")}
-            let data=try await Remote().read(URLRequest(url:template.base.appendingPathComponent(number)),form:false)
+            var address=template.base.appendingPathComponent(number)
+            if let field=template.query {
+                guard var parts=URLComponents(url:template.base,resolvingAgainstBaseURL:false) else {throw ReaderFailure("目录服务地址无效。")}
+                parts.queryItems=[URLQueryItem(name:field,value:number)]
+                guard let u=parts.url else {throw ReaderFailure("目录服务地址无效。")}
+                address=u
+            }
+            let data=try await Remote().read(URLRequest(url:address),form:false)
             let result=try NativeDirectory.parseXML(data,expectedSS:target.isEmpty ? ss:target,
                                                    expectedDX:targetDX,onlineKind:kind)
             return Result(ss:result.ss,text:result.text)
@@ -181,15 +188,24 @@ enum BookmarkStore {
     final class Remote:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
         func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){completionHandler(nil)}
         // Explicit opt-in only. A placeholder is a complete final path segment,
-        // never part of a host, query, credentials or an existing service URL.
-        static func xmlTemplate(_ value:String)throws->(base:URL,kind:String)? {
+        // no credentials, extra parameters, or caller-supplied query values.
+        static func xmlTemplate(_ value:String)throws->(base:URL,kind:String,query:String?)? {
             guard value.contains("{") || value.contains("}") else {return nil}
+            for (kind,names) in [("SS",["ssid","ssNumber"]),("DX",["dxNumber","dxid"])] {
+                for name in names {
+                    let suffix="?"+name+"={"+kind+"}"
+                    guard value.hasSuffix(suffix) else {continue}
+                    let base=String(value.dropLast(suffix.count))
+                    guard !base.contains("{"),!base.contains("}") else {throw ReaderFailure("服务地址只可包含一个书号占位符。")}
+                    return (try validatedURL(base),kind,name)
+                }
+            }
             let base=String(value.dropLast(5))
             guard value.hasSuffix("/{SS}") || value.hasSuffix("/{DX}"),
                   !base.contains("{"),!base.contains("}"),!base.hasSuffix("/") else {
-                throw ReaderFailure("XML 服务地址须以 /{SS} 或 /{DX} 结尾。")
+                throw ReaderFailure("XML 服务须以 /{SS}、/{DX}、?ssid={SS} 或 ?dxNumber={DX} 结尾。")
             }
-            return (try validatedURL(base),value.hasSuffix("/{SS}") ? "SS":"DX")
+            return (try validatedURL(base),value.hasSuffix("/{SS}") ? "SS":"DX",nil)
         }
         static func configuration(_ value:String)throws->String {
             if try xmlTemplate(value) != nil {return value}

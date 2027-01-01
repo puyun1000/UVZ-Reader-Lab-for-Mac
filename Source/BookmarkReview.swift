@@ -297,3 +297,64 @@ struct VolumeReview {
         text=output;details=notes;corrected=fixes;outside=removed.count;structural=diffs
     }
 }
+
+/// Explicit review action. Only a complete, ordered set of anchors can supply
+/// levels. An ambiguous or repeated title never picks a target by position.
+struct BookmarkReconciliation {
+    let text:String
+    let levels:Int
+    let auxiliary:Int
+    let samples:[String]
+    init(_ input:String,book:BookArchive,base:Int) throws {
+        guard input.utf8.count<=2_097_152 else {throw ReaderFailure("目录超过 2 MB。")}
+        let map=PageAddressing(book,base:base)
+        let raw=input.components(separatedBy:.newlines).filter{!$0.trimmingCharacters(in:.whitespaces).isEmpty}
+        guard !raw.isEmpty,raw.count<=10000 else {throw ReaderFailure("请先载入目录，最多支持一万条。")}
+        struct Entry {let title:String,number:String,key:String,level:Int}
+        func key(_ title:String)->String {
+            let s=BookmarkReview.key(title)
+            return s.applyingTransform(StringTransform("Traditional-Simplified"),reverse:false) ?? s
+        }
+        let rows=try raw.map { s -> Entry in
+            let indent=s.prefix(while:{$0=="\t"}).count
+            let fields=s.dropFirst(indent).components(separatedBy:"\t")
+            guard fields.count<=2,indent<=32,!fields[0].isEmpty else {throw ReaderFailure("标题或分隔符有误，请先校对。")}
+            return Entry(title:fields[0],number:fields.count==2 ? fields[1]:"",key:key(fields[0]),level:indent)
+        }
+        let chapters=book.chapters
+        let byTitle=Dictionary(grouping:chapters.indices,by:{key(chapters[$0].title)})
+        let frequencies=Dictionary(grouping:rows,by:\.key)
+        let opening=BookmarkReview.prefacePage(raw,map:map)
+        var tokens=rows.map(\.number),resolved=[Int](),examples=[String](),changed=0
+        for (i,row) in rows.enumerated() {
+            let token=row.number
+            guard let n=Int(token),n>0,token.allSatisfy(\.isNumber),book.usesPDGNumbering else {continue}
+            var candidate:Int?
+            if let ids=byTitle[row.key],ids.count==1,frequencies[row.key]?.count==1 {
+                let index=chapters[ids[0]].pageIndex
+                if book.pages.indices.contains(index),book.pages[index].number==n {candidate=index+1}
+            } else if i==0,byTitle[row.key]==nil {candidate=opening}
+            guard let page=candidate,book.pages[page-1].key.group != 5 else {continue}
+            let explicit=map.token(page)
+            guard !explicit.hasPrefix("@"),(try? map.resolve(explicit))==page else {continue}
+            tokens[i]=explicit;changed+=1
+            if examples.count<5 {examples.append("第 \(i+1) 条 · \(row.title.prefix(23))　\(token) → \(explicit)（物理第 \(page) 页）")}
+        }
+        for token in tokens {resolved.append(token.isEmpty ? -1:((try? map.resolve(token)).map{$0-1} ?? -2))}
+        // Repeated headings are safe only if the full ordered targets disambiguate them.
+        let links=Set(rows.indices.map { rows[$0].key+"#"+String(resolved[$0]) })
+        let useTree=links.count==rows.count && chapters.count==rows.count && !book.hasUnreadableContents && rows.indices.allSatisfy { i in
+            let row=rows[i]
+            return !row.key.isEmpty && key(chapters[i].title)==row.key && chapters[i].unresolvedDAT==nil &&
+                resolved[i] == chapters[i].pageIndex && resolved[i] >= -1
+        }
+        var adjusted=0
+        let draft=rows.enumerated().map { i,row -> String in
+            let indent=useTree ? chapters[i].level:row.level
+            if indent != row.level {adjusted+=1}
+            return String(repeating:"\t",count:indent)+row.title+(tokens[i].isEmpty ? "":"\t"+tokens[i])
+        }.joined(separator:"\n")
+        if changed+adjusted>0 { _=try BookmarkReview(draft,book:book,base:base) }
+        text=draft;levels=adjusted;auxiliary=changed;samples=examples
+    }
+}

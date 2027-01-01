@@ -80,6 +80,7 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
     private var depth=0
     private var ids=Set<String>()
     private var parents=[String]()
+    private var openNodes=[(depth:Int,id:String,level:Int)]()
     private var identity=Identity()
     private var identityFailure:Error?
 
@@ -199,13 +200,19 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
             invalid=true;parser.abortParsing();return
         }
         let path=key.components(separatedBy:"-")
-        let level=path.count-1
+        // Some catalogs express hierarchy through XML containment. A flat
+        // record must still specify the complete chain of preceding IDs.
+        let nested=openNodes.last
+        let level=path.count==1 ? (nested.map{$0.level+1} ?? 0) : path.count-1
         guard level<=32,level<=parents.count,!path.contains(""),
-              level==0 || path.dropLast().joined(separator:"-")==parents[level-1] else {
+              nested==nil || nested!.level+1==level,
+              path.count==1 || path.dropLast().joined(separator:"-")==parents[level-1],
+              nested==nil || parents[level-1]==nested!.id else {
             invalid=true;parser.abortParsing();return
         }
         parents.removeLast(parents.count-level)
         parents.append(key)
+        openNodes.append((depth,key,level))
         // A zero without a page type is a section heading.
         let type=fields["PageType"].map{Int($0) ?? -1} ?? (n==0 ? 0:6)
         guard let line=try? Self.format(title,level:level,page:n,type:type) else {
@@ -213,7 +220,10 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
         }
         lines.append(line)
     }
-    func parser(_ parser:XMLParser,didEndElement elementName:String,namespaceURI:String?,qualifiedName:String?) {depth-=1}
+    func parser(_ parser:XMLParser,didEndElement elementName:String,namespaceURI:String?,qualifiedName:String?) {
+        if openNodes.last?.depth==depth {openNodes.removeLast()}
+        depth-=1
+    }
 }
 
 extension CatalogPage {

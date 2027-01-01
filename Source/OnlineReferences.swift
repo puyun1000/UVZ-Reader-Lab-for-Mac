@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import AppKit
 
 /// Converts the five-field bookmark record format (title | path | page | reserved | page type)
@@ -86,7 +87,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         reviewLabel.font = .systemFont(ofSize:12);reviewLabel.textColor = .secondaryLabelColor
         let checks=NSStackView(views:[button("重新校验",#selector(refreshReview)),probeButton,volumeButton,NSView(),CenteredTextField(labelWithString:"正文偏移"),offsetBox,moveButton,restoreButton])
         checks.spacing=8;checks.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let referenceRow=NSStackView(views:[chapterButton,explanation,NSView()])
+        let referenceRow=NSStackView(views:[chapterButton,button("核对层级与附页…",#selector(reconcile)),explanation,NSView()])
         let root=NSStackView(views:[controls,referenceRow,scroll,baseRow,checks,reviewLabel,status,credit,bottom]);root.orientation = .vertical;root.distribution = .fill;root.alignment = .leading;root.spacing=12;root.translatesAutoresizingMaskIntoConstraints=false;let host=NSView();window.contentView=host;host.addSubview(root)
         for v in [controls,referenceRow,scroll,baseRow,checks,reviewLabel,status,bottom] {v.widthAnchor.constraint(equalTo:root.widthAnchor).isActive=true;if v !== scroll {v.setContentHuggingPriority(.required,for:.vertical)}}
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:20),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-20),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16)])
@@ -148,7 +149,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         @objc func refresh() {
             clearFeedback()
             let form=source.selectedSegment==2
-            panel.informativeText=form ? "仅向 wbfan.site 提交一次 SS 号，计入网站额度。DX 优先使用本册双号或对照表。缺少对应关系时，可在浙图读秀或移动图书馆核号。":"普通服务仅发送 SS。授权 XML 服务请在地址末尾写 /{SS} 或 /{DX}，仅发送对应编号。DX 查询需返回同册双号。"
+            panel.informativeText=form ? "仅向 wbfan.site 提交一次 SS 号，计入网站额度。DX 优先使用本册双号或对照表。缺少对应关系时，可在浙图读秀或移动图书馆核号。":"普通服务仅发送 SS。授权 XML 地址支持 /{SS}、/{DX}、?ssid={SS}、?dxNumber={DX}，仅发送对应编号。DX 查询需返回同册双号。"
             file.isHidden=source.selectedSegment != 0;server.isHidden=source.selectedSegment != 1
             file.title=db?.lastPathComponent ?? "选择 SQLite 书签库…";file.toolTip=db?.path
             mapping.title=map?.lastPathComponent ?? "选择 SS、DX 对照表…";mapping.toolTip=map?.path
@@ -464,6 +465,23 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let start=book.usesPDGNumbering || base.stringValue.isEmpty ? 1:firstBodyPage ?? 0
         return try BookmarkReview(text.string,book:book,base:start)
     }
+    @objc func reconcile() {
+        guard task==nil,let book=sourceBook else {return}
+        do {
+            let result=try BookmarkReconciliation(text.string,book:book,base:firstBodyPage ?? 1)
+            guard result.levels+result.auxiliary>0 else {
+                status.stringValue="没有足够证据调整。重名、分册及缺失的目录项请逐项核对。"
+                return
+            }
+            let alert=NSAlert()
+            alert.messageText="建议修正 \(result.levels) 处层级、\(result.auxiliary) 个附属页目标"
+            alert.informativeText=(result.samples+["仅当整份目录逐条同名同页且无重名时才沿用本书层级。只调整预览，可还原。"]).joined(separator:"\n")
+            alert.addButton(withTitle:"应用到预览");alert.addButton(withTitle:"取消")
+            guard alert.runModal() == .alertFirstButtonReturn else {return}
+            unshifted=text.string;text.string=result.text;restoreButton.isEnabled=true;refreshReview()
+            status.stringValue="已核对层级与附页。请确认后再添加到编辑器。"
+        } catch {status.stringValue=error.localizedDescription}
+    }
     @objc func refreshReview() {
         guard sourceBook != nil else {return}
         offsetBox.stringValue=""
@@ -524,6 +542,40 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         numberField.placeholderString=choice.selectedSegment==0 ? "8 位 SS 号":"DX 号，保留前导零"
         numberField.stringValue=choice.selectedSegment==0 ? ssid.stringValue:knownDX
     }
+    private func configureBridge() {
+        let needs=NumberDirectory.prerequisites()
+        let info=NSAlert()
+        info.messageText="本机联动 · 自动解压合成PDF 5.3.4"
+        let ready=needs.isEmpty && (try? NumberDirectory.validateInstallation()) != nil
+        if !needs.isEmpty {
+            info.informativeText="尚需配置\n"+needs.joined(separator:"\n")+"\n\n仅联动原工具需要上述环境。可改用按号取书签中的 WBFan 或授权服务。"
+        } else if ready {
+            info.informativeText="原程序和连接程序均已就绪。使用“原工具联网…”时才会传入所选 SS 或 DX 号。"
+        } else {
+            info.informativeText="已找到专用运行环境。选择你获准使用的原版 5.3.4 ZIP。应用会在本机核对各组件并编译连接程序，保留原压缩包。"
+        }
+        let canInstall=needs.isEmpty && !ready
+        info.addButton(withTitle:canInstall ? "选择原版 ZIP…":"好")
+        info.addButton(withTitle:"查看配置说明")
+        if canInstall {info.addButton(withTitle:"取消")}
+        let action=info.runModal()
+        if action == .alertSecondButtonReturn,let file=Bundle.main.url(forResource:"BookmarkBridge",withExtension:"md") {
+            NSWorkspace.shared.open(file);return
+        }
+        guard action == .alertFirstButtonReturn,canInstall else {return}
+        let open=NSOpenPanel();open.allowedContentTypes=[.zip];open.allowsMultipleSelection=false
+        guard open.runModal() == .OK,let zip=open.url else {return}
+        status.stringValue="正在本机验证和配置 5.3.4…"
+        task=Task { @MainActor [weak self] in
+            guard let self else {return}
+            defer {finish()}
+            do {
+                try await Task.detached {try NumberDirectory.install(zip)}.value
+                NumberDirectory.retireIfInstalled()
+                status.stringValue="5.3.4 已就绪，请选择原工具联网。"
+            } catch {status.stringValue=error.localizedDescription}
+        }
+    }
     @objc private func lookupNumber() {
         guard task==nil else{return}
         defer {numberField.removeFromSuperview()}
@@ -542,16 +594,18 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         alert.addButton(withTitle:saved==nil ? "选择书库并查找…":"查本机书库")
         alert.addButton(withTitle:"取消")
         alert.addButton(withTitle:"原工具联网…")
+        alert.addButton(withTitle:"配置联动…")
         if saved != nil {alert.addButton(withTitle:"更换书库…")}
         let response=alert.runModal()
         guard response != .alertSecondButtonReturn,response.rawValue>=1000 else{return}
+        if response.rawValue==1003 {configureBridge();return}
         let kind=choice.selectedSegment==0 ? "SS":"DX"
         let value=numberField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         do {try NumberDirectory.validate(kind,value)} catch {status.stringValue=error.localizedDescription;return}
         if response == .alertThirdButtonReturn {
-            guard NumberDirectory.installed else {status.stringValue=NumberDirectory.missing;return}
+            guard NumberDirectory.installed else {configureBridge();return}
             let consent=NSAlert()
-            consent.messageText="用《自动解压合成PDF》5.3.2 查询书签"
+            consent.messageText="用《自动解压合成PDF》5.3.4 查询书签"
             consent.informativeText="将启动本机 Windows 工具。Reader Lab 仅传入所选书号，不发送图书或账号。原工具会访问第三方服务，部分通信使用明文 HTTP。请确认有权使用并核对册次。"
             consent.addButton(withTitle:"启动并查询");consent.addButton(withTitle:"取消")
             if consent.runModal() == .alertFirstButtonReturn {requestNumber(kind,value)}

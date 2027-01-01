@@ -85,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ChineseMenus.install();AppIdentity.installIcon(); buildMenus(); launched = true
-        if smokeOutput==nil {CatalogBrowser.prepareProfile()}
+        if smokeOutput==nil {CatalogBrowser.prepareProfile();NumberDirectory.retireIfInstalled()}
         let inputs = initialURL.map { [$0] } ?? pendingURLs
         if !inputs.isEmpty { inputs.forEach { openURL($0) } }
         else if smokeOutput == nil {

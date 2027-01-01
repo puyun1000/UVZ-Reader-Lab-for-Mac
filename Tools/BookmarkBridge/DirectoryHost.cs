@@ -1,4 +1,4 @@
-// A one-query, x64 Windows Forms host. Only operates the visible 5.3.2
+// A one-query, x64 Windows Forms host. Only operates the visible 5.3.4
 // bookmark form. No service implementation, session or binary is included.
 using System;
 using System.IO;
@@ -39,7 +39,7 @@ class DirectoryHost {
         foreach (Form f in Application.OpenForms.Cast<Form>().ToArray()) {
             if (!f.Visible) continue;
             if (f.Text == "公告") { f.Close(); return; }
-            if (f.Text == "自动解压合成PDF V5.3.2") main = f;
+            if (f.Text == "自动解压合成PDF V5.3.4") main = f;
         }
         if (main == null || !main.Visible || !main.Enabled) return;
         if (!sent) {

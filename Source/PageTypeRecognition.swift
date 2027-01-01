@@ -43,6 +43,7 @@ struct PageTypeRecognition {
     /// Read only the narrow printed folio margins. Running titles may contain
     /// numerals; require consecutive supporting reads before using a value.
     static func nativeFolio(_ page:PDFPage)->Int? {
+        if PageInspection.unpositionedFolio(page) {return PageInspection.supportedTail(page)}
         let r=page.bounds(for:.cropBox),h=r.height*0.09
         guard h>0 else {return nil}
         let bands=[CGRect(x:r.minX,y:r.minY,width:r.width,height:h),CGRect(x:r.minX,y:r.maxY-h,width:r.width,height:h)]

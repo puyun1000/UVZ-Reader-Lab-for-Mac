@@ -438,7 +438,7 @@ enum NativePDFOutline {
 extension NativePDFOutline {
     /// Replace the page tree incrementally. Keep original page references for
     /// destinations and materialize inherited properties before changing parents.
-    static func arrange(_ order:[Int],inserts:[Int:(CGSize,String)],map:String,source:URL,target:URL) throws {
+    static func arrange(_ order:[Int],inserts:[Int:(CGSize,String)],map:String,source:URL,target:URL,originalLabels:[String]?=nil) throws {
         let pdf=try Source(source),root=try ref(pdf.trailer["Root"])
         var catalog=try dict(pdf.object(root).value)
         let pages=try pdf.pageReferences(catalog),parent=try ref(catalog["Pages"])
@@ -450,7 +450,7 @@ extension NativePDFOutline {
             out.append(Data(">>".utf8));return out
         }
         var info = try pdf.informationFields()
-        info[LooseBook.mapKey]=Data("(\(map))".utf8)
+        if !map.isEmpty {info[LooseBook.mapKey]=Data("(\(map))".utf8)}
         try revision.append(next,0,serialize(info));next+=1
         if !order.elementsEqual(pages.indices) {
             var kids=[String]()
@@ -483,7 +483,12 @@ extension NativePDFOutline {
             branch["Count"]=Data(String(kids.count).utf8)
             try revision.append(parent.number,parent.generation,serialize(branch))
         }
-        if catalog["PageLabels"] != nil || map != "5,1,\(order.count)" {
+        if let labels=originalLabels {
+            guard labels.count==order.count else {throw failure("保留页标签时数量不符")}
+            let rules=labels.enumerated().map { "\($0.offset) << /P \("<FEFF"+$0.element.utf16.map {String(format:"%04X",$0)}.joined()+">") >>" }
+            catalog["PageLabels"]=Data(("<< /Nums [ "+rules.joined(separator:" ")+"] >>").utf8)
+            try revision.append(root.number,root.generation,serialize(catalog))
+        } else if !map.isEmpty && (catalog["PageLabels"] != nil || map != "5,1,\(order.count)") {
             var position=0,runs=[String]()
             for run in map.split(separator:";") {
                 let parts=run.split(separator:",").compactMap{Int($0)}

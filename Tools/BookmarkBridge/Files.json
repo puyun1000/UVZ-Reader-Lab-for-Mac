@@ -1,0 +1,35 @@
+{
+  "current": {
+    "7z.dll": "ca8ab5aeef734f24a3c58bf10b3f0152c2ea1329b02d2730448693df563b4c6a",
+    "7z64.dll": "73578f14d50f747efa82527a503f1ad542f9db170e2901eddb54d6bce93fc00e",
+    "BouncyCastle.Cryptography.dll": "aec227154fc549739ff5a07920723641f773ce65d05dca70b215183c93e9641d",
+    "CSJ2K.dll": "24262e199eacc8013bd92af3b666cb66d4d0f37ba8aacd824eb0e5e802fa3213",
+    "ICSharpCode.SharpZipLib.dll": "40b3d590f95191f3e33e5d00e534fa40f823d9b1bb2a9afe05f139c4e0a3af8d",
+    "PdgCntEditor/PdgCntEditor.exe": "f9a901a46e30d21e9e06077e3ae600574016e52824b34b318e4282cc695a9802",
+    "SevenZipSharp.dll": "4452d3029c678b93ee40fa31a9de1caa8481d6755ad282d7e67739795e02294c",
+    "SunnyUI.Common.dll": "8d67f182f44b4d9b8519663c31c5d574c4c57467559b70a73ececeb77246c697",
+    "SunnyUI.dll": "0402de8695a93513f545353d07982812c384c654570635a3cdf5ef3b3b626fd0",
+    "autoUpdate.exe": "8c6081ff6569f28a5d060245644897d134e43413b224c1e47aaef4f7d759f97e",
+    "itextsharp.dll": "2b7d6afcff85f529b968bfecd8a1f35612281b913c9b450469331edd2051c109",
+    "自动解压合成PDF.exe": "8b42c6416b29a42239baedbb387c8bd963970a169d33d41519e751d437c26c01",
+    "自动解压合成PDF.exe.config": "38e9a84052644c9f94ad944ce0ac10424745abba5df58463eb529f9db4cd0fca"
+  },
+  "legacy": {
+    "7z.dll": "ca8ab5aeef734f24a3c58bf10b3f0152c2ea1329b02d2730448693df563b4c6a",
+    "7z64.dll": "73578f14d50f747efa82527a503f1ad542f9db170e2901eddb54d6bce93fc00e",
+    "BouncyCastle.Cryptography.dll": "aec227154fc549739ff5a07920723641f773ce65d05dca70b215183c93e9641d",
+    "CSJ2K.dll": "24262e199eacc8013bd92af3b666cb66d4d0f37ba8aacd824eb0e5e802fa3213",
+    "DirectoryHost.exe": "b6516c53b8b9519c6866b2b1310d60015f0cecb4f5aa479732fa893a43e2558e",
+    "DirectoryHost.exe.config": "38e9a84052644c9f94ad944ce0ac10424745abba5df58463eb529f9db4cd0fca",
+    "ICSharpCode.SharpZipLib.dll": "40b3d590f95191f3e33e5d00e534fa40f823d9b1bb2a9afe05f139c4e0a3af8d",
+    "PdgCntEditor/PdgCntEditor.exe": "f9a901a46e30d21e9e06077e3ae600574016e52824b34b318e4282cc695a9802",
+    "SevenZipSharp.dll": "4452d3029c678b93ee40fa31a9de1caa8481d6755ad282d7e67739795e02294c",
+    "SunnyUI.Common.dll": "8d67f182f44b4d9b8519663c31c5d574c4c57467559b70a73ececeb77246c697",
+    "SunnyUI.dll": "0402de8695a93513f545353d07982812c384c654570635a3cdf5ef3b3b626fd0",
+    "autoUpdate.exe": "8c6081ff6569f28a5d060245644897d134e43413b224c1e47aaef4f7d759f97e",
+    "itextsharp.dll": "2b7d6afcff85f529b968bfecd8a1f35612281b913c9b450469331edd2051c109",
+    "zksqxx.dll": "64966a92498ef722084df665d26405ee0f8c1a3fcee9c2dfe996ee0ffbec1a16",
+    "自动解压合成PDF.exe": "97503c5142a2cdddf8d01beba853b27748b8fe5e99536bbd51868835e20ccda8",
+    "自动解压合成PDF.exe.config": "38e9a84052644c9f94ad944ce0ac10424745abba5df58463eb529f9db4cd0fca"
+  }
+}

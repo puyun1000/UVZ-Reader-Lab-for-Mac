@@ -83,7 +83,7 @@ def main():
   for page in writer.pages:page.mediabox.lower_left=(10,20);page.mediabox.upper_right=(330,500);page.rotate(90)
   writer.write(adjusted);wrapped=root/'rotated-pdg.zip';archive(wrapped,{'000001.pdg':adjusted.read_bytes()})
   adjusted_out=root/'rotated-pdg.pdf';run(wrapped,adjusted_out);pdf=PdfReader(adjusted_out)
-  assert tuple(float(v) for v in pdf.pages[0].mediabox[2:])==(480,320)
+  assert tuple(float(v) for v in pdf.pages[0].mediabox)==(10,20,330,500) and pdf.pages[0].rotation==90
   render=shutil.which('pdftoppm');assert render,'PDF rendering test dependency missing'
   for doc,prefix in [(adjusted,'before-rotation'),(adjusted_out,'after-rotation')]:
    subprocess.run([render,'-f','1','-singlefile','-r','72','-png',str(doc),str(root/prefix)],check=True,capture_output=True)

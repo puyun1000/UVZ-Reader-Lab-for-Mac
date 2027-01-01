@@ -480,17 +480,22 @@ extension ConversionWindow {
         let text=NSTextView(frame:scroll.bounds);text.isEditable=false;text.isVerticallyResizable=true
         text.textContainer?.widthTracksTextView=true;text.string=details(job);scroll.documentView=text
         let field=CenteredTextField(string:job.confirmed.sorted().map(String.init).joined(separator:","))
+        let fill=NSButton(title:"填入候选",target:nil,action:nil)
+        fill.toolTip="将体检发现的全部断号填入下方核对框，确认前仍可修改。"
+        let fillAction=GapFillAction(field:field,gaps:job.review?.gaps ?? [])
+        fill.target=fillAction;fill.action = #selector(GapFillAction.fill)
         field.placeholderString="已确认缺失的正文页号"
         let content=NSView(frame:NSRect(x:0,y:0,width:510,height:canFill ? 245:205))
         if canFill {
-            scroll.frame.origin.y=40;field.frame=NSRect(x:0,y:0,width:510,height:28)
+            scroll.frame.origin.y=40;field.frame=NSRect(x:0,y:0,width:400,height:28)
+            fill.frame=NSRect(x:405,y:0,width:105,height:28);content.addSubview(fill)
             content.addSubview(field);alert.window.initialFirstResponder=field
         }
         content.addSubview(scroll);alert.accessoryView=content
         alert.addButton(withTitle:canFill ? "取消":"关闭")
         if canFill {alert.addButton(withTitle:"确认页号")}
         alert.addButton(withTitle:"打开原书核对")
-        let response=alert.runModal()
+        let response=withExtendedLifetime(fillAction){alert.runModal()}
         if response == (canFill ? .alertThirdButtonReturn:.alertSecondButtonReturn) {onOpen?(job.source);return}
         guard canFill,response == .alertSecondButtonReturn,let review=job.review else {return}
         do {
@@ -498,5 +503,14 @@ extension ConversionWindow {
             _=try review.plan(requested)
             job.confirmed=requested;optionsChanged()
         } catch {NativeDialog.alert(NSAlert(error:error),on:window)}
+    }
+}
+
+private final class GapFillAction:NSObject {
+    let field:NSTextField,gaps:[ConversionGap]
+    init(field:NSTextField,gaps:[ConversionGap]) {self.field=field;self.gaps=gaps}
+    @objc func fill() {
+        field.stringValue=gaps.map(\.display).joined(separator:",")
+        field.selectText(nil)
     }
 }

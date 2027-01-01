@@ -199,6 +199,53 @@ if args.count==7 && args[1]=="--verify-bookmark-store" {
     }
     NSApp.run()
 }
+if args.count==3 && args[1]=="--check-bookmark-upgrade" {
+    do {try emit(["retiredCopies":NumberDirectory.rehearseUpgrade(URL(fileURLWithPath:args[2]))]);exit(0)}
+    catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
+if args.count==4 && args[1]=="--verify-vector-export" {
+    do {
+        let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+        guard let result=PDFDocument(url:URL(fileURLWithPath:args[3])),result.pageCount==book.pages.count else {throw ReaderFailure("页数不符")}
+        var total=0,geometry=0,strings=0,pixels=0
+        func render(_ page:PDFPage)throws ->Data {
+            let frame=page.bounds(for:.cropBox)
+            guard frame.width>0,frame.height>0,frame.width<=4096,frame.height<=4096,
+                  let ctx=CGContext(data:nil,width:Int(ceil(frame.width)),height:Int(ceil(frame.height)),bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else {throw ReaderFailure("页面尺寸异常")}
+            ctx.setFillColor(CGColor.white);ctx.fill(CGRect(x:0,y:0,width:ctx.width,height:ctx.height))
+            page.draw(with:.cropBox,to:ctx)
+            guard let data=ctx.data else {throw ReaderFailure("无法读取图像")}
+            return Data(bytes:data,count:ctx.height*ctx.bytesPerRow)
+        }
+        for i in book.pages.indices {
+            try autoreleasepool {
+                guard let a=try book.vectorPage(at:i),let b=result.page(at:i) else {return}
+                guard let owner=a.document,b.document != nil else {throw ReaderFailure("页对象已失去所属文档")}
+                defer {withExtendedLifetime(owner) {}}
+                total+=1
+                if a.rotation != b.rotation || a.bounds(for:.mediaBox) != b.bounds(for:.mediaBox) || a.bounds(for:.cropBox) != b.bounds(for:.cropBox) {geometry+=1}
+                if a.string != b.string {strings+=1}
+                if try render(a) != render(b) {pixels+=1}
+            }
+        }
+        try emit(["vectorPages":total,"geometry":geometry,"text":strings,"pixels":pixels])
+        exit(total>0 && geometry+strings+pixels==0 ? 0:1)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
+if args.count==2 && args[1]=="--check-bookmark-bridge" {
+    do {try NumberDirectory.validateInstallation();print("5.3.4 OK");exit(0)}
+    catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
+if args.count==4 && args[1]=="--review-number-directory" {
+    do {
+        let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
+        let raw=try String(contentsOfFile:args[3],encoding:.utf8)
+        let result=try BookmarkReconciliation(raw,book:book,base:1)
+        let check=try BookmarkReview(result.text,book:book)
+        try emit(["levels":result.levels,"auxiliary":result.auxiliary,"matched":check.orderedMatches,"text":result.text])
+        exit(0)
+    } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
 if args.count==5 && args[1]=="--verify-bookmark-shift" {
     do {
         let book=try BookArchive(url:URL(fileURLWithPath:args[2]))
