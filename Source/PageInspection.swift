@@ -46,7 +46,7 @@ enum PageInspection {
         guard let raw = try? book.contentsData(), let text = try? BookArchive.contentsText(raw, pages: book.pages) else { return [] }
         let map = PageAddressing(book)
         return text.components(separatedBy:.newlines).compactMap { line in
-            let fields = line.components(separatedBy:"|")
+            let fields = BookArchive.directoryFields(line,editable:true)
             guard fields.count >= 5, let number = Int(fields[2].trimmingCharacters(in:.whitespaces)), let type = Int(fields[4].trimmingCharacters(in:.whitespaces)), (1...PageKey.prefixes.count).contains(type), number > 0 else { return nil }
             let token = PageAddressing.prefixes[type-1]+String(number)
             guard (try? map.resolve(token)) == nil else { return nil }
@@ -327,6 +327,45 @@ enum PageInspection {
             catch {
                 numbers.append(nil)
                 result.append(PageFinding(id:"unreadable:\(i)",text:"第 \(i+1) 页未能核对，\(error.localizedDescription)",page:i+1,suggestedGroup:nil,suggestedNumber:nil))
+            }
+        }
+        // Only reinforce an independent reading when at least three printed
+        // numbers advance together. An unreadable leaf never becomes a guess.
+        if numbers.count>=3,!cancelled() {
+            let initial=numbers
+            func eligible(_ i:Int)->Bool {
+                book.pages.indices.contains(i) && !book.pages[i].key.isSupplement &&
+                (!book.usesPDGNumbering || book.pages[i].key.group==5)
+            }
+            var candidates=[Set<Int>](repeating:[],count:numbers.count)
+            var separate=candidates
+            for i in numbers.indices where eligible(i) {
+                if cancelled() {return result}
+                if let n=initial[i] {
+                    candidates[i].insert(n)
+                    if i>=2,i+2<initial.count,(-2...2).allSatisfy({initial[i+$0]==n+$0}) {continue}
+                }
+                let extra:Set<Int>=autoreleasepool {
+                    guard let page=try? book.pageImage(at:i,thumbnailLimit:2200) else {return []}
+                    return FolioVision.isolatedNumbers(page)
+                }
+                separate[i]=extra; candidates[i].formUnion(extra)
+            }
+            for i in numbers.indices where eligible(i) {
+                let supported=candidates[i].filter { n in
+                    func present(_ d:Int)->Bool {candidates.indices.contains(i+d) && candidates[i+d].contains(n+d)}
+                    let l=present(-1),r=present(1)
+                    return (l && r) || (l && present(-2)) || (r && present(2))
+                }
+                if supported.count==1 {numbers[i]=supported.first}
+                else if supported.count>1 {
+                    let consistent=supported.filter { n in
+                        func observed(_ d:Int)->Bool {separate.indices.contains(i+d) && separate[i+d].contains(n+d)}
+                        return observed(0) && ((observed(-1) && observed(1)) ||
+                            (observed(-1) && observed(-2)) || (observed(1) && observed(2)))
+                    }
+                    if consistent.count==1 {numbers[i]=consistent.first}
+                }
             }
         }
         readings(numbers)

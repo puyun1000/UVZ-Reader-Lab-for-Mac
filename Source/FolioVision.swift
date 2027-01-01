@@ -32,6 +32,7 @@ enum FolioVision {
             for y in y0...y1 {for x in x0...x1 where p[y*w+x]<218 {
                 let xx=7.5+Float(2*x-x0-x1)*scale/2,yy=7.5+Float(2*y-y0-y1)*scale/2
                 let ix=Int(xx),iy=Int(yy),dx=xx-Float(ix),dy=yy-Float(iy)
+                guard ix>=0,ix<15,iy>=0,iy<15 else {continue}
                 let i=iy*16+ix,v=Float(255-p[y*w+x])
                 vector[i]+=v*(1-dx)*(1-dy);vector[i+1]+=v*dx*(1-dy)
                 vector[i+16]+=v*(1-dx)*dy;vector[i+17]+=v*dx*dy
@@ -144,6 +145,52 @@ enum FolioVision {
             if result.count==k,score>=minimum,score+0.035>(best?.1 ?? 0) {best=(result,score)}
         }
         return best
+    }
+    // Isolate the outer number from the running head, including small pale
+    // scans. Do not supply an expected number to the recognition request.
+    static func isolatedNumbers(_ image:CGImage)->Set<Int> {
+        let w=image.width,h=image.height,band=h/8
+        guard w>=300,band>=45 else {return []}
+        var samples=[CGImage]()
+        for y in [0,h-band] {
+            guard let strip=image.cropping(to:CGRect(x:0,y:y,width:w,height:band)),
+                  let p=Plane(strip,limit:CGFloat(w)) else {continue}
+            let rows=TextRecognition.runs(p.rows(0..<p.w,0..<p.h,cut:198),threshold:max(2,p.w/900),gap:1)
+            for row in (y==0 ? rows:Array(rows.reversed())).prefix(5) {
+                guard row.count>=max(6,w/130),row.count<w/20 else {continue}
+                let groups=TextRecognition.runs(p.cols(0..<p.w,row,cut:198),threshold:max(1,row.count/13),gap:max(2,row.count*2/5)).filter{$0.count>row.count/5}
+                guard groups.count<10 else {continue}
+                for (j,g) in groups.enumerated() {
+                    let left=j==0 && g.upperBound<w*30/100
+                    let right=j==groups.count-1 && g.lowerBound>w*70/100
+                    let center=groups.count==1 && g.lowerBound>w/3 && g.upperBound<w*2/3
+                    guard (left || right || center),g.count<=row.count*4,g.lowerBound>w/100,g.upperBound<w-w/100 else {continue}
+                    let pad=max(1,row.count/7)
+                    let r=CGRect(x:g.lowerBound-pad,y:row.lowerBound-pad,width:g.count+2*pad,height:row.count+2*pad)
+                    if let sample=strip.cropping(to:r) {samples.append(sample)}
+                }
+                if samples.count>=8 {break}
+            }
+        }
+        guard !samples.isEmpty else {return []}
+        let height=96*samples.count
+        guard let ctx=CGContext(data:nil,width:384,height:height,bitsPerComponent:8,bytesPerRow:384,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0) else {return []}
+        ctx.setFillColor(gray:1,alpha:1);ctx.fill(CGRect(x:0,y:0,width:384,height:height))
+        ctx.interpolationQuality = .high
+        for (j,img) in samples.enumerated() {
+            let width=min(330,68*img.width/img.height)
+            ctx.draw(img,in:CGRect(x:(384-width)/2,y:96*j+14,width:width,height:68))
+        }
+        if let buf=ctx.data?.assumingMemoryBound(to:UInt8.self) {
+            for j in 0..<(384*height) {buf[j]=UInt8(clamping:(Int(buf[j])-86)*2)}
+        }
+        guard let chart=ctx.makeImage(),let observations=try? TextRecognition.request(chart,options:.init(language:"en-US",layout:"horizontal"),correction:false) else {return []}
+        return Set(observations.compactMap { item -> Int? in
+            let value=item.text.trimmingCharacters(in:CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"|｜:：·•")))
+            guard item.confidence>=0.85,value.count<=4,value.utf8.allSatisfy({(48...57).contains($0)}),
+                  let n=Int(value),n>0,n<10000 else {return nil}
+            return n
+        })
     }
     static func footer(_ image:CGImage)->Int? {
         let width=image.width,h=image.height

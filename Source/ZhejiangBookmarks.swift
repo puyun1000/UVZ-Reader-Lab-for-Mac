@@ -79,6 +79,10 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
     private var invalid=false
     private var depth=0
     private var ids=Set<String>()
+    private var gradeOnly:Bool?
+    private var hasGrade:Bool?
+    private var nonzeroInsertions=0
+    private var gradeParents=[String]()
     private var parents=[String]()
     private var openNodes=[(depth:Int,id:String,level:Int)]()
     private var identity=Identity()
@@ -132,7 +136,7 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
             guard !rows.isEmpty,rows.count<=10000 else {throw ReaderFailure("电子目录为空或超过一万条。")}
             var previous = -1
             return try rows.map { line -> String in
-                let fields=line.components(separatedBy:"|")
+                let fields=BookArchive.directoryFields(line,editable:true)
                 guard fields.count>=5,let n=Int(fields[2]),let t=Int(fields[4]),fields[1].count%2==0,
                       !fields[1].isEmpty,fields[1].count<=66 else {throw ReaderFailure("电子目录中存在不完整的五段记录。")}
                 let level=fields[1].count/2-1
@@ -149,7 +153,7 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
     // Online XML must identify the requested edition in the response itself.
     // A manually chosen file can still be reviewed when it has no identifiers.
     static func parseXML(_ bytes:Data, expectedSS:String, expectedDX:String,
-                         onlineKind:String?=nil) throws -> (text:String,ss:String) {
+                         onlineKind:String?=nil) throws -> (text:String,ss:String,insertions:Int) {
         guard bytes.count<=2_097_152 else {throw ReaderFailure("目录超过 2 MB，请先核对来源。")}
         guard let source=BookArchive.legacyText(bytes),!source.localizedCaseInsensitiveContains("<!DOCTYPE"),
               !source.localizedCaseInsensitiveContains("<!ENTITY") else {throw ReaderFailure("无法读取该目录 XML 的编码或文档声明。")}
@@ -174,11 +178,11 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
                 throw ReaderFailure("XML 服务未返回可核实的同册 DX 号。")
             }
         }
-        return (reader.lines.joined(separator:"\n"),reader.identity.ss)
+        return (reader.lines.joined(separator:"\n"),reader.identity.ss,reader.nonzeroInsertions)
     }
 
     static func format(_ raw:String,level:Int,page:Int,type:Int)throws->String {
-        let title=raw.components(separatedBy:.controlCharacters).joined(separator:" ").trimmingCharacters(in:.whitespaces)
+        let title=raw.replacingOccurrences(of:"|",with:"｜").components(separatedBy:.controlCharacters).joined(separator:" ").trimmingCharacters(in:.whitespaces)
         guard !title.isEmpty,title.count<=1000,(0...32).contains(level),(0...99999).contains(page),
               (type==0 && page==0) || (1...PageKey.prefixes.count).contains(type) else {
             throw ReaderFailure("目录标题、页号或类型超出支持范围。")
@@ -195,15 +199,45 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
             identityFailure=error;invalid=true;parser.abortParsing();return
         }
         guard fields["Caption"] != nil || fields["PageNumber"] != nil else {return}
-        guard let title=fields["Caption"],let n=Int(fields["PageNumber"] ?? ""),
-              let key=fields["id"] ?? fields["ID"],!key.isEmpty,ids.insert(key).inserted else {
+        guard let title=fields["Caption"],let n=Int(fields["PageNumber"] ?? "") else {
+            invalid=true;parser.abortParsing();return
+        }
+        // Grade is a path of 2-character components in compatible DAT-style
+        // exports. Do not infer a level or a page offset from an unverified InsertPage.
+        let identifier=fields["id"] ?? fields["ID"]
+        let grade=fields["Grade"] ?? fields["grade"]
+        if let raw=fields["InsertPage"] ?? fields["insertpage"],!raw.isEmpty,Int(raw) != 0 {
+            nonzeroInsertions+=1
+        }
+        let useGrade=identifier==nil
+        guard hasGrade==nil || hasGrade==(grade != nil) else {invalid=true;parser.abortParsing();return}
+        hasGrade=grade != nil
+        guard gradeOnly==nil || gradeOnly==useGrade else {invalid=true;parser.abortParsing();return}
+        gradeOnly=useGrade
+        var gradeDepth:Int?
+        if let grade {
+            let g=Array(grade.utf8)
+            guard (2...66).contains(g.count),g.count%2==0,
+                  g.allSatisfy({(48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)}) else {
+                invalid=true;parser.abortParsing();return
+            }
+            let d=g.count/2-1
+            guard d<=gradeParents.count,d==0 || String(grade.dropLast(2))==gradeParents[d-1] else {
+                invalid=true;parser.abortParsing();return
+            }
+            gradeParents.removeLast(gradeParents.count-d);gradeParents.append(grade)
+            gradeDepth=d
+        }
+        guard let key=identifier ?? grade,!key.isEmpty,ids.insert(key).inserted else {
             invalid=true;parser.abortParsing();return
         }
         let path=key.components(separatedBy:"-")
         // Some catalogs express hierarchy through XML containment. A flat
         // record must still specify the complete chain of preceding IDs.
         let nested=openNodes.last
-        let level=path.count==1 ? (nested.map{$0.level+1} ?? 0) : path.count-1
+        let derived=path.count==1 ? (nested.map{$0.level+1} ?? 0) : path.count-1
+        let level=gradeDepth ?? derived
+        guard (nested==nil && path.count==1) || derived==level else {invalid=true;parser.abortParsing();return}
         guard level<=32,level<=parents.count,!path.contains(""),
               nested==nil || nested!.level+1==level,
               path.count==1 || path.dropLast().joined(separator:"-")==parents[level-1],

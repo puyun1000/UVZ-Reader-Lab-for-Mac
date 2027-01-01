@@ -242,7 +242,7 @@ if args.count==4 && args[1]=="--review-number-directory" {
         let raw=try String(contentsOfFile:args[3],encoding:.utf8)
         let result=try BookmarkReconciliation(raw,book:book,base:1)
         let check=try BookmarkReview(result.text,book:book)
-        try emit(["levels":result.levels,"auxiliary":result.auxiliary,"matched":check.orderedMatches,"text":result.text])
+        try emit(["levels":result.levels,"auxiliary":result.auxiliary,"offsets":result.offsets,"sections":result.sections,"matched":check.orderedMatches,"text":result.text])
         exit(0)
     } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
 }

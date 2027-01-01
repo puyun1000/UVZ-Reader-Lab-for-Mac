@@ -7,8 +7,8 @@ import CoreFoundation
 enum BookmarkStore {
     static let limit = 2_097_152
     struct Result {
-        let ss:String, text:String,remaining:Int?
-        init(ss:String,text:String,remaining:Int?=nil){self.ss=ss;self.text=text;self.remaining=remaining}
+        let ss:String, text:String,remaining:Int?,insertions:Int
+        init(ss:String,text:String,remaining:Int?=nil,insertions:Int=0){self.insertions=insertions;self.ss=ss;self.text=text;self.remaining=remaining}
     }
     static func decode(_ data:Data, ss:String, dx:String="") throws ->String {
         let malformed=ReaderFailure("书签库未返回有效的 c、p 目录记录，未导入。")
@@ -123,7 +123,7 @@ enum BookmarkStore {
             let data=try await Remote().read(URLRequest(url:address),form:false)
             let result=try NativeDirectory.parseXML(data,expectedSS:target.isEmpty ? ss:target,
                                                    expectedDX:targetDX,onlineKind:kind)
-            return Result(ss:result.ss,text:result.text)
+            return Result(ss:result.ss,text:result.text,insertions:result.insertions)
         }
         guard let server,!target.isEmpty else {throw ReaderFailure("在线服务需要 SS 号。请先指定 DX 对照表，或核实本册的两个书号。")}
         let data=try await Remote().fetch(server,ss:target)

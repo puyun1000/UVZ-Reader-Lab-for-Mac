@@ -7,7 +7,7 @@ enum OnlineReferenceClient {
     static func directoryText(_ input:String)->String {
         let lines=input.replacingOccurrences(of:"\u{feff}",with:"").components(separatedBy:.newlines)
         let converted=lines.map {line -> String in
-            let parts=line.components(separatedBy:"|")
+            let parts=BookArchive.directoryFields(line,editable:true)
             guard parts.count>=5,let type=Int(parts[4]),(0...PageKey.prefixes.count).contains(type),let number=Int(parts[2]) else{return line}
             let path=parts[1],level=max(0,path.count/2-1)
             if type == 0,number == 0 {return String(repeating:"\t",count:min(32,level))+parts[0]}
@@ -87,7 +87,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         reviewLabel.font = .systemFont(ofSize:12);reviewLabel.textColor = .secondaryLabelColor
         let checks=NSStackView(views:[button("重新校验",#selector(refreshReview)),probeButton,volumeButton,NSView(),CenteredTextField(labelWithString:"正文偏移"),offsetBox,moveButton,restoreButton])
         checks.spacing=8;checks.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let referenceRow=NSStackView(views:[chapterButton,button("核对层级与附页…",#selector(reconcile)),explanation,NSView()])
+        let referenceRow=NSStackView(views:[chapterButton,button("核对层级与页码…",#selector(reconcile)),explanation,NSView()])
         let root=NSStackView(views:[controls,referenceRow,scroll,baseRow,checks,reviewLabel,status,credit,bottom]);root.orientation = .vertical;root.distribution = .fill;root.alignment = .leading;root.spacing=12;root.translatesAutoresizingMaskIntoConstraints=false;let host=NSView();window.contentView=host;host.addSubview(root)
         for v in [controls,referenceRow,scroll,baseRow,checks,reviewLabel,status,bottom] {v.widthAnchor.constraint(equalTo:root.widthAnchor).isActive=true;if v !== scroll {v.setContentHuggingPriority(.required,for:.vertical)}}
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:20),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-20),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16)])
@@ -282,6 +282,12 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                 let source=form ? "WBFan":(db==nil ? "在线书签库":"本机书签库")
                 let count=result.text.split(separator:"\n").count
                 let quota=result.remaining.map{" · 今日剩余 \($0) 次"} ?? ""
+                if result.insertions>0 {
+                    let warning=NSAlert()
+                    warning.messageText="有 \(result.insertions) 项的 InsertPage 需要核对"
+                    warning.informativeText="已按明确的页面类型和页号预览，未用该字段推算偏移或层级。请检查插页附近的跳转。"
+                    warning.runModal()
+                }
                 status.stringValue=source+" · SS "+result.ss+" · \(count) 条"+quota+"。请核对册次、层级与附属页。"
             } catch is CancellationError {
                 if !closed {status.stringValue="已取消核号或查询。"}
@@ -469,17 +475,17 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         guard task==nil,let book=sourceBook else {return}
         do {
             let result=try BookmarkReconciliation(text.string,book:book,base:firstBodyPage ?? 1)
-            guard result.levels+result.auxiliary>0 else {
+            guard result.levels+result.auxiliary+result.offsets>0 else {
                 status.stringValue="没有足够证据调整。重名、分册及缺失的目录项请逐项核对。"
                 return
             }
             let alert=NSAlert()
-            alert.messageText="建议修正 \(result.levels) 处层级、\(result.auxiliary) 个附属页目标"
-            alert.informativeText=(result.samples+["仅当整份目录逐条同名同页且无重名时才沿用本书层级。只调整预览，可还原。"]).joined(separator:"\n")
+            alert.messageText="建议修正 \(result.levels) 处层级、\(result.auxiliary) 个附页及 \(result.offsets) 个正文目标"
+            alert.informativeText=(result.samples+["正文按段核对，每段至少三个不同页的同名目标支持同一偏移。仅全表按顺序同名同页且目标可区分时沿用原层级。只调整预览，可还原。"]).joined(separator:"\n")
             alert.addButton(withTitle:"应用到预览");alert.addButton(withTitle:"取消")
             guard alert.runModal() == .alertFirstButtonReturn else {return}
             unshifted=text.string;text.string=result.text;restoreButton.isEnabled=true;refreshReview()
-            status.stringValue="已核对层级与附页。请确认后再添加到编辑器。"
+            status.stringValue="已核对层级、附页与正文偏移。请确认后再添加到编辑器。"
         } catch {status.stringValue=error.localizedDescription}
     }
     @objc func refreshReview() {

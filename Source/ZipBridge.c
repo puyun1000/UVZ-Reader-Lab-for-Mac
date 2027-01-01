@@ -131,3 +131,31 @@ long lab_deflate_adaptive(const uint8_t *src, size_t row, size_t height, size_t 
     free(data);
     return result==Z_OK ? (long)size : -1;
 }
+
+// Keep the standard stream if the extra trials cannot beat its size.
+// For multi-bit scans Paeth predicts across strokes in both directions.
+long lab_deflate_dense(const uint8_t *src, size_t row, size_t height, size_t bpp,
+                       uint8_t *dst, size_t capacity) {
+    if (!src || !dst || !row || !height || row>=SIZE_MAX/height || bpp>row) return -1;
+    uLongf out=capacity;
+    if (!bpp) {
+        return compress2(dst,&out,src,row*height,Z_BEST_COMPRESSION)==Z_OK ? (long)out : -1;
+    }
+    size_t length=(row+1)*height;
+    uint8_t *buffer=malloc(length);
+    if (!buffer) return -1;
+    for (size_t y=0;y<height;y++) {
+        const uint8_t *r=src+y*row,*up=y ? r-row:NULL;
+        uint8_t *encoded=buffer+y*(row+1);
+        encoded[0]=4;
+        for (size_t x=0;x<row;x++) {
+            int a=x>=bpp ? r[x-bpp]:0, b=up ? up[x]:0, c=up && x>=bpp ? up[x-bpp]:0;
+            int pa=abs(b-c),pb=abs(a-c),pc=abs(a+b-2*c);
+            int prediction=pa<=pb && pa<=pc ? a : pb<=pc ? b : c;
+            encoded[x+1]=(uint8_t)(r[x]-prediction);
+        }
+    }
+    int status=compress2(dst,&out,buffer,length,Z_DEFAULT_COMPRESSION);
+    free(buffer);
+    return status==Z_OK ? (long)out : -1;
+}

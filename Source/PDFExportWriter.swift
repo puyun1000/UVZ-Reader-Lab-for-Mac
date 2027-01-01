@@ -5,6 +5,9 @@ import PDFKit
 @_silgen_name("lab_deflate_bound") private func exportDeflateBound(_ count: Int) -> Int
 @_silgen_name("lab_deflate_zlib") private func exportDeflate(_ input: UnsafePointer<UInt8>,_ count: Int,_ output: UnsafeMutablePointer<UInt8>,_ capacity: Int) -> Int
 
+@_silgen_name("lab_deflate_dense")
+private func denseDeflate(_ input:UnsafePointer<UInt8>,_ stride:Int,_ height:Int,_ channels:Int,_ output:UnsafeMutablePointer<UInt8>,_ capacity:Int)->Int
+
 struct ExportImage {
     let bytes: Data
     let width: Int, height: Int, bits: Int
@@ -100,6 +103,18 @@ struct ExportImage {
             }}
             if length>0,length+(predictor ? 0:112)<bound {
                 candidate.count=length;packed=candidate;fax=false;predictor=true;adaptive=true
+            }
+            // A strong raw trial is useful for packed bitonal data. Paeth
+            // is an additional reversible PNG filter for 8-bit samples.
+            for channels in (bits==1 ? [0] : [0,gray ? 1:3]) {
+                let maximum=packed.count
+                var trial=Data(count:maximum)
+                let actual=trial.withUnsafeMutableBytes { dst in pixels.withUnsafeBytes { src in
+                    denseDeflate(src.baseAddress!.assumingMemoryBound(to:UInt8.self),row,h,channels,
+                                 dst.baseAddress!.assumingMemoryBound(to:UInt8.self),maximum)
+                }}
+                guard actual>0,actual+(channels>0 && !predictor ? 112:0)<maximum else {continue}
+                trial.count=actual;packed=trial;fax=false;predictor=channels>0;adaptive=predictor
             }
         }
         return Self(bytes:packed,width:w,height:h,bits:bits,colors:gray ? 1 : 3,jpeg:false,orientation:orientation,dpiX:dpi(dx),dpiY:dpi(dy),usedFallbackDPI:missing,fax:fax,predictor:predictor,adaptive:adaptive)

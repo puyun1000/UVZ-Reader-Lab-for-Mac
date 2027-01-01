@@ -469,6 +469,17 @@ final class BookArchive {
         return String(data: bytes, encoding: String.Encoding(rawValue: encoding))
     }
 
+    // DAT titles sometimes contain ASCII bars. Read the four structural
+    // columns from the right, preserving the original tail for page remaps.
+    static func directoryFields(_ line:String,editable:Bool=false)->[String] {
+        let fields=line.components(separatedBy:"|")
+        guard fields.count>5,let end=fields.lastIndex(where:{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}),end>4 else {return fields}
+        let path=fields[end-3].trimmingCharacters(in:.whitespaces)
+        guard !path.isEmpty,path.count<=128,path.utf8.allSatisfy({(48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)}),
+              fields[(end-2)...end].allSatisfy({Int($0.trimmingCharacters(in:.whitespacesAndNewlines)) != nil}) else {return fields}
+        return [fields.prefix(end-3).joined(separator:editable ? "｜":"|")]+Array(fields[(end-3)...])
+    }
+
     static func parseContents(_ raw: Data, pages: [BookPage], retainUnmatched: Bool = true) throws -> ([BookChapter], String?, Bool) {
         let text = try contentsText(raw, pages: pages)
         var pageIndices: [DATPageTarget: [Int]] = [:]
@@ -478,7 +489,7 @@ final class BookArchive {
         }
         var result: [BookChapter] = [], ignored = 0, unresolved = 0
         for line in text.components(separatedBy: .newlines) where !line.trimmingCharacters(in: .whitespaces).isEmpty {
-            let fields = line.components(separatedBy: "|")
+            let fields = Self.directoryFields(line,editable:true)
             guard fields.count >= 5,
                   let number = Int(fields[2].trimmingCharacters(in: .whitespaces)),
                   let type = Int(fields[4].trimmingCharacters(in: .whitespaces)),
@@ -521,7 +532,7 @@ final class BookArchive {
             .replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
         var changed = false
         for i in rows.indices where !rows[i].trimmingCharacters(in: .whitespaces).isEmpty {
-            var fields = rows[i].components(separatedBy: "|")
+            var fields = Self.directoryFields(rows[i])
             guard fields.count >= 5, let type = Int(fields[4].trimmingCharacters(in: .whitespaces)),
                   let number = Int(fields[2].trimmingCharacters(in: .whitespaces)) else { return nil }
             guard type == 8 else { continue }
@@ -1152,7 +1163,7 @@ extension BookArchive {
         var changed = text != original
         let lines = text.components(separatedBy:"\n").map { line -> String in
             let cr = line.hasSuffix("\r"), value = cr ? String(line.dropLast()) : line
-            var fields = value.components(separatedBy:"|")
+            var fields = Self.directoryFields(value)
             guard fields.count >= 5, let number = Int(fields[2].trimmingCharacters(in:.whitespaces)), let type = Int(fields[4].trimmingCharacters(in:.whitespaces)), type > 0,
                   let key = firstKeys["\(type-1):\(number)"], key.group != type-1 || key.number != number else { return line }
             fields[2] = String(key.number); fields[4] = String(key.group+1); changed = true

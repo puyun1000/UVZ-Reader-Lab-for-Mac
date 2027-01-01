@@ -58,6 +58,12 @@ struct BookmarkReview {
             guard level<=prior+1,level<=32,!title.isEmpty,!title.contains("|"),fields.count<=2 else {throw ReaderFailure("第 \(i+1) 行的标题、层级或分隔符有误。")}
             prior=level
             guard fields.count==2 else {
+                if count<=book.chapters.count {
+                    let row=book.chapters[count-1]
+                    if row.pageIndex<0,row.unresolvedDAT==nil,row.level==level,row.title==title {
+                        matches+=1;continue
+                    }
+                }
                 if difference==nil {difference=i+1}
                 continue
             }
@@ -304,6 +310,7 @@ struct BookmarkReconciliation {
     let text:String
     let levels:Int
     let auxiliary:Int
+    let offsets:Int,sections:Int
     let samples:[String]
     init(_ input:String,book:BookArchive,base:Int) throws {
         guard input.utf8.count<=2_097_152 else {throw ReaderFailure("目录超过 2 MB。")}
@@ -325,6 +332,13 @@ struct BookmarkReconciliation {
         let byTitle=Dictionary(grouping:chapters.indices,by:{key(chapters[$0].title)})
         let frequencies=Dictionary(grouping:rows,by:\.key)
         let opening=BookmarkReview.prefacePage(raw,map:map)
+        // Only supplement a missing type at the corresponding end of
+        // the book when the physical section is present and unambiguous.
+        let front=["封面":0,"封面页":0,"书名页":1,"扉页":1,"版权页":2,"前言页":3,"目录页":4,"前折页":8,"文前辅文":14]
+        let back=["封底":7,"封底页":7,"后折页":9,"文后辅文":15,"附录页":6]
+        let frontEnd=rows.firstIndex(where:{front[$0.key]==nil}) ?? 0
+        let backStart=rows.lastIndex(where:{back[$0.key]==nil}).map{$0+1} ?? rows.count
+        let body=map.pages(in:5)
         var tokens=rows.map(\.number),resolved=[Int](),examples=[String](),changed=0
         for (i,row) in rows.enumerated() {
             let token=row.number
@@ -333,12 +347,59 @@ struct BookmarkReconciliation {
             if let ids=byTitle[row.key],ids.count==1,frequencies[row.key]?.count==1 {
                 let index=chapters[ids[0]].pageIndex
                 if book.pages.indices.contains(index),book.pages[index].number==n {candidate=index+1}
-            } else if i==0,byTitle[row.key]==nil {candidate=opening}
+            } else if i==0,byTitle[row.key]==nil,let opening {candidate=opening}
+            else if byTitle[row.key]==nil,frequencies[row.key]?.count==1,row.level==0,
+                    let group=i<frontEnd ? front[row.key] : (i>=backStart ? back[row.key]:nil),
+                    let start=body.first,let end=body.last {
+                let leaves=map.pages(in:group)
+                let matches=leaves.filter{book.pages[$0].number==n}
+                if matches.count==1,let index=matches.first,(i<frontEnd ? index<start:index>end) {
+                    candidate=index+1
+                }
+            }
             guard let page=candidate,book.pages[page-1].key.group != 5 else {continue}
             let explicit=map.token(page)
             guard !explicit.hasPrefix("@"),(try? map.resolve(explicit))==page else {continue}
             tokens[i]=explicit;changed+=1
             if examples.count<5 {examples.append("第 \(i+1) 条 · \(row.title.prefix(23))　\(token) → \(explicit)（物理第 \(page) 页）")}
+        }
+        // Distinct offsets may occur across inserted plates and different
+        // sections. Never extrapolate an offset onto an unmatched title.
+        var corrected=0,ranges=0
+        var run=[(index:Int,source:Int,destination:Int,reference:Int)]()
+        func finishRun() {
+            defer {run.removeAll(keepingCapacity:true)}
+            guard let first=run.first,let last=run.last,first.source != first.destination,
+                  Set(run.map(\.destination)).count>=3 else {return}
+            let replacements=run.map {map.token($0.destination)}
+            guard zip(run,replacements).allSatisfy({ pair in
+                !pair.1.hasPrefix("@") && (try? map.resolve(pair.1))==pair.0.destination
+            }) else {return}
+            for (entry,replacement) in zip(run,replacements) {tokens[entry.index]=replacement}
+            corrected+=run.count;ranges+=1
+            if examples.count<6 {
+                examples.append("第 \(first.index+1)—\(last.index+1) 项 · 物理页偏移 \(BookmarkReview.signed(first.destination-first.source))，按本书同名目标核对")
+            }
+        }
+        if !book.hasUnreadableContents {
+            for i in rows.indices {
+                let row=rows[i]
+                guard row.key.count>=2,frequencies[row.key]?.count==1,let ids=byTitle[row.key],ids.count==1,
+                      let r=ids.first,chapters[r].unresolvedDAT==nil,let n=Int(tokens[i]),n>0,
+                      tokens[i].utf8.allSatisfy({(48...57).contains($0)}),
+                      let source=try? map.resolve(tokens[i]),book.pages.indices.contains(chapters[r].pageIndex) else {
+                    finishRun();continue
+                }
+                let dest=chapters[r].pageIndex+1
+                guard book.usesPDGNumbering ? book.pages[dest-1].key.group==5 : dest>=base else {
+                    finishRun();continue
+                }
+                if let prior=run.last,prior.reference+1 != r || prior.source>source || dest-source != prior.destination-prior.source {
+                    finishRun()
+                }
+                run.append((i,source,dest,r))
+            }
+            finishRun()
         }
         for token in tokens {resolved.append(token.isEmpty ? -1:((try? map.resolve(token)).map{$0-1} ?? -2))}
         // Repeated headings are safe only if the full ordered targets disambiguate them.
@@ -354,7 +415,7 @@ struct BookmarkReconciliation {
             if indent != row.level {adjusted+=1}
             return String(repeating:"\t",count:indent)+row.title+(tokens[i].isEmpty ? "":"\t"+tokens[i])
         }.joined(separator:"\n")
-        if changed+adjusted>0 { _=try BookmarkReview(draft,book:book,base:base) }
-        text=draft;levels=adjusted;auxiliary=changed;samples=examples
+        if changed+adjusted+corrected>0 { _=try BookmarkReview(draft,book:book,base:base) }
+        text=draft;levels=adjusted;auxiliary=changed;offsets=corrected;sections=ranges;samples=examples
     }
 }

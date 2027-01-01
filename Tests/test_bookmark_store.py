@@ -101,6 +101,12 @@ with tempfile.TemporaryDirectory() as tmp:
         verify(store(path=template+'?ssid={SS}')==lookup,'原生嵌套节点与 SS 参数')
         verify(store('DX',dx,template+'?dxNumber={DX}')==lookup,'DX 参数保留前导零与完整嵌套')
         verify(http.paths[-2:]==['/tree/?ssid='+ss,'/tree/?dxNumber='+dx],'查询只含本次书号')
+        graded=tree.replace('id="1"', 'Grade="01" InsertPage="0"').replace('id="2"', 'Grade="02" InsertPage="0"').replace('id="2-1"', 'Grade="0201" InsertPage="0"').replace('id="2-1-1"', 'Grade="020101" InsertPage="0"')
+        http.xml=graded
+        verify(store(path=template+'?ssid={SS}')==lookup,'Grade 层级与附属页不依赖 InsertPage')
+        verify(store('DX',dx,template+'?dxNumber={DX}')==lookup,'DX 同册确认及多级 Grade 路径')
+        http.xml=graded.replace('Grade="020101"','Grade="030101"')
+        verify(bool(store(path=template+'{SS}',fail=True)),'拒绝缺失父项的 Grade 路径')
         http.xml=tree
         sent=len(http.paths)
         for address in ['{DX}','{SS}/{SS}','{SS}?a=1','{DX}/foo','?ssid={DX}','?token=test&ssid={SS}','?ssid={SS}&ssid={SS}']:
@@ -140,4 +146,27 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text('\n'.join('%s%d\t%d'%(title,n,n) for n in range(1,7)))
         verify(run('--verify-bookmark-shift',other,source,'0')['differentBook']==warning,'异书提示与繁简核对 '+title)
     verify(hashlib.sha256(book.read_bytes()).digest()==initial,'原书未改动')
+    sample=d/'review.uvz'
+    with zipfile.ZipFile(sample,'w') as z:
+        for n in ['cov001','bok001','fow001','att001','bac001']+['%06d'%i for i in range(1,12)]:
+            z.writestr(n+'.pdg',img.getvalue())
+        z.writestr('bookcontents.dat','\n'.join('章节%d|%02d|%d|0|6'%(j,j,p) for j,p in enumerate([2,3,4,8,9,10],1)))
+    def reconcile(lines,volume=sample):
+        source.write_text('\n'.join(lines))
+        return run('--review-number-directory',volume,source)
+    raw=['章节%d\t%d'%(j,p) for j,p in enumerate([1,2,3,6,7,8],1)]
+    result=reconcile(raw)
+    verify(result['offsets']==6 and result['sections']==2 and result['matched']==6,'连续唯一锚点的两段偏移分别应用')
+    verify(reconcile(raw[:2])['offsets']==0,'两处锚点不足以推移')
+    verify(reconcile([raw[0],raw[1],'未匹配\t3']+raw[3:])['offsets']==3,'不可跨越缺项外推')
+    verify(reconcile([raw[0],raw[1],'章节3\t@3'])['offsets']==0,'明确物理目标不偏移')
+    verify(reconcile([raw[0],raw[1],raw[2],raw[1]])['offsets']==0,'重复标题不参与分段推移')
+    edges=reconcile(['封面\t1','扉页\t1','前言页\t1','普通正文\t1','附录页\t1','封底\t1'])
+    verify(edges['auxiliary']==5 and '前言页\tfow1' in edges['text'] and '附录页\tatt1' in edges['text'],'首尾附属页按确切页类映射')
+    verify(reconcile(['普通正文\t1','前言页\t1','普通正文\t2'])['auxiliary']==0,'正文中同名附页不猜测')
+    special=d/'pipe.uvz'
+    with zipfile.ZipFile(special,'w') as z:
+        for i in range(1,4):z.writestr('%06d.pdg'%i,img.getvalue())
+        z.writestr('bookcontents.dat','附录一|古代|01|2|0|6|\r\n附录二|校记|0101|3|0|6'.encode())
+    verify(reconcile(['附录一｜古代\t2','附录二｜校记\t3'],special)['matched']==2,'标题内竖线与末尾空分隔符保留正确页号及层级')
 print(json.dumps(dict(passed=len(checks),checks=checks),ensure_ascii=False))

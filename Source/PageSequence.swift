@@ -402,7 +402,7 @@ struct PageSequence {
             let mapped=raw.components(separatedBy:"\n").map { line -> String in
                 guard !line.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,index<anchors.count else {return line}
                 defer {index+=1}
-                var fields=line.components(separatedBy:"|")
+                var fields=BookArchive.directoryFields(line)
                 guard fields.count>=5,let key=keys[anchors[index]] else {return line}
                 let cr=fields[4].hasSuffix("\r") ? "\r":""
                 fields[2]=String(key.number);fields[4]=String(key.group+1)+cr
