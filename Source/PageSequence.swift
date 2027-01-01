@@ -359,11 +359,8 @@ struct PageSequence {
         let rect=CGRect(x:0,y:0,width:w,height:h)
         c.setFillColor(CGColor(gray:1,alpha:1));c.fill(rect)
         if marked {
-            let font=CTFontCreateWithName("PingFangSC-Regular" as CFString,CGFloat(min(w,h))/12,nil)
-            let line=CTLineCreateWithAttributedString(NSAttributedString(string:"本页缺",attributes:[.font:font]))
-            let box=CTLineGetBoundsWithOptions(line,.useGlyphPathBounds)
-            c.setFillColor(CGColor(gray:0,alpha:1));c.textPosition=CGPoint(x:rect.midX-box.midX,y:rect.midY-box.midY)
-            CTLineDraw(line,c)
+            c.setFillColor(CGColor(gray:0,alpha:1))
+            for path in try missingPaths(rect.size) {c.addPath(path);c.fillPath()}
         }
         guard let result=c.makeImage() else {throw ReaderFailure("无法创建空白页。")}
         return result
@@ -417,15 +414,24 @@ struct PageSequence {
         let stream=try FileHandle(forWritingTo:target);defer{try? stream.close()}
         _=try book.rewrittenArchive(replacements:replace,removed:omit,inserted:extra,renames:renames,stream:stream)
     }
-    private func pdfMark(_ size:CGSize) throws ->String {
-        let em=min(size.width,size.height)/12
-        let font=CTFontCreateWithName("PingFangSC-Regular" as CFString,em,nil)
-        var text=Array("本页缺".utf16),glyphs=[CGGlyph](repeating:0,count:3)
-        guard CTFontGetGlyphsForCharacters(font,&text,&glyphs,3) else {throw ReaderFailure("未找到缺页提示字体。")}
+    // Use the same glyph outlines for vector PDF pages and raster placeholders.
+    private static func missingPaths(_ size:CGSize) throws ->[CGPath] {
+        let em=min(size.width*0.46,size.height/6.4)
+        let font=CTFontCreateWithName("STSongti-SC-Regular" as CFString,em,nil)
+        var text=Array("原书缺页".utf16),glyphs=[CGGlyph](repeating:0,count:4)
+        guard CTFontGetGlyphsForCharacters(font,&text,&glyphs,4) else {throw ReaderFailure("未找到缺页提示字体。")}
+        return try glyphs.enumerated().map {index,glyph in
+            guard let raw=CTFontCreatePathForGlyph(font,glyph,nil) else {throw ReaderFailure("无法绘制缺页提示。")}
+            let bounds=raw.boundingBoxOfPath
+            var transform=CGAffineTransform(translationX:size.width/2-bounds.midX,
+                y:size.height/2+(1.5-CGFloat(index))*em*1.25-bounds.midY)
+            guard let path=raw.copy(using:&transform) else {throw ReaderFailure("无法定位缺页文字。")}
+            return path
+        }
+    }
+    static func pdfMark(_ size:CGSize) throws ->String {
         var output="0 g\n"
-        for (index,glyph) in glyphs.enumerated() {
-            var transform=CGAffineTransform(translationX:size.width/2+CGFloat(Double(index)-1.5)*em,y:size.height/2-em*0.36)
-            guard let path=CTFontCreatePathForGlyph(font,glyph,&transform) else {throw ReaderFailure("无法绘制缺页提示。")}
+        for path in try missingPaths(size) {
             func point(_ p:CGPoint)->String {String(format:"%.3f %.3f",Double(p.x),Double(p.y))}
             var current=CGPoint.zero
             path.applyWithBlock { item in
@@ -453,7 +459,7 @@ struct PageSequence {
             var size=page.bounds(for:.cropBox).size
             if page.rotation%180 != 0 {size=CGSize(width:size.height,height:size.width)}
             guard size.width>=1,size.height>=1,size.width<1_000_000,size.height<1_000_000 else {throw ReaderFailure("PDF 参照页尺寸异常。")}
-            added[id]=(size,insert.marked ? try pdfMark(size):"")
+            added[id]=(size,insert.marked ? try Self.pdfMark(size):"")
         }
         let rewrite=book.chapters.indices.contains {book.chapters[$0].pageIndex>=0 && anchors[$0] != book.chapters[$0].pageIndex}
         let stage=rewrite ? folder.appendingPathComponent("pages.pdf"):target

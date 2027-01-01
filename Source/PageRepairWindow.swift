@@ -221,7 +221,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
                 if changed || (!book.storesNativeInformation && field.stringValue != page?.name) {field.textColor = .controlAccentColor}
             }
         default:
-            let name=page.map{book.storesNativeInformation ? "原第 \(id+1) 页":$0.name} ?? (sequence.inserts[id]?.marked==true ? "本页缺":"空白页")
+            let name=page.map{book.storesNativeInformation ? "原第 \(id+1) 页":$0.name} ?? (sequence.inserts[id]?.marked==true ? "原书缺页":"空白页")
             field.stringValue="\(filtering ? (positions[id] ?? row)+1:row+1)  ·  "+name
         }
         field.toolTip=field.stringValue;return field
@@ -430,7 +430,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
                     try proposal.delete(selected)
                     let targets=proposal.chapters()
                     alert.informativeText="下方列出当前物理页和默认顺延后的落点。相邻方向无可用页时改用另一侧。"
-                    picker.addItems(withTitles:["下一页，原位补缺时改指提示页","上一页","指定当前预览中的物理页","原位换成同尺寸的“本页缺”"])
+                    picker.addItems(withTitles:["下一页，原位补缺时改指提示页","上一页","指定当前预览中的物理页","原位换成同尺寸的“原书缺页”"])
                     field.placeholderString="仅在指定物理页时填写"
                     let list=NSScrollView(frame:NSRect(x:0,y:0,width:400,height:115)),view=NSTextView()
                     list.hasVerticalScroller=true;view.isEditable=false;view.isVerticallyResizable=true
@@ -569,7 +569,7 @@ final class PageRepairWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
                 view.isVerticallyResizable=true;view.textContainer?.widthTracksTextView=true
                 view.string=redirected.map{ i in
                     let j=chapters[i].pageIndex
-                    return "原第 \(book.chapters[i].pageIndex+1) 页 → 第 \(j+1) 页"+(draft.inserts[draft.order[j]]?.marked==true ? "（本页缺）":"")+"　"+chapters[i].title
+                    return "原第 \(book.chapters[i].pageIndex+1) 页 → 第 \(j+1) 页"+(draft.inserts[draft.order[j]]?.marked==true ? "（原书缺页）":"")+"　"+chapters[i].title
                 }.joined(separator:"\n")
                 scroll.documentView=view;scroll.hasVerticalScroller=true;alert.accessoryView=scroll
             }
@@ -816,7 +816,7 @@ extension PageRepairWindow:NSCollectionViewDataSource,NSCollectionViewDelegate {
         let unnumbered=sequence.unnumbered.contains(id)
         let target=unnumbered ? (sequence.marks[id].map{PageKey.titles[$0]} ?? "留空") : "\(PageKey.titles[key.group]) \(key.number)"
         cell.caption.stringValue="\((positions[id] ?? indexPath.item)+1) · "+target
-        let source=insert.map{$0.marked ? "本页缺":"空白页"} ?? "原第 \(id+1) 页"
+        let source=insert.map{$0.marked ? "原书缺页":"空白页"} ?? "原第 \(id+1) 页"
         cell.detail.stringValue=source+(unnumbered ? " · 待编号":typeReview.contains(id) ? " · 待核对":"")
         cell.detail.textColor=typeReview.contains(id) ? .systemOrange:unnumbered ? .controlAccentColor:.secondaryLabelColor
         cell.view.toolTip=(id>=0 ? book.pages[id].name:source)+" → "+(unnumbered ? "待编号":key.name)

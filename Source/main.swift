@@ -745,12 +745,21 @@ if args.count == 2,args[1] == "--online-model-tests" {
         try emit(["passed":checks.count,"checks":checks]);exit(0)
     } catch {fputs("\(error.localizedDescription)\n",stderr);exit(1)}
 }
+if args.count==3,args[1]=="--audit-conversion" {
+    do {try FileHandle.standardOutput.write(contentsOf:JSONEncoder().encode(ConversionReview.deep(URL(fileURLWithPath:args[2]),cancelled:{false},progress:{_,_ in})));exit(0)}
+    catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+}
 if args.count>=4,args[1] == "--convert-pdf" {
     do {
         let source=URL(fileURLWithPath:args[2]),target=URL(fileURLWithPath:args[3]);var options=ConversionOptions();var cancel=false
         options.outputDirectory=target.deletingLastPathComponent().path;options.skipBadPages=args.contains("--skip-bad");options.writeBookmarks = !args.contains("--no-bookmarks");options.writeMetadata = !args.contains("--no-metadata")
         if let raw=args.first(where:{$0.hasPrefix("--dpi=")}) {options.fallbackDPI=Double(raw.dropFirst(6)) ?? 0}
         let cancelAfter=args.first(where:{$0.hasPrefix("--cancel-after=")}).flatMap {Int($0.dropFirst(15))}
+        options.optimize = !args.contains("--standard-flate")
+        options.partitions=args.contains("--section-bookmarks")
+        if let raw=args.first(where:{$0.hasPrefix("--confirmed-missing=")}) {
+            options.confirmed=try ConversionReview.numbers(String(raw.dropFirst("--confirmed-missing=".count)))
+        }
         let result=try ConversionService.convert(source,stem:target.deletingPathExtension().lastPathComponent,options:options,cancelled:{cancel},progress:{p in if let limit=cancelAfter,p.completed>=limit {cancel=true}})
         try FileHandle.standardOutput.write(contentsOf:JSONEncoder().encode(result));print("");exit(0)
     } catch {fputs("\(error.localizedDescription)\n",stderr);exit(1)}

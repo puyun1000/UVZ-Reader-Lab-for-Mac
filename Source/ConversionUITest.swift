@@ -3,6 +3,7 @@ import AppKit
 final class ConversionUITest {
     private static var retained:ConversionUITest?
     let app:AppDelegate,controller=ConversionWindow(),folder:URL,output:URL,reader:ReaderController
+    var restored:ConversionWindow?
     var stage=0,checks:[String]=[],deadline=Date().addingTimeInterval(90)
     let defaults=UserDefaults.standard,oldNaming:Any?,oldStyle:Any?,oldColor:Any?
     static func run(app:AppDelegate,folder:URL,output:URL) {let test=ConversionUITest(app:app,folder:folder,output:output);retained=test;test.begin()}
@@ -52,6 +53,23 @@ final class ConversionUITest {
                 try capture(controller.window,"narrow");controller.window.setContentSize(NSSize(width:960,height:900));stage=3
             case 3:
                 try check(controller.usesVerticalLayout,"放大后保持上下布局")
+                controller.auditQueue();stage=31
+            case 31:
+                guard !controller.isRunning else {tick();return}
+                try check(controller.jobs.allSatisfy{$0.review?.scanned==true && $0.review?.damage.isEmpty==true},"批量体检只读逐页完成")
+                let clean=controller.jobs[0].review
+                controller.jobs[0].review?.damage=[2]
+                controller.optionsChanged()
+                try check(!controller.jobs[0].ready && controller.jobs[1].ready,"体检发现坏页只暂停该书")
+                controller.skipBad.state = .on;controller.optionsChanged()
+                try check(controller.jobs[0].ready && controller.jobs[0].state=="将跳过坏页","明确允许跳过才重新启用损坏图像书")
+                controller.skipBad.state = .off;controller.jobs[0].review=clean;controller.optionsChanged()
+                controller.proofPage();stage=32
+            case 32:
+                guard let proof=controller.proof,proof.ready else {tick();return}
+                try capture(proof.panel,"proof")
+                try check(proof.panel.isVisible,"两侧均实际载入试压单页")
+                proof.panel.close()
                 controller.start();controller.stop();stage=4
             case 4:
                 guard !controller.isRunning else {tick();return}
@@ -62,6 +80,17 @@ final class ConversionUITest {
                 try check(controller.jobs.allSatisfy {$0.result?.outputPages == 3},"独立队列逐本完成PDF输出")
                 try check(controller.pageProgress.doubleValue == 1 && controller.totalProgress.doubleValue == 1,"任务结束单书与总体进度一致")
                 try check(controller.jobs.allSatisfy {$0.result.map {FileManager.default.fileExists(atPath:$0.output)} ?? false},"结果路径指向实际PDF")
+                let saved=try ConversionHistory.read()
+                try check(saved.entries.count==2 && saved.entries.allSatisfy{$0.outputHash != nil && $0.result != nil},"已保存队列及源文件与成品校验值")
+                restored=ConversionWindow()
+                restored?.restoreJobs()
+                stage=51
+            case 51:
+                guard let other=restored,other.jobs.count==2 else {tick();return}
+                try check(other.jobs.allSatisfy{$0.result != nil && $0.review?.scanned==true},"重新创建工作台后核对完成项和体检结果")
+                other.optimize.state = .off;other.optionsChanged()
+                try check(other.jobs.allSatisfy{$0.result==nil && $0.error != nil},"修改压缩选项不复用结果且拒绝同名覆盖")
+                restored=nil
                 controller.logScroll.isHidden=false;try capture(controller.window,"complete")
                 let online=OnlineReferences(ssid:"12345678");online.show();try check((online.text.enclosingScrollView?.frame.height ?? 0)>250 && online.adopt.isHidden,"在线目录窗口保留可核对的目录文本区并在无导入回调时隐藏添加按钮");try capture(online.window,"online");app.closeContext(online.window);try check(!online.window.isVisible,"关闭在线参考窗口按当前窗口处理")
                 try check(OnlineReferenceClient.directoryText("父项|01|1|0|6\n子项|0101|2|0|6")=="父项\t1\n\t子项\t2","在线DAT目录转为可编辑层级与页号")

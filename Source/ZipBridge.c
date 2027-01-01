@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <zlib.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -76,4 +77,24 @@ long lab_deflate_bound(size_t count) { return (long)compressBound(count); }
 long lab_deflate_zlib(const uint8_t *input, size_t count, uint8_t *output, size_t capacity) {
     uLongf size = capacity;
     return compress2(output, &size, input, count, Z_DEFAULT_COMPRESSION) == Z_OK ? (long)size : -1;
+}
+
+// Lossless alternative for binary rows and 8-bit samples. Include a PNG
+// row tag so PDF readers can invert every row without external state.
+long lab_deflate_rows(const uint8_t *input, size_t row, size_t height,
+                      uint8_t *output, size_t capacity) {
+    if (!row || !height || row >= SIZE_MAX / height) return -1;
+    size_t n=(row+1)*height;
+    uint8_t *data=malloc(n);
+    if (!data) return -1;
+    for (size_t y=0;y<height;++y) {
+        const uint8_t *p=input+y*row;
+        uint8_t *dst=data+y*(row+1);
+        dst[0]=2;
+        for (size_t x=0;x<row;++x) dst[1+x]=p[x]-(y?(p-row)[x]:0);
+    }
+    uLongf size=capacity;
+    int result=compress2(output,&size,data,n,Z_BEST_COMPRESSION);
+    free(data);
+    return result==Z_OK ? (long)size : -1;
 }

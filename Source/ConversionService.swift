@@ -3,17 +3,22 @@ import PDFKit
 import CryptoKit
 import Darwin
 
-struct ConversionOptions: Codable {
+struct ConversionOptions: Codable,Equatable {
     var naming = "source"
     var style = NamingPreferences.automatic
     var outputDirectory: String? = nil
     var writeMetadata = true
     var writeBookmarks = true
     var skipBadPages = false
+    var optimize=true
+    var confirmed=Set<Int>()
+    var reviewedHash:String?
+    var partitions=false
     var fallbackDPI: Double = 300
 }
 struct ConversionProgress { let phase: String,completed: Int,total: Int }
 struct ConversionResult: Codable {
+    let sourceHash:String
     let output: String
     let sourcePages: Int,outputPages: Int,jpegPassThrough: Int,losslessPages: Int,fallbackDPIPages: Int
     let skipped: [Int]
@@ -64,7 +69,22 @@ enum ConversionService {
         let stage = target.deletingLastPathComponent().appendingPathComponent(".uvz-convert-"+UUID().uuidString+".pdf")
         defer {try? fm.removeItem(at:stage)}
         var map: [Int:Int] = [:],skipped: [Int] = [],notes: [String] = [],jpeg = 0,lossless = 0,fallback = 0
-        if let notice = book.contentsNotice {notes.append(notice)}
+        let review=ConversionReview(book)
+        notes += review.findings
+        if let hash=options.reviewedHash,hash != fingerprint {throw ReaderFailure("来源已变更，请重新体检。")}
+        if !options.confirmed.isEmpty && options.reviewedHash == nil {
+            _=try review.plan(options.confirmed)
+            let fresh=try ConversionReview.deep(source,cancelled:cancelled) { i,n in
+                progress(.init(phase:"核对断号",completed:i,total:n))
+            }
+            guard fresh.signature==fingerprint else {throw ReaderFailure("体检期间来源变化，请重试。")}
+            _=try fresh.plan(options.confirmed)
+        }
+        let insertions=try review.plan(options.confirmed)
+        var labels=[PageKey](),chapters=options.writeBookmarks ? book.chapters : []
+        var codecs=[String:Int]()
+        var computedCount:Int {map.count+options.confirmed.count}
+        if !options.confirmed.isEmpty {notes.append("已确认补入原书缺页："+options.confirmed.sorted().map(String.init).joined(separator:"、"))}
         if source.pathExtension.lowercased() == "pdf" {
             try check();progress(.init(phase:"保留PDF原文",completed:0,total:book.pages.count))
             if options.writeMetadata || options.writeBookmarks,PDFDocument(url:source)?.isEncrypted == true {throw ReaderFailure("加密PDF暂不支持改写信息或书签。来源不会修改。")}
@@ -105,24 +125,70 @@ enum ConversionService {
             let writer = try PDFExportWriter(stage)
             for index in book.pages.indices {
                 try check()
-                let decoded = Result {try autoreleasepool {try ExportImage.make(data:book.exportData(at:index),image:book.exportImage(at:index),fallbackDPI:options.fallbackDPI,imageIndex:book.exportImageIndex(index),sourceDPI:book.exportDPI(at:index))}}
+                let decoded = Result {try autoreleasepool {
+                    try ExportImage.page(book,index,dpi:options.fallbackDPI,optimize:options.optimize)
+                }}
                 switch decoded {
                 case .success(let image):
                     // Disk/write failures must abort, even when bad source pages may be skipped.
-                    try writer.append(image);map[index]=map.count
+                    for n in insertions[index] ?? [] {
+                        try check()
+                        try writer.placeholder(image.pageSize)
+                        labels.append(PageSequence.key(5,n))
+                    }
+                    map[index]=writer.pages.count
+                    try writer.append(image)
+                    labels.append(book.pages[index].key)
+                    codecs[image.codec,default:0]+=1
                     if image.jpeg {jpeg += 1} else {lossless += 1};if image.usedFallbackDPI {fallback += 1}
                 case .failure(let error):
-                    if !options.skipBadPages {throw ReaderFailure("物理第\(index+1)页（\(book.pages[index].name)）："+error.localizedDescription)}
+                    if !options.skipBadPages || !insertions.isEmpty {throw ReaderFailure("物理第\(index+1)页（\(book.pages[index].name)）："+error.localizedDescription)}
                     skipped.append(index+1);notes.append("跳过物理第\(index+1)页（\(book.pages[index].name)）："+error.localizedDescription)
                 }
                 progress(.init(phase:"处理页面",completed:index+1,total:book.pages.count))
             }
             try check();progress(.init(phase:"写入目录与信息",completed:book.pages.count,total:book.pages.count))
-            try writer.finish(metadata:options.writeMetadata ? metadata : [:],chapters:options.writeBookmarks ? book.chapters : [],map:map)
+            notes.append(codecs.keys.sorted().map{"\($0) \(codecs[$0]!) 页"}.joined(separator:" · "))
+            let body=Dictionary(uniqueKeysWithValues:labels.indices.filter {
+                labels[$0].group==5 && options.confirmed.contains(labels[$0].number)
+            }.map{(labels[$0].number,$0)})
+            var unresolved=0
+            chapters=chapters.map { chapter in
+                guard let dat=chapter.unresolvedDAT else {return chapter}
+                if dat.type==6,let index=body[dat.number] {
+                    notes.append("书签“\(chapter.title)”指向正文 \(dat.number) 的缺页提示。")
+                    return BookChapter(title:chapter.title,pageIndex:-(index+2),level:chapter.level,path:chapter.path)
+                }
+                unresolved+=1
+                return chapter
+            }
+            if unresolved>0 {notes.append("\(unresolved) 条未定位书签仅保留标题。")}
+            var targets=map
+            for idx in body.values {targets[-(idx+2)]=idx}
+            if options.partitions && options.writeBookmarks && book.usesPDGNumbering {
+                var seen=Set<Int>()
+                let occupied=Set(chapters.map(\.pageIndex))
+                let groups=book.pages.indices.compactMap {i -> BookChapter? in
+                    let g=book.pages[i].key.group
+                    guard g != 5,PageKey.prefixes.indices.contains(g),!PageKey.supplements.contains(g),
+                        map[i] != nil,seen.insert(g).inserted,!occupied.contains(i) else {return nil}
+                    return BookChapter(title:PageKey.titles[g],pageIndex:i,level:0,path:nil)
+                }
+                let first=book.pages.firstIndex{$0.key.group==5} ?? book.pages.count
+                chapters=groups.filter{$0.pageIndex<first}+chapters+groups.filter{$0.pageIndex>=first}
+            }
+            try writer.finish(metadata:options.writeMetadata ? metadata : [:],chapters:chapters,map:targets,labels:book.usesPDGNumbering ? labels:[])
+            try autoreleasepool {
+                guard let pdf=PDFDocument(url:stage) else {throw ReaderFailure("无法核对输出目录。")}
+                try ConversionCheck.outlines(pdf,chapters:chapters,map:targets)
+                for (n,i) in body where pdf.page(at:i)?.label != String(n) {
+                    throw ReaderFailure("缺页提示页号校验失败。")
+                }
+            }
         }
         try check();progress(.init(phase:"校验PDF",completed:book.pages.count,total:book.pages.count))
         try autoreleasepool {
-            guard let pdf = PDFDocument(url:stage),!pdf.isLocked,pdf.pageCount == map.count else {throw ReaderFailure("PDF页数回读校验失败，未提交输出。")}
+            guard let pdf = PDFDocument(url:stage),!pdf.isLocked,pdf.pageCount == computedCount else {throw ReaderFailure("PDF页数回读校验失败，未提交输出。")}
             if options.writeMetadata {let values = NativeDocumentMetadata.pdfValues(pdf);guard metadata.allSatisfy({values[$0.key] == $0.value}) else {throw ReaderFailure("PDF书目信息回读校验失败。")}}
         }
         if options.writeBookmarks {
@@ -134,7 +200,7 @@ enum ConversionService {
         let destination = try ExportNaming.destination(source,stem:stem,options:options,partial:!skipped.isEmpty)
         guard Darwin.renamex_np(stage.path,destination.path,UInt32(RENAME_EXCL)) == 0 else {throw ReaderFailure("无法提交PDF（不会覆盖已有文件）："+String(cString:strerror(errno)))}
         progress(.init(phase:skipped.isEmpty ? "完成" : "部分完成",completed:book.pages.count,total:book.pages.count))
-        return .init(output:destination.path,sourcePages:book.pages.count,outputPages:map.count,jpegPassThrough:jpeg,losslessPages:lossless,fallbackDPIPages:fallback,skipped:skipped,notes:notes,elapsedSeconds:Date().timeIntervalSince(began))
+        return .init(sourceHash:fingerprint,output:destination.path,sourcePages:book.pages.count,outputPages:computedCount,jpegPassThrough:jpeg,losslessPages:lossless,fallbackDPIPages:fallback,skipped:skipped,notes:notes,elapsedSeconds:Date().timeIntervalSince(began))
     }
     private static func finishNative(_ url: URL,metadata: [String:String]?,chapters: [BookChapter]?,map: [Int:Int]) throws {
         guard var pdf = PDFDocument(url:url) else {throw ReaderFailure("PDF无法回读。")}
@@ -163,11 +229,12 @@ enum ConversionService {
         // so the second write preserves both the serialized outline and the complete metadata.
         let staged = url.deletingLastPathComponent().appendingPathComponent(".uvz-native-"+UUID().uuidString+".pdf");defer {try? FileManager.default.removeItem(at:staged)}
         try NativeDocumentMetadata.savePDF(pdf,attributes:attributes,from:chapters == nil ? url : outlined,to:staged,expected:metadata)
-        if let chapters,let check=PDFDocument(url:staged) {
-            var actual:[(String,Int?)]=[]
-            func visit(_ parent:PDFOutline) {for i in 0..<parent.numberOfChildren {if let node=parent.child(at:i) {actual.append((node.label ?? "",node.destination?.page.map {check.index(for:$0)}));visit(node)}}}
-            if let root=check.outlineRoot {visit(root)}
-            guard actual.count == chapters.count,zip(actual,chapters).allSatisfy({$0.0.0 == $0.1.title && $0.0.1 == map[$0.1.pageIndex]}) else {throw ReaderFailure("PDF书签回读校验失败，未提交输出。")}
+        guard let check=PDFDocument(url:staged) else {throw ReaderFailure("PDF 无法重新打开。")}
+        if let chapters {
+            try ConversionCheck.outlines(check,chapters:chapters,map:map)
+        } else {
+            guard let original=PDFDocument(url:url) else {throw ReaderFailure("原目录无法回读。")}
+            try ConversionCheck.unchanged(original,check)
         }
         guard Darwin.rename(staged.path,url.path) == 0 else {throw ReaderFailure("PDF信息与书签提交失败。")}
     }

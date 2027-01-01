@@ -14,6 +14,7 @@ struct ExportImage {
     let dpiX: Double,dpiY: Double
     let usedFallbackDPI: Bool
     var icc: Data? = nil
+    var fax=false,predictor=false
     var pageSize: CGSize {
         let w = Double(width)*72/dpiX,h = Double(height)*72/dpiY
         return (5...8).contains(orientation) ? CGSize(width:h,height:w) : CGSize(width:w,height:h)
@@ -33,7 +34,7 @@ struct ExportImage {
         }
         return matrix
     }
-    static func make(data: Data?, image: @autoclosure () throws -> CGImage, fallbackDPI: Double, imageIndex: Int = 0, sourceDPI:Double? = nil) throws -> Self {
+    static func make(data: Data?, image: @autoclosure () throws -> CGImage, fallbackDPI: Double, imageIndex: Int = 0, sourceDPI:Double? = nil,optimize:Bool=false) throws -> Self {
         var props: [CFString:Any] = [:]
         if let data,let src = CGImageSourceCreateWithData(data as CFData,nil) { props = CGImageSourceCopyPropertiesAtIndex(src,imageIndex,nil) as? [CFString:Any] ?? [:] }
         let known=sourceDPI ?? data.flatMap {DjVuPageProperties.singlePage($0).map {Double($0.dpi)}}
@@ -80,7 +81,19 @@ struct ExportImage {
         let capacity = packed.count
         let count = packed.withUnsafeMutableBytes { dst in pixels.withUnsafeBytes { src in exportDeflate(src.baseAddress!.assumingMemoryBound(to:UInt8.self),pixels.count,dst.baseAddress!.assumingMemoryBound(to:UInt8.self),capacity) } }
         guard count>0 else { throw ReaderFailure("无损图像压缩失败。") };packed.count = count
-        return Self(bytes:packed,width:w,height:h,bits:bits,colors:gray ? 1 : 3,jpeg:false,orientation:orientation,dpiX:dpi(dx),dpiY:dpi(dy),usedFallbackDPI:missing)
+        var fax=false,predictor=false
+        if optimize, pixels.count>=4096,pixels.count<=96*1024*1024 {
+            if bits==1,let g4=group4(pixels,w,h),g4.count+96<packed.count {
+                packed=g4;fax=true
+            }
+            let row=pixels.count/h,limit=packed.count
+            var alternative=Data(count:limit)
+            let size=alternative.withUnsafeMutableBytes {dst in pixels.withUnsafeBytes {src in
+                compressRows(src.baseAddress!.assumingMemoryBound(to:UInt8.self),row,h,dst.baseAddress!.assumingMemoryBound(to:UInt8.self),limit)
+            }}
+            if size>0,size+112<limit {alternative.count=size;packed=alternative;fax=false;predictor=true}
+        }
+        return Self(bytes:packed,width:w,height:h,bits:bits,colors:gray ? 1 : 3,jpeg:false,orientation:orientation,dpiX:dpi(dx),dpiY:dpi(dy),usedFallbackDPI:missing,fax:fax,predictor:predictor)
     }
     private static func jpegICC(_ bytes: Data) -> Data? {
         var at = 2,parts: [Int:Data] = [:],total = 0
@@ -129,13 +142,13 @@ final class PDFExportWriter {
         let page = allocate(),content = allocate(),raster = allocate(),size = image.pageSize
         var color = image.colors == 1 ? "/DeviceGray" : "/DeviceRGB"
         if let icc = image.icc { let id = allocate();try stream(id,"/N \(image.colors) /Alternate \(color)",icc);color = "[/ICCBased \(id) 0 R]" }
-        try stream(raster,"/Type /XObject /Subtype /Image /Width \(image.width) /Height \(image.height) /ColorSpace \(color) /BitsPerComponent \(image.bits) /Filter \(image.jpeg ? "/DCTDecode" : "/FlateDecode")",image.bytes)
+        try stream(raster,"/Type /XObject /Subtype /Image /Width \(image.width) /Height \(image.height) /ColorSpace \(color) /BitsPerComponent \(image.bits) /Filter \(image.filter)",image.bytes)
         let matrix = image.drawingMatrix
         try stream(content,"",Data(("q "+matrix.map {String(format:"%.5f",locale:Locale(identifier:"en_US_POSIX"),$0)}.joined(separator:" ")+" cm /Image Do Q\n").utf8))
         try object(page,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 \(size.width) \(size.height)] /Resources << /XObject << /Image \(raster) 0 R >> >> /Contents \(content) 0 R >>")
         pages.append(page)
     }
-    func finish(metadata: [String:String],chapters: [BookChapter],map: [Int:Int]) throws {
+    func finish(metadata: [String:String],chapters: [BookChapter],map: [Int:Int],labels:[PageKey]=[]) throws {
         guard !closed,!pages.isEmpty else { throw ReaderFailure("没有可输出的页面。") }
         final class Node {
             let id: Int,chapter: BookChapter
@@ -159,11 +172,78 @@ final class PDFExportWriter {
             try object(node.id,"<< \(text) >>")
         }
         try object(4,"<< /Type /Outlines /Count \(all.count)"+(roots.first.map {" /First \($0.id) 0 R /Last \(roots.last!.id) 0 R"} ?? "")+" >>")
-        try object(1,"<< /Type /Catalog /Pages 2 0 R"+(all.isEmpty ? "" : " /Outlines 4 0 R /PageMode /UseOutlines")+" >>")
+        try object(1,"<< /Type /Catalog /Pages 2 0 R"+Self.labels(labels)+(all.isEmpty ? "" : " /Outlines 4 0 R /PageMode /UseOutlines")+" >>")
         try object(2,"<< /Type /Pages /Count \(pages.count) /Kids ["+pages.map {"\($0) 0 R"}.joined(separator:" ")+"] >>")
         try object(3,try Self.info(metadata))
         let xref = position;try write(Data("xref\n0 \(offsets.count)\n0000000000 65535 f \n".utf8))
         for offset in offsets.dropFirst() {guard offset<10_000_000_000 else {throw ReaderFailure("PDF超过当前写入大小限制。")};try write(Data(String(format:"%010llu 00000 n \n",offset).utf8))}
         try write(Data("trailer\n<< /Size \(offsets.count) /Root 1 0 R /Info 3 0 R >>\nstartxref\n\(xref)\n%%EOF\n".utf8));try handle.synchronize();try handle.close();closed=true
+    }
+}
+
+@_silgen_name("lab_deflate_rows")
+private func compressRows(_ input:UnsafePointer<UInt8>,_ stride:Int,_ height:Int,_ output:UnsafeMutablePointer<UInt8>,_ capacity:Int)->Int
+
+extension ExportImage {
+    static func page(_ book:BookArchive,_ index:Int,dpi:Double,optimize:Bool) throws ->Self {
+        try make(data:book.exportData(at:index),image:book.exportImage(at:index),fallbackDPI:dpi,
+                 imageIndex:book.exportImageIndex(index),sourceDPI:book.exportDPI(at:index),optimize:optimize)
+    }
+    var codec:String {jpeg ? "JPEG 原样":fax ? "CCITT G4":predictor ? "Flate 行差分":"Flate"}
+    var filter:String {
+        if jpeg {return "/DCTDecode"}
+        if fax {return "/CCITTFaxDecode /DecodeParms << /K -1 /BlackIs1 true /Columns \(width) /Rows \(height) >>"}
+        return "/FlateDecode"+(predictor ? " /DecodeParms << /Predictor 12 /Columns \(width) /Colors \(colors) /BitsPerComponent \(bits) >>":"")
+    }
+    // Only use the OS encoder's verified single-strip, MSB-first, black-zero
+    // TIFF representation. Any other layout falls back to Flate.
+    static func group4(_ pixels:Data,_ w:Int,_ h:Int)->Data? {
+        let row=(w+7)/8
+        guard let provider=CGDataProvider(data:pixels as CFData),
+              let cg=CGImage(width:w,height:h,bitsPerComponent:1,bitsPerPixel:1,bytesPerRow:row,
+                space:CGColorSpaceCreateDeviceGray(),bitmapInfo:[],provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}
+        let output=NSMutableData()
+        guard let writer=CGImageDestinationCreateWithData(output,"public.tiff" as CFString,1,nil) else {return nil}
+        CGImageDestinationAddImage(writer,cg,[kCGImagePropertyTIFFDictionary:[kCGImagePropertyTIFFCompression:4]] as CFDictionary)
+        guard CGImageDestinationFinalize(writer) else {return nil}
+        let bytes=output as Data
+        guard bytes.count>=10,bytes.starts(with:[73,73]) || bytes.starts(with:[77,77]) else {return nil}
+        let le=bytes[0]==73
+        func read(_ i:Int,_ n:Int)->Int {
+            (0..<n).reduce(0){($0<<8)+Int(bytes[i+(le ? n-1-$1:$1)])}
+        }
+        let start=read(4,4)
+        guard read(2,2)==42,start+2<=bytes.count else {return nil}
+        let count=read(start,2)
+        guard start+2+count*12<=bytes.count else {return nil}
+        var fields=[Int:Int]()
+        for i in 0..<count {
+            let base=start+2+i*12,kind=read(base+2,2)
+            if (kind==3 || kind==4) && read(base+4,4)==1 {fields[read(base,2)]=read(base+8,kind==3 ? 2:4)}
+        }
+        guard fields[256]==w,fields[257]==h,fields[258]==1,fields[259]==4,fields[262]==1,
+              fields[266,default:1]==1,fields[277,default:1]==1,fields[278,default:h]>=h,
+              let pos=fields[273],let length=fields[279],length>0,pos+length<=bytes.count else {return nil}
+        return bytes.subdata(in:pos..<pos+length)
+    }
+}
+
+extension PDFExportWriter {
+    func placeholder(_ size:CGSize) throws {
+        let page=allocate(),content=allocate()
+        try stream(content,"",Data(try PageSequence.pdfMark(size).utf8))
+        try object(page,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 \(size.width) \(size.height)] /Resources << >> /Contents \(content) 0 R >>")
+        pages.append(page)
+    }
+    static func labels(_ keys:[PageKey])->String {
+        guard !keys.isEmpty else {return ""}
+        var runs=[String]()
+        for (i,k) in keys.enumerated() {
+            if i>0,keys[i-1].group==k.group,keys[i-1].number>0,keys[i-1].number+1==k.number {continue}
+            let prefix=PageKey.prefixes.indices.contains(k.group) ? PageKey.prefixes[k.group]:"other"
+            let rule=k.number>0 ? "/S /D /P (\(prefix)) /St \(k.number)":"/P (\(prefix)0)"
+            runs.append("\(i) << \(rule) >>")
+        }
+        return " /PageLabels << /Nums [ "+runs.joined(separator:" ")+"] >>"
     }
 }
