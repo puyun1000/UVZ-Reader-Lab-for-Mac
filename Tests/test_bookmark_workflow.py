@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory() as td:
     levels=[0,1,2,2,0,1,2]
     grouped=verify(book,'上编 2020\n\t第一章\n\t\t第一节\t1\n\t\t第二节\t3\n下编\t4\n\t第三章\t4\n\t\t末节\t5',options=['--base=4'])
     check(grouped['pages']==[0,0,4,6,7,7,8] and grouped['levels']==levels and grouped['shared']==[4],'两级无目标父项不借子目页码，不跟随正文偏移')
+    bridge=verify(book,'History of Printing\t4\n\tPart A\n\t\tMovable Type\t4\nNext chapter\t7',options=['--check-parent'])
+    check(bridge['shared']==[0] and bridge['pages']==[2,0,4,7],'跨过无目标分组核对首个子目，仅调上级落点')
+    sibling=verify(zbook,'上编\t1\n\t分组\n\t\t原页\t2\n下编\t1')
+    check(not sibling['shared'],'无目标分组不能跨到下一编寻找同页项')
     cleared=verify(zbook,'无页码上编\t1\n\t章首\t1\n下编\t2',options=['--clear-parent'])
     check(cleared['pages']==[0,4,5] and cleared['levels']==[0,1,0],'可单独清除误填的上级跳转')
     suggested=verify(book,'History of Printing\t4\n\tMovable Type\t4\nNext chapter\t7',options=['--check-parent'])
@@ -79,6 +83,10 @@ with tempfile.TemporaryDirectory() as td:
     con.close()
     native=verify(zbook,'--database='+str(db))
     check(native['pages']==[0,0,4,5,5] and native['levels']==[0,1,2,0,1] and native['shared']==[3],'本机库 SS 直取、分组与同页提示、UVZ 回读')
+    with sqlite3.connect(db) as flat:
+        flat.execute('UPDATE 读秀书签 SET marklist=?',(json.dumps([dict(c='第一章',p=1),dict(c='第一节',p=2)]),))
+    sameLevel=verify(zbook,'--database='+str(db))
+    check(sameLevel['levels']==[0,0] and sameLevel['pages']==[4,5],'明确的原生单层目录不被整理排版擅自降级')
     paths=[]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass

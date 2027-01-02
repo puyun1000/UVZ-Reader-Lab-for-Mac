@@ -20,8 +20,17 @@ struct BookmarkDraft {
     let parents:[Int]
     static func sharedParents(_ rows:[Row])->[Int] {
         rows.indices.filter { i in
-            guard let page=rows[i].page,i+1<rows.count else {return false}
-            return rows[i+1].depth==rows[i].depth+1 && rows[i+1].page==page
+            guard let page=rows[i].page else {return false}
+            // A group can intervene between an assigned parent and the
+            // first actual destination. Never cross a sibling or bad token.
+            var j=i+1
+            while j<rows.count,rows[j].depth>rows[i].depth {
+                guard rows[j].depth<=rows[j-1].depth+1 else {return false}
+                if let child=rows[j].page {return child==page}
+                if !rows[j].token.isEmpty {return false}
+                j+=1
+            }
+            return false
         }
     }
     init(_ text:String,book:BookArchive,base:Int) throws {
@@ -74,7 +83,7 @@ struct BookmarkDraft {
         }
         return max(0,low-1)
     }
-    static func format(_ input:String) throws ->String {
+    static func format(_ input:String,preserveStructure:Bool=false) throws ->String {
         guard input.utf8.count<=BookmarkStore.limit else {throw ReaderFailure("目录超过 2 MB。")}
         let lines=input.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
             .components(separatedBy:"\n").filter{!$0.allSatisfy(\.isWhitespace)}
@@ -95,7 +104,7 @@ struct BookmarkDraft {
             if fields.count==1 {
                 target=""
                 let span=NSRange(location:0,length:title.utf16.count)
-                if let m=leader.firstMatch(in:title,range:span) {
+                if !preserveStructure,let m=leader.firstMatch(in:title,range:span) {
                     target=(title as NSString).substring(with:m.range(at:2))
                     title=(title as NSString).substring(with:m.range(at:1))
                 }
@@ -109,7 +118,7 @@ struct BookmarkDraft {
         var inChapter=false
         return entries.map { row in
             var depth=row.depth
-            if flat {
+            if flat && !preserveStructure {
                 if row.marker=="章" {inChapter=true}
                 else if row.marker.isEmpty {inChapter=false}
                 else if inChapter {depth=1}

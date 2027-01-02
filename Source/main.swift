@@ -202,7 +202,10 @@ if (5...6).contains(args.count) && args[1]=="--verify-native-workflow" {
                 return received
             }
             panel.show()
-            if args[4].hasPrefix("--database=") || args[4].hasPrefix("--endpoint=") {
+            if args[4].hasPrefix("--chaoxing=") {
+                panel.requestTrial(args[3],title:String(args[4].dropFirst("--chaoxing=".count)))
+                while !panel.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
+            } else if args[4].hasPrefix("--database=") || args[4].hasPrefix("--endpoint=") {
                 let suite="test."+UUID().uuidString
                 let settings=UserDefaults(suiteName:suite)!
                 defer {settings.removePersistentDomain(forName:suite)}
@@ -851,6 +854,13 @@ if args.count == 2,args[1] == "--online-model-tests" {
     var checks:[String]=[]
     func check(_ yes:Bool,_ label:String) throws {guard yes else {throw ReaderFailure(label)};checks.append(label)}
     do {
+        let trialBase="https://readsvr.sslibrary.com/n/readsvr/book/chaoxing/12345678/fixture"
+        try check(ChaoxingReader.matches(URL(string:trialBase)!,ss:"12345678"),"同册试读页的独立 SS 核验")
+        for value in [trialBase+"?ssid=12345678&ssNumber=12345678",trialBase+"?ssNumber=87654321",trialBase.replacingOccurrences(of:"https:",with:"http:"),trialBase.replacingOccurrences(of:"12345678",with:"12345679"),trialBase.replacingOccurrences(of:".com/",with:".com.example.org/")] {
+            try check(!ChaoxingReader.matches(URL(string:value)!,ss:"12345678"),"拒绝混合编号、异册及非官方试读地址")
+        }
+        let fixedGroup="第一章……2020\n\t第一节\t2"
+        try check(try BookmarkDraft.format(fixedGroup,preserveStructure:true)==fixedGroup,"原生无目标标题的年份不作页码")
         let sampleIDs=LibraryDirectory.IDs("SS号=12345678\r\nDX號：000000012345")
         try check(sampleIDs?.matches("DX","000000012345",ss:"12345678",dx:"")==true,"书库保留 DX 前导零")
         try check(sampleIDs?.matches("SS","12345678",ss:"",dx:"000000012346")==false,"书库拒绝第二书号冲突")

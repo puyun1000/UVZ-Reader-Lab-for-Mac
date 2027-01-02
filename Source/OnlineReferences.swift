@@ -26,7 +26,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
     let ssid=CenteredTextField(),text=ContentsTextView(),status=CenteredTextField(wrappingLabelWithString:"")
     let bookmarkButton=NSButton(title:"查询目录",target:nil,action:nil),adopt=NSButton(title:"添加到目录编辑…",target:nil,action:nil)
     private var task:Task<Void,Never>? { didSet {
-        for control in [nativeButton,organize,nextIssue,parentButton,groupButton,assign,resetSource,setBase,numberButton,storeButton,chapterButton,publicButton,volumeButton,moveButton,probeButton,base,offsetBox] as [NSControl] {control.isEnabled=task==nil}
+        for control in [nativeButton,organize,nextIssue,parentButton,groupButton,assign,resetSource,setBase,numberButton,storeButton,chaoxingButton,chapterButton,publicButton,volumeButton,moveButton,probeButton,base,offsetBox] as [NSControl] {control.isEnabled=task==nil}
         restoreButton.isEnabled=task==nil && unshifted != nil
     } }
     private var directorySSID:String?,closed=false
@@ -90,7 +90,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
         let controls = NSStackView(views: [CenteredTextField(labelWithString:"SS号"),ssid,nativeButton,storeButton,numberButton,query,bookmarkButton,portalButton])
         updatePrimary()
         controls.spacing=8;controls.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let explanation = CenteredTextField(wrappingLabelWithString: "可用浙图读秀或已配置的书签库。WBFan 限额，仅在“按号取书签”手动选用。")
+        let explanation = CenteredTextField(wrappingLabelWithString: "超星读书需核对 SS 号。WBFan 限额，仅手动选用。")
         explanation.font = .systemFont(ofSize:12);explanation.textColor = .secondaryLabelColor
         let scroll=ocrTextScroll(text,editable:true,font:.monospacedSystemFont(ofSize:13,weight:.regular));scroll.borderType = .bezelBorder
         text.isHorizontallyResizable=true;text.autoresizingMask=[]
@@ -120,7 +120,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
         reviewLabel.font = .systemFont(ofSize:12);reviewLabel.textColor = .secondaryLabelColor
         let checks=NSStackView(views:[button("重新校验",#selector(refreshReview)),probeButton,volumeButton,NSView(),CenteredTextField(labelWithString:"正文偏移"),offsetBox,moveButton,restoreButton])
         checks.spacing=8;checks.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let referenceRow=NSStackView(views:[chapterButton,button("核对层级与页码…",#selector(reconcile)),parentButton,explanation,NSView()])
+        let referenceRow=NSStackView(views:[chaoxingButton,chapterButton,button("核对层级与页码…",#selector(reconcile)),parentButton,explanation,NSView()])
         let root=NSStackView(views:[controls,referenceRow,workflow,comparison,baseRow,checks,reviewLabel,status,credit,bottom]);root.orientation = .vertical;root.distribution = .fill;root.alignment = .leading;root.spacing=12;root.translatesAutoresizingMaskIntoConstraints=false;let host=NSView();window.contentView=host;host.addSubview(root)
         for v in [controls,referenceRow,workflow,comparison,baseRow,checks,reviewLabel,status,bottom] {v.widthAnchor.constraint(equalTo:root.widthAnchor).isActive=true;if v !== comparison {v.setContentHuggingPriority(.required,for:.vertical)}}
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo:host.leadingAnchor,constant:20),root.trailingAnchor.constraint(equalTo:host.trailingAnchor,constant:-20),root.topAnchor.constraint(equalTo:host.topAnchor,constant:16),root.bottomAnchor.constraint(equalTo:host.bottomAnchor,constant:-16)])
@@ -182,6 +182,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
             requestStore(kind,number,db:db,map:settings.url(forKey:"BookmarkMapFile"),server:server)
         } catch {status.stringValue=error.localizedDescription}
     }
+    private var preserveStructure=false
     private var original:String?
     private var originalBase=""
     private var snapshot:BookmarkDraft?
@@ -322,13 +323,14 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
         guard task==nil else {return}
         do {
             let before=text.string
-            let after=try BookmarkDraft.format(before)
+            let after=try BookmarkDraft.format(before,preserveStructure:preserveStructure)
             if before != after {
                 unshifted=before;restoreButton.isEnabled=true
                 text.string=after;text.setSelectedRange(NSRange(location:0,length:0))
             }
             refreshReview()
-            status.stringValue=before==after ? "排版已规范。可点待核对项，或核对层级与页码。":"已整理分隔符、页码和明确的章节缩进。请核对预览，可还原。"
+            status.stringValue=preserveStructure ? "已保留原生目录层级和无页码标题。可在预览区手动调整、核对。" :
+                (before==after ? "排版已规范。可点待核对项，或核对层级与页码。":"已整理分隔符、页码和明确的章节缩进。请核对预览，可还原。")
         } catch {status.stringValue=error.localizedDescription}
     }
     @objc func restoreSource() {
@@ -535,7 +537,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
                     result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                 }
                 guard !closed,!Task.isCancelled else{return}
-                receiveDirectory(result.text,ssid:result.ss)
+                receiveDirectory(result.text,ssid:result.ss,native:true)
                 self.ssid.stringValue=result.ss
                 let source=form ? "WBFan":(db==nil ? "在线书签库":"本机书签库")
                 let count=result.text.split(separator:"\n").count
@@ -618,7 +620,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
                 let start=firstBodyPage
                 if !book.usesPDGNumbering && !(1...book.pages.count).contains(start ?? 0) {throw ReaderFailure("请先在补书签窗口填写正文起始物理页。")}
                 let value=try PublicDirectory.copied(body.string,sourceISBN:other.stringValue,expected:isbn.stringValue,book:book,base:start)
-                receiveDirectory(value.text,ssid:sourceSSID)
+                receiveDirectory(value.text,ssid:sourceSSID,native:true)
                 status.stringValue="手动核对的网页目录 · \(value.unresolved) 项无跳页，请确认分册与标题层级。"
                 return
             } catch {panel.informativeText=error.localizedDescription}
@@ -914,7 +916,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
         let chosen=match,pages=sourceBook?.pages ?? []
         let content=try await Task.detached(priority:.userInitiated){try LibraryDirectory.load(chosen,pages:pages)}.value
         guard !closed,!Task.isCancelled else{return}
-        receiveDirectory(content,ssid:kind=="SS" ? value:ss)
+        receiveDirectory(content,ssid:kind=="SS" ? value:ss,native:true)
         status.stringValue="本机书库 · \(content.split(separator:"\n").count) 条，请核对册次、层级和跳页。来源："+chosen.url.lastPathComponent
     }
     func requestNumber(_ kind:String,_ value:String,library:URL?=nil) {
@@ -935,7 +937,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
                 let work=Task.detached(priority:.userInitiated) { try NumberDirectory.fetch(kind,value) }
                 let result=try await withTaskCancellationHandler(operation:{try await work.value},onCancel:{work.cancel()})
                 guard !closed,!Task.isCancelled else{return}
-                receiveDirectory(result,ssid:kind=="SS" ? value:sourceSSID)
+                receiveDirectory(result,ssid:kind=="SS" ? value:sourceSSID,native:true)
                 status.stringValue="\(kind) \(value) · 原工具返回 \(result.split(separator:"\n").count) 条。请核对同册、层级和实际跳页，再添加到草稿。"
             } catch {
                 if !closed {status.stringValue=error.localizedDescription+(text.string.isEmpty ? "":" 原有文字仅保留供复制。")}
@@ -975,7 +977,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
             } else if ext=="txt",let raw=String(data:bytes,encoding:.utf8),raw.contains("\t"),!raw.contains("|") {
                 value=try NumberDirectory.parseText(raw.replacingOccurrences(of:"\u{feff}",with:""))
             } else {value=try NativeDirectory.parse(bytes,xml:ext=="xml",pages:sourceBook?.pages ?? [],expectedSS:sourceSSID,expectedDX:knownDX)}
-            receiveDirectory(value,ssid:sourceSSID)
+            receiveDirectory(value,ssid:sourceSSID,native:ext != "txt")
             status.stringValue="已导入 "+url.lastPathComponent+"。外部目录需人工核实是否与本书同册。"
         } catch {status.stringValue=error.localizedDescription}
     }
@@ -1088,6 +1090,54 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
             } catch {if !closed {status.stringValue=error.localizedDescription}}
         }
     }
+    private lazy var chaoxingButton=button("超星目录…",#selector(publicTrial))
+    @objc private func publicTrial() {
+        guard task==nil,!closed else {return}
+        let input=ssid.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        let resolve=input.isEmpty && sourceSSID.isEmpty && RecordIDs.digits(knownDX,6...20)
+        if !resolve && (try? ZhejiangBookmarkCodec.ssid(input))==nil {
+            status.stringValue="请填写 8 位 SS 号。仅有 DX 号时需先通过同册题录核号。";return
+        }
+        guard sourceSSID.isEmpty || sourceSSID==input else {status.stringValue="SS 号与当前图书不符，未开始检索。";return}
+        let dialog=NSAlert()
+        dialog.messageText="从超星读书试读页获取原生目录"
+        let title=CenteredTextField(frame:NSRect(x:0,y:0,width:330,height:26))
+        title.placeholderString="可选书名，留空仅匹配首页书单"
+        let term=query.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        title.stringValue=CatalogRecord.isbn(term)==nil ? term:(fields["书名"] ?? "")
+        dialog.accessoryView=title
+        dialog.informativeText=(resolve ? "先用本书题录在浙图读秀核对 DX 和 SS 号。\n":"核对 SS 号 "+input+"。\n")+"填写书名会把该检索词提交给超星读书，仅在试读页书号相符时采用目录。不会提交书籍文件。"+(text.string.isEmpty ? "":"\n获取成功将替换当前书签预览。")
+        dialog.addButton(withTitle:"获取目录");dialog.addButton(withTitle:"取消")
+        guard dialog.runModal() == .alertFirstButtonReturn else {return}
+        requestTrial(input,title:title.stringValue)
+    }
+    func requestTrial(_ input:String,title:String){
+        guard !closed,task==nil,sourceSSID.isEmpty || sourceSSID==input else {return}
+        bookmarkButton.isEnabled=false;localButton.isEnabled=false;portalButton.isEnabled=false
+        adopt.isEnabled=false;ssid.isEnabled=false;text.isEditable=false;query.isEnabled=false
+        task=Task { @MainActor [weak self] in
+            guard let self else {return}
+            defer {self.finish()}
+            do {
+                let update:(String)->Void={ [weak self] in self?.status.stringValue=$0 }
+                var local=fields
+                let term=title.trimmingCharacters(in:.whitespacesAndNewlines)
+                if !term.isEmpty {local["书名"]=term}
+                let target=input.isEmpty ? try await DXReader.resolve(knownDX,fields:local,on:window,progress:update):input
+                try Task.checkCancellation()
+                let result=try await ChaoxingReader().fetch(ss:target,title:title,on:window,progress:update)
+                try Task.checkCancellation()
+                guard !closed else {return}
+                ssid.stringValue=result.ssid
+                receiveDirectory(result.text,ssid:result.ssid,native:true)
+                status.stringValue=result.note
+            } catch {
+                guard !closed else {return}
+                status.stringValue=(error is CancellationError ? "查询已取消":error.localizedDescription)+(text.string.isEmpty ? "":" 已保留查询前的预览。")
+            }
+        }
+    }
+
     @objc func fetchDirectory() {
         let value=ssid.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         do {
@@ -1115,7 +1165,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
                     }
                     try Task.checkCancellation()
                     guard !self.closed else {return}
-                    self.receiveDirectory(result.text,ssid:result.ssid)
+                    self.receiveDirectory(result.text,ssid:result.ssid,native:true)
                     if !result.note.isEmpty {self.status.stringValue=result.note}
                     self.finish()
                 } catch {
@@ -1131,8 +1181,9 @@ final class OnlineReferences: NSObject,NSWindowDelegate,NSTextViewDelegate,NSTex
         text.isEditable=true;query.isEnabled=true
         adopt.isEnabled=onDirectory != nil && directorySSID != nil && (sourceSSID.isEmpty || directorySSID==sourceSSID)
         bookmarkButton.isEnabled=true;ssid.isEnabled=true;portalButton.isEnabled=true;localButton.isEnabled=true}}
-    func receiveDirectory(_ content:String,ssid value:String) {
+    func receiveDirectory(_ content:String,ssid value:String,native:Bool=false) {
         guard !closed else{return}
+        preserveStructure=native
         lastParent=nil;original=content;originalBase=base.stringValue
         text.string=content;text.undoManager?.removeAllActions(withTarget:text);text.setSelectedRange(NSRange(location:0,length:0))
         directorySSID=value;unshifted=nil;restoreButton.isEnabled=false;refreshReview()
