@@ -310,6 +310,13 @@ enum TextRecognition {
 
     // Unruled columns use stroke grouping, which also handles text with
     // deliberately wide spacing and Japanese kana of uneven height.
+    static func headingInColumn(_ image:CGImage,column:CGRect)->String? {
+        guard let parts=verticalParts(image,column:column),!parts.hasLeader,
+              let row=plainColumn(parts) ?? horizontalRow(parts.image,width:parts.width,height:parts.height,cells:parts.title),
+              let lines=try? request(row,options:RecognitionOptions(language:"zh-Hans",layout:"vertical")) else {return nil}
+        return ordered(lines).map(\.text).joined()
+    }
+
     private static func plainColumn(_ parts: VerticalParts) -> CGImage? {
         guard !parts.hasLeader else { return nil }
         let spans = runs(parts.ink, threshold: max(2, parts.width / 15), gap: max(1, parts.width / 8))

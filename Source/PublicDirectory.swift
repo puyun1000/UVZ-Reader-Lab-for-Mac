@@ -84,7 +84,7 @@ enum PublicDirectory {
         if provider == .sanmin {return try await EditionLookup.sanmin(isbn,book:book,base:base)}
         if provider == .compare {return try await compare(key,book:book,base:base)}
         let cfg=URLSessionConfiguration.ephemeral
-        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.46.0 (Macintosh; macOS; public book catalogue)"]
+        cfg.httpAdditionalHeaders=["User-Agent":"UVZReaderLab/0.47.0 (Macintosh; macOS; public book catalogue)"]
         cfg.urlCache=nil;cfg.httpCookieStorage=nil;cfg.urlCredentialStorage=nil
         cfg.timeoutIntervalForResource=22;cfg.timeoutIntervalForRequest=14
         let session=URLSession(configuration:cfg,delegate:Redirect(),delegateQueue:nil)

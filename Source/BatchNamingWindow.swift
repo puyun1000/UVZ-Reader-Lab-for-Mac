@@ -1098,7 +1098,7 @@ final class BatchNamingWindow: NSObject, NSSplitViewDelegate, NSWindowDelegate, 
                         guard let self, let controller else { return false }
                         let editor = BookEditor(book: book, allowPageRepair: false)
                         editor.currentPage = currentPage
-                        guard editor.insertReferenceContents(text,firstBodyPage:controller.firstBodyPage) else { return false }
+                        guard editor.insertReferenceContents(text,firstBodyPage:controller.firstBodyPage,replace:controller.replaceExisting) else { return false }
                         self.bookmarkEditor = editor
                         editor.beforeSave = {
                             guard try BatchNaming.fingerprint(url) == fingerprint else {

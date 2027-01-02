@@ -495,7 +495,7 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         controller.onImport = { [weak self] text,atEnd in self?.insertRecognizedContents(text,atEnd: atEnd) }
         controller.show(on: window)
     }
-    @discardableResult func insertReferenceContents(_ text:String,firstBodyPage:Int?=nil)->Bool {
+    @discardableResult func insertReferenceContents(_ text:String,firstBodyPage:Int?=nil,replace:Bool=false)->Bool {
         guard !busy,!window.hasDocumentDialog else{return false}
         if !textActive {showContentsTab()}
         guard commitText() else{return false}
@@ -506,7 +506,16 @@ final class BookEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             previewAddressing=PageAddressing(book,base:firstBodyPage)
         }
         activeCategory=0;categoryPopup.selectItem(at:0);categoryControl.selectedSegment=0;renderText()
-        insertRecognizedContents(text,atEnd:true,sourceName:"参考目录")
+        if replace {
+            textView.breakUndoCoalescing()
+            textView.insertText(text,replacementRange:NSRange(location:0,length:textView.string.utf16.count))
+            textView.breakUndoCoalescing()
+            textView.setSelectedRange(NSRange(location:0,length:0))
+            message.stringValue="参考目录已替换编辑草稿。请核对后保存，尚未修改图书。"
+            window.makeFirstResponder(textView)
+        } else {
+            insertRecognizedContents(text,atEnd:true,sourceName:"参考目录")
+        }
         return true
     }
     func insertRecognizedContents(_ text: String,atEnd: Bool,sourceName:String = "框选识别结果") {

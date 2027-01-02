@@ -79,7 +79,7 @@ def main():
     lines(['This is sample content for checking the original text of this publication.']*5)
    writer.showPage()
   writer.save();old=pdf.read_bytes();stamp=pdf.stat().st_mtime_ns
-  row=run('--batch-propose',mixed)['books'][0]['proposal']
+  row=run('--batch-propose',mixed,'-ocr.layout','auto','-ocr.language','auto')['books'][0]['proposal']
   by_page={p['physical']:p for p in row['pages']}
   assert sorted(by_page)==[*range(1,11),*range(15,25)],by_page.keys()
   assert by_page[18]['textLayer'] and by_page[18]['role']=='版权页',by_page[18]

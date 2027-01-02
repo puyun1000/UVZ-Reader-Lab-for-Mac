@@ -8,6 +8,7 @@ struct BookmarkReview {
         let line:Int, title:String, key:String, physical:Int
     }
     let book:BookArchive, base:Int, lines:[String], targets:[Target]
+    let sharedLines:Set<Int>
     let reference:[String:Int], summary:String, suggestion:Int?
     let orderedMatches:Int
     let differentBook:Bool
@@ -50,13 +51,16 @@ struct BookmarkReview {
         let map=PageAddressing(book,base:base)
         var targets=[Target](),prior = -1,count=0,reverse=0,last=0
         var matches=0,scriptMatches=0,difference:Int?
+        var shared=Set<Int>(),previous:(line:Int,depth:Int,page:Int)?
         for (i,line) in lines.enumerated() where !line.trimmingCharacters(in:.whitespaces).isEmpty {
             count+=1
             let level=line.prefix(while:{$0=="\t"}).count
             let fields=line.dropFirst(level).components(separatedBy:"\t")
             let title=fields[0].trimmingCharacters(in:.whitespaces)
             guard level<=prior+1,level<=32,!title.isEmpty,!title.contains("|"),fields.count<=2 else {throw ReaderFailure("第 \(i+1) 行的标题、层级或分隔符有误。")}
+            let parent=previous
             prior=level
+            previous=nil
             guard fields.count==2 else {
                 if count<=book.chapters.count {
                     let row=book.chapters[count-1]
@@ -87,6 +91,8 @@ struct BookmarkReview {
                     scriptMatches+=1
                 } else if difference==nil {difference=i+1}
             } else if difference==nil {difference=i+1}
+            if let parent,level==parent.depth+1,physical==parent.page {shared.insert(parent.line)}
+            previous=(i,level,physical)
             if address.group==5,address.number>0 {
                 if physical<last {reverse+=1}
                 last=physical
@@ -99,9 +105,10 @@ struct BookmarkReview {
             let k=Self.key(row.title)
             reference[k]=keys.insert(k).inserted ? row.pageIndex+1:0
         }
+        sharedLines=shared
         let frequency=Dictionary(grouping:targets,by:\.key)
         let pairs=targets.compactMap { target -> (Int,Int)? in
-            guard target.key.count>=2,frequency[target.key]?.count==1,let p=reference[target.key],p>0 else {return nil}
+            guard !shared.contains(target.line),target.key.count>=2,frequency[target.key]?.count==1,let p=reference[target.key],p>0 else {return nil}
             return (target.physical,p)
         }
         let opening=Self.prefacePage(lines,map:map)
@@ -130,6 +137,7 @@ struct BookmarkReview {
                 message+=" · 题名、层级、跳页逐项一致"
             }
         }
+        if !shared.isEmpty {message+=" · 父子同页 \(shared.count) 项，建议核对上级标题"}
         self.lines=lines;self.book=book;self.base=base;self.targets=targets
         self.reference=reference;self.suggestion=shift;self.summary=message
     }
@@ -153,7 +161,7 @@ struct BookmarkReview {
     func probe() throws ->(Int,Int) {
         let counts=Dictionary(grouping:targets,by:\.key)
         var seen=Set<Int>()
-        let candidates=targets.filter { $0.key.count>=4 && counts[$0.key]?.count==1 && seen.insert($0.physical).inserted }
+        let candidates=targets.filter { !sharedLines.contains($0.line) && $0.key.count>=4 && counts[$0.key]?.count==1 && seen.insert($0.physical).inserted }
         guard candidates.count>=3 else {throw ReaderFailure("至少需要三个不同页面的独有标题，每个不少于四个字。可手动核对偏移。")}
         let n=min(6,candidates.count)
         let anchors=(0..<n).map {candidates[$0*(candidates.count-1)/(n-1)]}
@@ -241,6 +249,8 @@ struct VolumeReview {
             guard r.key.count>=2,counts[r.key]?.count==1,let group=originals[r.key],group.count==1,
                   let c=group.first,c.unresolvedDAT==nil,book.pages.indices.contains(c.pageIndex) else {continue}
             matches[i]=c
+            if i+1<rows.count,rows[i+1].level==r.level+1,let page=try? map.resolve(r.token),
+               (try? map.resolve(rows[i+1].token))==page {continue}
             if let n=Int(r.token),n>0,(try? map.resolve(r.token))==c.pageIndex+1 {anchors.insert(c.pageIndex)}
         }
         var edited=rows.map(\.line),removed=Set<Int>(),notes=[String](),fixes=0,diffs=0,inside=Set<Int>()
@@ -394,6 +404,10 @@ struct BookmarkReconciliation {
                       let r=ids.first,chapters[r].unresolvedDAT==nil,let n=Int(tokens[i]),n>0,
                       tokens[i].utf8.allSatisfy({(48...57).contains($0)}),
                       let source=try? map.resolve(tokens[i]),book.pages.indices.contains(chapters[r].pageIndex) else {
+                    finishRun();continue
+                }
+                if i+1<rows.count,rows[i+1].level==row.level+1,
+                   (try? map.resolve(tokens[i+1]))==source {
                     finishRun();continue
                 }
                 let dest=chapters[r].pageIndex+1

@@ -80,7 +80,7 @@ final class ReaderController: NSResponder, NSWindowDelegate, NSOutlineViewDataSo
                 guard let self,let controller,self.book === source else{return false}
                 NativeDialog.dismiss(controller.window)
                 if self.editor == nil {self.showBookEditor(info:false)}
-                guard let editor=self.editor,editor.insertReferenceContents(text,firstBodyPage:controller.firstBodyPage) else {
+                guard let editor=self.editor,editor.insertReferenceContents(text,firstBodyPage:controller.firstBodyPage,replace:controller.replaceExisting) else {
                     controller.show(on:self.window)
                     return false
                 }

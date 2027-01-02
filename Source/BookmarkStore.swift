@@ -21,7 +21,8 @@ enum BookmarkStore {
             guard let n=value as? NSNumber,CFGetTypeID(n) != CFBooleanGetTypeID() else{return nil}
             return n.stringValue
         }
-        return try rows.map { item in
+        var needsChild:Int?
+        let result=try rows.map { item in
             for (k,v) in item {
                 switch k.lowercased() {
                 case "ssid","ssnumber":
@@ -33,8 +34,9 @@ enum BookmarkStore {
                 default:break
                 }
             }
+            let absent=item["p"]==nil || item["p"] is NSNull || integer(item["p"])==""
             guard let title=item["c"] as? String,!title.contains("|"),!title.contains("\n"),!title.contains("\r"),
-                  let page=integer(item["p"]),let number=Int(page),number>=0 else {throw malformed}
+                  let page=integer(absent ? "0":item["p"]),let number=Int(page),number>=0 else {throw malformed}
             let tabs=title.prefix(while:{$0=="\t"}).count
             var level=tabs
             if let depth=item["level"] {
@@ -47,9 +49,17 @@ enum BookmarkStore {
                 type=t
             }
             guard (0...32).contains(level),level<=previous+1 else {throw ReaderFailure("书签库返回的目录层级跳号。")}
+            guard needsChild==nil || level>needsChild! else {throw malformed}
+            needsChild=absent ? level:nil
+            if absent {
+                guard type==0 || type==6 else {throw malformed}
+                type=0
+            }
             previous=level
             return try NativeDirectory.format(String(title.dropFirst(tabs)),level:level,page:number,type:type)
         }.joined(separator:"\n")
+        guard needsChild==nil else {throw malformed}
+        return result
     }
 
     // Read only the first two unquoted, ASCII numeric fields, without loading

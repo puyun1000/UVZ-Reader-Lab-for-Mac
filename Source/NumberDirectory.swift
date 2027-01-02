@@ -43,10 +43,12 @@ enum NumberDirectory {
             let line=isolated ? raw.dropFirst():raw
             let depth=line.prefix(while:{$0=="\t"}).count
             let pair=line.dropFirst(depth).split(separator:"\t",omittingEmptySubsequences:false)
-            guard lines.count<10000,depth<=last+1,pair.count==2,
+            let page=pair.count==2 ? String(pair[1]):""
+            let group=(page.isEmpty || page=="0") && index+1<rows.count && rows[index+1].prefix(while:{$0=="\t"}).count==depth+1
+            guard lines.count<10000,depth<=last+1,(1...2).contains(pair.count),
                   !pair[0].localizedCaseInsensitiveContains("<html"),!pair[0].contains("\r"),
-                  pair[1].utf8.allSatisfy({(48...57).contains($0)}),let n=Int(pair[1]),n>0 else {throw invalid}
-            lines.append(try NativeDirectory.format(String(pair[0]),level:depth,page:n,type:6))
+                  page.utf8.allSatisfy({(48...57).contains($0)}),let n=Int(group ? "0":page),group || n>0 else {throw invalid}
+            lines.append(try NativeDirectory.format(String(pair[0]),level:depth,page:n,type:group ? 0:6))
             last=depth
         }
         guard !lines.isEmpty else { throw invalid }

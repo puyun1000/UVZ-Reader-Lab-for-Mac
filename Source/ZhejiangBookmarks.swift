@@ -68,7 +68,7 @@ enum ZhejiangBookmarkCodec {
     }
 
     static func directoryText(_ rows: [ZhejiangDirectoryRow]) -> String {
-        OnlineReferenceClient.directoryText(archiveLines(rows))
+        rows.map { String(repeating:"\t",count:$0.depth)+$0.title+($0.page>0 ? "\t"+String($0.page):"") }.joined(separator:"\n")
     }
 }
 
@@ -82,6 +82,7 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
     private var gradeOnly:Bool?
     private var hasGrade:Bool?
     private var nonzeroInsertions=0
+    private var needsChild:Int?
     private var gradeParents=[String]()
     private var parents=[String]()
     private var openNodes=[(depth:Int,id:String,level:Int)]()
@@ -165,7 +166,7 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
         parser.delegate=reader
         let parsed=parser.parse()
         if let error=reader.identityFailure {throw error}
-        guard parsed,parser.parserError==nil,!reader.invalid,!reader.lines.isEmpty else {
+        guard parsed,parser.parserError==nil,!reader.invalid,reader.needsChild==nil,!reader.lines.isEmpty else {
             throw ReaderFailure("未能完整解析超星 XML 目录，请核对标题、层级和页号。")
         }
         if let onlineKind {
@@ -199,7 +200,8 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
             identityFailure=error;invalid=true;parser.abortParsing();return
         }
         guard fields["Caption"] != nil || fields["PageNumber"] != nil else {return}
-        guard let title=fields["Caption"],let n=Int(fields["PageNumber"] ?? "") else {
+        let rawPage=(fields["PageNumber"] ?? "").trimmingCharacters(in:.whitespaces)
+        guard let title=fields["Caption"],let n=Int(rawPage.isEmpty ? "0":rawPage) else {
             invalid=true;parser.abortParsing();return
         }
         // Grade is a path of 2-character components in compatible DAT-style
@@ -248,7 +250,10 @@ final class NativeDirectory: NSObject, XMLParserDelegate {
         parents.append(key)
         openNodes.append((depth,key,level))
         // A zero without a page type is a section heading.
-        let type=fields["PageType"].map{Int($0) ?? -1} ?? (n==0 ? 0:6)
+        guard needsChild==nil || level>needsChild! else {invalid=true;parser.abortParsing();return}
+        var type=fields["PageType"].map{Int($0) ?? -1} ?? (n==0 ? 0:6)
+        needsChild=rawPage.isEmpty ? level:nil
+        if rawPage.isEmpty,type==6 {type=0}
         guard let line=try? Self.format(title,level:level,page:n,type:type) else {
             invalid=true;parser.abortParsing();return
         }

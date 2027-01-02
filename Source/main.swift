@@ -156,7 +156,7 @@ if args.count==7 && args[1]=="--verify-public-directory" {
             guard panel.adopt.isEnabled else {throw ReaderFailure(panel.status.stringValue)}
             let content=panel.text.string
             let check=try BookmarkReview(content,book:book)
-            panel.adoptDirectory()
+            panel.transfer(replacing:false)
             guard editor.textView.string.hasSuffix(content) else {throw ReaderFailure("目录草稿文本不同。")}
             let rows=try ContentsTextCodec.chapters(content,book:book)
             try emit(["count":rows.count,"status":check.summary,"pages":rows.map(\.page),"levels":rows.map(\.level),"text":content,"draft":true])
@@ -165,6 +165,140 @@ if args.count==7 && args[1]=="--verify-public-directory" {
     }
     NSApp.run()
 }
+// End-to-end diagnostic. Only the throwaway copy can reach the save code.
+if (5...6).contains(args.count) && args[1]=="--verify-native-workflow" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        let fm=FileManager.default
+        let folder=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        var status:Int32=1
+        do {
+            let origin=URL(fileURLWithPath:args[2])
+            guard ["pdf","zip","uvz","djvu","djv"].contains(origin.pathExtension.lowercased()),
+                  try origin.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile==true else {throw ReaderFailure("需要普通图书文件。")}
+            try fm.createDirectory(at:folder,withIntermediateDirectories:false)
+            let url=folder.appendingPathComponent(origin.lastPathComponent)
+            try fm.copyItem(at:origin,to:url)
+            let book=try BookArchive(url:url)
+            let draft=FilenameDraft(book:book)
+            let panel=OnlineReferences(ssid:draft.ss,fields:draft.metadata,mode:.bookmarks)
+            panel.sourceBook=book
+            let editor=BookEditor(book:book)
+            var received=false,saved=false
+            panel.onDirectory={ [weak panel] text in
+                received=editor.insertReferenceContents(text,firstBodyPage:panel?.firstBodyPage,replace:panel?.replaceExisting==true)
+                return received
+            }
+            panel.show()
+            if args[4].hasPrefix("--database=") || args[4].hasPrefix("--endpoint=") {
+                let suite="test."+UUID().uuidString
+                let settings=UserDefaults(suiteName:suite)!
+                defer {settings.removePersistentDomain(forName:suite)}
+                for fallback in [2,3] {
+                    settings.set(fallback,forKey:"BookmarkSource")
+                    guard OnlineReferences.primaryChoice(settings)==nil else {throw ReaderFailure("备选不能成为首选。")}
+                }
+                if args[4].hasPrefix("--database=") {
+                    settings.set(0,forKey:"BookmarkSource")
+                    settings.set(URL(fileURLWithPath:String(args[4].dropFirst(11))),forKey:"BookmarkStoreFile")
+                } else {
+                    settings.set(1,forKey:"BookmarkSource")
+                    settings.set(String(args[4].dropFirst(11)),forKey:"BookmarkStoreServer")
+                }
+                guard OnlineReferences.primaryChoice(settings) != nil else {throw ReaderFailure("服务配置无效。")}
+                panel.ssid.stringValue=args[3];panel.requestPrimary(settings)
+                while !panel.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
+            } else {
+                let input=try String(contentsOfFile:args[4],encoding:.utf8)
+                panel.receiveDirectory(input,ssid:args[3])
+            }
+            guard panel.adopt.isEnabled,let proof=panel.proof else {throw ReaderFailure(panel.status.stringValue)}
+            let original=panel.text.string
+            if args.last=="--check-indent" {
+                let selection=(original as NSString).lineRange(for:NSRange(location:0,length:original.utf16.count))
+                panel.text.setSelectedRange(selection);panel.indentSelection()
+                let expected=original.components(separatedBy:"\n").map{"\t"+$0}.joined(separator:"\n")
+                guard panel.text.string==expected else {throw ReaderFailure("批量缩进校验失败。")}
+                panel.outdentSelection()
+                guard panel.text.string==original else {throw ReaderFailure("批量提升校验失败。")}
+            }
+            panel.arrange()
+            let arranged=panel.text.string
+            panel.restoreSource()
+            guard original==panel.text.string else {throw ReaderFailure("未恢复原稿。")}
+            panel.arrange()
+            guard arranged==panel.text.string else {throw ReaderFailure("排版不稳定。")}
+            var fixed=false
+            if !book.usesPDGNumbering,args.count==6,args[5].hasPrefix("--base="),
+               let first=Int(args[5].dropFirst(7)),(1...book.pages.count).contains(first) {
+                proof.showPage(first-1);panel.useCurrentBase()
+            }
+            let report=try BookmarkDraft(arranged,book:book,base:panel.firstBodyPage ?? 1)
+            if let bad=report.issues.first,args.last=="--check-indent",report.issues.count==1 {
+                panel.focusIssue()
+                guard panel.text.selectedRange()==report.rows[bad].range else {throw ReaderFailure("问题定位不符。")}
+                proof.showPage(book.pages.count-1);panel.assignPage();fixed=true
+            }
+            let shared=report.parents
+            if args.last=="--clear-parent" {
+                panel.text.setSelectedRange(report.rows[0].range);panel.clearParentTarget()
+            }
+            if let flag=args.last,flag.hasPrefix("--review-parents=") {
+                for value in flag.dropFirst("--review-parents=".count).split(separator:",") {
+                    let current=try BookmarkDraft(panel.text.string,book:book,base:panel.firstBodyPage ?? 1)
+                    guard let i=Int(value),current.parents.contains(i),let page=current.rows[i].page else {throw ReaderFailure("需选取父子同页项目。")}
+                    let before=panel.text.string
+                    panel.text.setSelectedRange(current.rows[i].range)
+                    panel.checkParent()
+                    while !panel.text.isEditable {try await Task.sleep(nanoseconds:100_000_000)}
+                    guard panel.text.string==before,panel.text.selectedRange()==current.rows[i].range else {throw ReaderFailure("未确认前书签内容或选区已变。")}
+                    if let p=proof.page,p != page-1 {panel.assignPage()}
+                }
+            }
+            if args.last=="--check-parent" {
+                panel.checkParent()
+                while !panel.text.isEditable {try await Task.sleep(nanoseconds:100_000_000)}
+                guard panel.text.string==arranged,proof.page==1 else {throw ReaderFailure("上级标题原页建议不符。"+panel.status.stringValue)}
+                panel.assignPage()
+            }
+            let expected=try ContentsTextCodec.chapters(panel.text.string,book:book,base:panel.firstBodyPage ?? 1)
+            let ready=try BookmarkDraft(panel.text.string,book:book,base:panel.firstBodyPage ?? 1)
+            guard !expected.isEmpty,expected.count==ready.rows.count else {throw ReaderFailure("目录项数量不符。")}
+            for j in Set([0,expected.count/2,expected.count-1]) where expected[j].page>0 {
+                panel.text.setSelectedRange(ready.rows[j].range)
+                guard proof.page==expected[j].page-1 else {throw ReaderFailure("预览与目标不符。")}
+            }
+            let proofSize=proof.bounds.size
+            if let path=ProcessInfo.processInfo.environment["READERLAB_TEST_CAPTURE"],let view=panel.window.contentView {
+                try await Task.sleep(nanoseconds:400_000_000)
+                if let image=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                    view.cacheDisplay(in:view.bounds,to:image)
+                    try image.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path))
+                }
+            }
+            panel.transfer(replacing:true)
+            guard received,editor.textView.string==panel.text.string else {throw ReaderFailure("草稿未完整交接。"+panel.status.stringValue)}
+            panel.close()
+            editor.onSaved={_ in saved=true}
+            editor.window.makeKeyAndOrderFront(nil)
+            editor.saveDraft()
+            while editor.isSaving {try await Task.sleep(nanoseconds:100_000_000)}
+            guard saved else {throw ReaderFailure("临时副本未保存。")}
+            let reopened=try BookArchive(url:url)
+            guard reopened.chapters.count==expected.count,reopened.pages.count==book.pages.count,
+                  zip(reopened.chapters,expected).allSatisfy({$0.title==$1.title && $0.level==$1.level && $0.pageIndex+1==$1.page})
+            else {throw ReaderFailure("保存回读的目录层级、题名或页码不符。")}
+            try emit(["stored":true,"fixed":fixed,"shared":shared,"width":proofSize.width,"height":proofSize.height,
+                      "pages":expected.map(\.page),"levels":expected.map(\.level),"titles":expected.map(\.title)])
+            status=0
+        } catch {fputs(error.localizedDescription+"\n",stderr)}
+        try? fm.removeItem(at:folder)
+        exit(status)
+    }
+    NSApp.run()
+}
+
 // Read-only source and correction tests. No automatic service discovery.
 if args.count==7 && args[1]=="--verify-bookmark-store" {
     _=NSApplication.shared
@@ -190,7 +324,7 @@ if args.count==7 && args[1]=="--verify-bookmark-store" {
                 guard before==panel.text.string else {throw ReaderFailure("还原失败")}
                 try panel.applyShift(delta,confirm:false)
             }
-            panel.adoptDirectory()
+            panel.transfer(replacing:false)
             guard editor.textView.string.hasSuffix(panel.text.string) else {throw ReaderFailure("未添加到草稿。")}
             let rows=try ContentsTextCodec.chapters(panel.text.string,book:book)
             try emit(["count":rows.count,"ss":panel.ssid.stringValue,"originalCount":book.chapters.count,"matchedBeforeShift":check.orderedMatches,"titles":rows.map(\.title),"offset":delta,"pages":rows.map(\.page),"levels":rows.map(\.level)])
@@ -278,7 +412,7 @@ if args.count==6,(args[1]=="--verify-local-bookmarks" && args[5]=="--allow-exter
             query.requestNumber(args[3],args[4],library:args[1]=="--verify-library-bookmarks" ? URL(fileURLWithPath:args[5]):nil)
             while !query.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
             guard query.adopt.isEnabled else {throw ReaderFailure(query.status.stringValue)}
-            query.adoptDirectory()
+            query.transfer(replacing:false)
             let text=query.text.string
             guard added,editor.textView.string.hasSuffix(text) else {throw ReaderFailure("草稿与查询文本不一致")}
             let rows=try ContentsTextCodec.chapters(text,book:book,base:1,defaultGroup:5,allowUnresolved:false)
@@ -308,7 +442,7 @@ if args.count==6,args[1]=="--verify-directory-pages" {
             query.recognizePages(first...last,in:book)
             while !query.bookmarkButton.isEnabled {try await Task.sleep(nanoseconds:100_000_000)}
             guard query.adopt.isEnabled else {throw ReaderFailure(query.status.stringValue)}
-            query.adoptDirectory()
+            query.transfer(replacing:false)
             let text=query.text.string
             guard imported,editor.textView.string.contains(text.trimmingCharacters(in:.whitespacesAndNewlines)) else {throw ReaderFailure("目录草稿不一致")}
             let rows=text.split(separator:"\n")
@@ -738,6 +872,9 @@ if args.count == 2,args[1] == "--online-model-tests" {
         try check((try? NumberDirectory.validate("SS","1234567x"))==nil,"拒绝带字母的 SS 号")
         try check((try? NumberDirectory.validate("DX","000001&x"))==nil,"拒绝 DX 号夹带网址参数")
         // Bookmark record conversion (原书签记录格式保持不变)
+        try check(BookmarkDraft.titleMatches("近代城市形成和变迁","近代城市的形成和变迁") &&
+                  !BookmarkDraft.titleMatches("城市形成","城市的形成") &&
+                  !BookmarkDraft.titleMatches("近代城市的形成和变","近代城市的形成和变迁"),"长竖排标题只容许漏一个的，不忽略其他字或短标题差异")
         let parsed=OnlineReferenceClient.directoryText("分组|01|0|0|0\n正文|0101|2|0|6\n版权|02|1|0|3")
         try check(parsed == "分组\n\t正文\t2\n版权\tleg1","DAT分组、层级与类型页号转换")
         try check(OnlineReferenceClient.directoryText("章一\t10") == "章一\t10","普通文本保持可编辑格式")

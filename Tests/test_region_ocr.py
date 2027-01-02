@@ -20,7 +20,8 @@ def fixture(folder):
     return book
 
 def run(*args,ok=True):
-    result=subprocess.run([str(EXE),*map(str,args)],capture_output=True,text=True,timeout=90)
+    options=['-ocr.layout','auto','-ocr.language','auto'] if args[0]=='--ocr-region' else []
+    result=subprocess.run([str(EXE),*map(str,args),*options],capture_output=True,text=True,timeout=90)
     assert (result.returncode==0)==ok,(args,result.stdout,result.stderr)
     return json.loads(result.stdout) if ok else result.stderr
 

@@ -1,12 +1,21 @@
-# UVZ Reader Lab 0.46.0
+# UVZ Reader Lab 0.47.0
 
 独立实现的原生macOS扫描图书阅读与整理应用。支持UVZ／ZIP、PDZ、EPUB、PDG及PDG文件夹、PDF、DjVu和多页TIFF。适用于Apple芯片Mac、macOS14及以上；当前使用临时签名，未经Apple公证。
 
-“按号取书签”可通过 [WBFan](https://wbfan.site/duxiu/bookmark/) 单次查询 SS，或直接连接用户提供的 SQLite 文件或兼容服务，接口参考 [dx_bookmark](https://github.com/bigmouse0001/dx_bookmark) 的公开字段与路由，未捆绑该项目的代码、数据或程序。
+“按号取书签”可连接用户提供的 SQLite 文件或兼容服务。[WBFan](https://wbfan.site/duxiu/bookmark/) 有查询额度，仅作手动备选。接口参考 [dx_bookmark](https://github.com/bigmouse0001/dx_bookmark) 的公开字段与路由，未捆绑该项目的代码、数据或程序。
 
 补书签可按 SS 或 DX 号在指定本机书库中查找同册原生目录，也可以[按 SS 或 DX 号联动本机工具](Tools/BookmarkBridge/README.md)，也支持在浙图核对同册后尝试读取原生 XML 或文字目录，也能按物理页范围识别本书目录。自动识别结果先进入可核对的编辑草稿。
 
 **历史版本：[版本历史与下载](Docs/VersionHistory.md) · [每次更新记录](CHANGELOG.md) · [全部发行版](https://github.com/puyun1000/UVZ-Reader-Lab-for-Mac/releases)**。原包、仅源码和仅文字记录分别标明；历史附件长期保留。
+
+## 0.47.0 · 2027.01.02
+
+- 单本与批量“补书签”支持在同一窗口查询、排版和核对。可使用浙图读秀、本机书签库或获授权的在线服务。WBFan 仅供手动备选，不自动重试或切换。
+- 无页码的上级保留为分组。“父子同页”可逐项核对原目标与此前最多六页。发现独立标题页时预览候选，确认后仅修改上级。
+- 新增目录与原页并排校对。点选条目查看目标，可定位异常、改变跳页、设定正文首页和恢复原稿。
+- 一键整理分隔符、页码和明确的章节目次，保留原有缩进。支持多行升降级。已有目录可选替换草稿或追加，保存前不改原书。
+
+[实测范围和限制](Docs/Validation-0.47.0.md)
 
 ## 0.46.0 · 2027.01.02
 
