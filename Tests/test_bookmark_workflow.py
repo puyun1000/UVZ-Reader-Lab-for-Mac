@@ -14,7 +14,8 @@ from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
 app=Path(__file__).resolve().parents[1]/'UVZ Reader Lab.app/Contents/MacOS/UVZReaderLab'
-checks=[]
+checks=json.loads(subprocess.check_output([app,'--verify-reader-tree'],timeout=30))['checks']
+assert len(checks)==5
 def check(value,name):
     assert value,name
     checks.append(name)

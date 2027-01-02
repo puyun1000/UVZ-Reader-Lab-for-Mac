@@ -445,7 +445,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         web?.configuration.preferences.inactiveSchedulingPolicy = .throttle
     }
     func windowShouldClose(_ sender:NSWindow)->Bool {close();return false}
-    private func reserve(_ parent:NSWindow,source:CatalogSource) throws ->Int {
+    private func reserve(_ parent:NSWindow,source:CatalogSource,reuseReader:Bool=false) throws ->Int {
         // A deliberate query supersedes a silent warm-up. Leave a visible
         // verification panel alone so that typed text is not discarded.
         if startupAttempt,owner != nil,!window.isVisible {
@@ -462,7 +462,7 @@ final class CatalogBrowser:NSObject,NSWindowDelegate,WKNavigationDelegate,WKUIDe
         web.configuration.preferences.inactiveSchedulingPolicy = .none
         startingAfter = -1
         restoring=false
-        if web.url==nil || failure != nil || (!isBook && !web.isLoading && !waitingForLogin) {
+        if !reuseReader && (web.url==nil || failure != nil || (!isBook && !web.isLoading && !waitingForLogin)) {
             startingAfter=committed
             if source == .zhejiang,firstZhejiangVisit,keepLogin.state == .on {
                 firstZhejiangVisit=false
@@ -990,11 +990,29 @@ extension CatalogBrowser {
         let needsSS=ssid.isEmpty
         if needsSS && !RecordIDs.digits(localDX,6...20) {throw ReaderFailure("请填入 SS 号，或在本书图书信息中提供 DX 号。")}
         let known=needsSS ? "":try ZhejiangBookmarkCodec.ssid(ssid)
+        // The user may already have the matching trial open. Reuse the
+        // verified document only, never persist or reconstruct its URL.
+        if route == .zhejiang,owner==nil,!web.isLoading,failure==nil,isDirectoryPage,
+           let url=web.url,let pair=RecordIDs.readerPath(url),
+           known.isEmpty || pair.ss==known,localDX.isEmpty || pair.dx==localDX {
+            let id=try reserve(parent,source:.zhejiang,reuseReader:true)
+            defer {
+                if id==generation {
+                    hide();owner=nil
+                    web.configuration.preferences.inactiveSchedulingPolicy = .throttle
+                }
+            }
+            progress("正在核对已打开的同册阅读器…")
+            if let result=try await readCurrentTree(id:id,ss:pair.ss,dx:pair.dx,viewer:true) {
+                if needsSS {verifiedSS?(pair.ss)}
+                return result
+            }
+        }
         guard !CatalogHits.terms(fields).isEmpty else {
             throw ReaderFailure("缺少 ISBN 或书名，无法在浙图定位图书。请先补全图书信息，或在浙图检索中采用题录后再试。")
         }
         progress("正在通过浙图检索定位该书…")
-        let hits=try await search(fields,on:parent,source:.zhejiang,exactDX:needsSS ? localDX:nil,progress:progress)
+        let hits=try await search(fields,on:parent,source:.zhejiang,exactDX:(!localDX.isEmpty && (needsSS || fields["SS号"]==known)) ? localDX:nil,progress:progress)
         try Task.checkCancellation()
         let target=needsSS ? try DXReader.matchedSS(localDX,records:hits.records,fields:fields):known
         let targetIsCurrent=needsSS || fields["SS号"]==target
@@ -1057,7 +1075,7 @@ extension CatalogBrowser {
         """#,[:])
         let deadline=Date().addingTimeInterval(3)
         var state="none"
-        var rows:[ZhejiangDirectoryRow]=[]
+        var detail:Any?
         while true {
             try Task.checkCancellation()
             try validate(id)
@@ -1065,11 +1083,8 @@ extension CatalogBrowser {
             try validate(id)
             guard committed==detailVersion else {throw ReaderFailure("详情页面已切换，请重新核对本书。")}
             state=(raw as? [String:Any])?["state"] as? String ?? "none"
-            if state=="directory" {
-                rows=try ZhejiangBookmarkCodec.rows(from:raw)
-                if !rows.isEmpty {break}
-                state="none"
-            }
+
+            if state=="directory" || state=="oversize" {detail=raw;break}
             if state=="login" || state=="verify" || state=="notdetail" {break}
             if Date()>deadline {break}
             try await Task.sleep(nanoseconds:500_000_000)
@@ -1084,30 +1099,31 @@ extension CatalogBrowser {
         }
         let verified = !pageSS.isEmpty || (targetIsCurrent && dx==localDX) ||
             (matched[0].values["SS号"]==target && !matched[0].inferredSS)
-        if verified {
-            if let xml=try await nativeTree(id:id,ss:target,dx:dx) {
-                return ZhejiangDirectoryResult(ssid:target,rows:[],text:xml,note:"已读取原生 XML 目录，请核对页号和层级。")
-            }
-            try validate(id)
-            guard committed==detailVersion else {throw CancellationError()}
-            if !rows.isEmpty {
-                return ZhejiangDirectoryResult(ssid:target,rows:rows,text:ZhejiangBookmarkCodec.directoryText(rows),note:"已读取详情页文字目录，请核对目标与层级。")
-            }
+        if verified,let native=try await readCurrentTree(id:id,ss:target,dx:dx,viewer:false) {return native}
+        func fallback() throws -> ZhejiangDirectoryResult {
+            guard verified,let detail else {throw ReaderFailure("该书未提供可核实的原生目录树或同册详情目录。")}
+            guard state != "oversize" else {throw ReaderFailure("详情目录超过条目数或标题长度限制，未截取部分目录。")}
+            let rows=try ZhejiangBookmarkCodec.rows(from:detail)
+            guard !rows.isEmpty else {throw ReaderFailure("同册详情目录为空。")}
+            return ZhejiangDirectoryResult(ssid:target,rows:rows,text:ZhejiangBookmarkCodec.directoryText(rows),
+                note:"未取得原生树，仅载入同册详情页文字目录，请核对完整性、页号和层级。")
         }
         progress("正在检查同册阅读器的原生目录树…")
-        let previous=committed
-        let clicked=await runScript(CatalogPage.openDirectoryReader,["dx":dx])
         try validate(id)
-        guard clicked as? Bool==true else {throw ReaderFailure("该详情页没有可用的原生目录或同册阅读入口。")}
+        guard committed==detailVersion,!web.isLoading else {throw CancellationError()}
+        let previous=committed
+        let clicked=await runScript(CatalogPage.openDirectoryReader,["dx":dx,"ss":target])
+        try validate(id)
+        if clicked as? Bool==false,previous==committed,!web.isLoading {return try fallback()}
+        guard clicked as? Bool==true || previous != committed else {throw ReaderFailure("未能核实阅读入口，请重新获取。")}
         defer {
             if generation==id,committed != previous,web.canGoBack {web.goBack()}
         }
         let until=Date().addingTimeInterval(20)
-        var recognized=false
         while Date()<until {
             try await Task.sleep(nanoseconds:400_000_000)
             try validate(id)
-            guard committed != previous,isBook,let url=web.url else {continue}
+            guard committed != previous,isDirectoryPage,let url=web.url else {continue}
             let version=committed
             if let identity=RecordIDs.readerPath(url) {
                 guard identity.ss==target,identity.dx==dx else {throw ReaderFailure("阅读入口的 SS 号或 DX 号不一致，已停止获取。")}
@@ -1116,45 +1132,74 @@ extension CatalogBrowser {
                 try validate(id)
                 guard version==committed,sameBook as? Bool==true else {continue}
             } else {continue}
-            let state=await runScript(#"""
-            if(document.querySelector('#ztree[param]'))return 'tree';
-            if(document.readyState==='complete' && document.querySelector('#pageinfo'))return 'viewer';
-            return 'waiting';
-            """#,[:]) as? String
-            try validate(id)
-            guard version==committed else {continue}
-            recognized=true
-            if state=="tree" {
-                if let xml=try await nativeTree(id:id,ss:target,dx:dx) {
-                    return ZhejiangDirectoryResult(ssid:target,rows:[],text:xml,note:"已核对同册 SS、DX 号并读取阅读器原生 XML 目录。")
-                }
-                throw ReaderFailure("阅读器的目录链接在本次授权会话中不可用。可导入已取得的 XML 或 BookContents.dat。")
-            }
-            // Some viewers only expose a rendered, accessible book tree.
-            // Read it after checking this navigation's book identifiers.
-            if state=="viewer",until.timeIntervalSinceNow<15 {
-                let raw=await runScript("return "+CatalogPage.visibleBookTree,["ss":target,"dx":dx])
-                try validate(id)
-                guard version==committed else {continue}
-                let entries=try ZhejiangBookmarkCodec.rows(from:raw)
-                if !entries.isEmpty {
-                    return ZhejiangDirectoryResult(ssid:target,rows:entries,text:ZhejiangBookmarkCodec.directoryText(entries),
-                        note:"已读取同册阅读页可见目录，请核对层级、页码和完整性。")
-                }
-            }
-            if state=="viewer",until.timeIntervalSinceNow<11 {break}
+            if let native=try await readCurrentTree(id:id,ss:target,dx:dx,viewer:true) {return native}
+            return try fallback()
         }
-        throw ReaderFailure(recognized ? "本册阅读器未提供可读取的原生目录树。可导入目录文件，或单独识别本书目录页。" : "未能核实阅读器与当前图书的对应关系。请检查登录与书号。")
+        throw ReaderFailure("未能核实阅读器与当前图书的对应关系。请检查登录与书号。")
     }
 
-    @MainActor private func nativeTree(id:Int,ss:String,dx:String) async throws ->String? {
-        try validate(id)
-        let version=committed
-        guard isBook,let encoded=await runScript(CatalogPage.catalogXML,[:]) as? String,
-              let data=Data(base64Encoded:encoded) else {return nil}
-        try validate(id)
-        guard version==committed else {throw CancellationError()}
-        return try NativeDirectory.parse(data,xml:true,expectedSS:ss,expectedDX:dx)
+    private var isDirectoryPage:Bool {
+        if isBook {return true}
+        guard let url=web.url,["img.duxiu.com","img1.duxiu.com"].contains(url.host?.lowercased() ?? "") else {return false}
+        return RecordIDs.readerPath(url) != nil
+    }
+
+    // Keep the identity check and all follow-up reads on one document.
+    // A challenge, partial tree or inconsistent book must never silently
+    // become a successful plain-text import.
+    @MainActor private func readCurrentTree(id:Int,ss:String,dx:String,viewer:Bool) async throws -> ZhejiangDirectoryResult? {
+        let version=committed, location=web.url
+        let deadline=Date().addingTimeInterval(9)
+        var requested=false,previous=[ZhejiangDirectoryRow](),sawTree=false
+        func check() throws {
+            try validate(id)
+            guard version==committed,location==web.url,isDirectoryPage else {throw CancellationError()}
+        }
+        repeat {
+            try check()
+            let state=await runScript("return "+CatalogPage.readerState,[:]) as? String
+            try check()
+            guard let state,state != "verify" else {throw ReaderFailure("请核对阅读页登录或验证状态，未导入目录。")}
+            if state=="tree" && !requested {
+                requested=true
+                let response=await runScript(CatalogPage.catalogXML,[:])
+                try check()
+                if let encoded=response as? String {
+                    switch encoded {
+                    case "denied":throw ReaderFailure("目录服务要求验证或暂时限制访问，请在阅读页核实。")
+                    case "oversize":throw ReaderFailure("目录超过 2 MB，未导入部分数据。")
+                    case "unavailable":throw ReaderFailure("目录服务暂时不可用，请稍后重试。")
+                    default:
+                        guard let data=Data(base64Encoded:encoded) else {throw ReaderFailure("目录响应无效。")}
+                        let parsed=try NativeDirectory.parseXML(data,expectedSS:ss,expectedDX:dx)
+                        try check()
+                        return ZhejiangDirectoryResult(ssid:ss,rows:[],text:parsed.text,
+                            note:"已读取同册原生 XML 目录，请核对页号和层级。" + (parsed.insertions>0 ? "含插页提示，未据此平移页码。":""))
+                    }
+                }
+                continue
+            }
+            if state=="tree" || state=="directory" || state=="viewer" {
+                let raw=await runScript("return "+CatalogPage.visibleBookTree,["ss":ss,"dx":dx])
+                try check()
+                if let issue=(raw as? [String:Any])?["state"] as? String,["conflict","ambiguous"].contains(issue) {
+                    throw ReaderFailure("目录树的书号或来源有冲突，未导入。")
+                }
+                let entries=try ZhejiangBookmarkCodec.rows(from:raw)
+                if !entries.isEmpty && entries==previous && !web.isLoading {
+                    return ZhejiangDirectoryResult(ssid:ss,rows:entries,text:ZhejiangBookmarkCodec.directoryText(entries),
+                        note:"已读取同册阅读页可见目录，请核对层级、页码和完整性。")
+                }
+                previous=entries
+                sawTree=sawTree || state=="directory" || !entries.isEmpty
+            } else {previous=[]}
+            if !viewer && !sawTree && state != "tree" {return nil}
+            if Date()>=deadline {
+                if !sawTree && state=="viewer" && !web.isLoading {return nil}
+                throw ReaderFailure("阅读页目录未完整加载，请展开并核对目录后重试。")
+            }
+            try await Task.sleep(nanoseconds:450_000_000)
+        } while true
     }
 }
 
@@ -1243,5 +1288,55 @@ extension CatalogBrowser {
             }
         }
         throw ReaderFailure("读秀未在时限内显示同册目次，请稍后重试。")
+    }
+}
+
+extension CatalogBrowser {
+    // Diagnostic in a disposable WebKit store. The address only supplies a
+    // base URL for the embedded fixture. No query terms or remote resources.
+    @MainActor static func verifyReaderTree() async throws -> [String] {
+        let browser=CatalogBrowser()
+        browser.web.removeFromSuperview()
+        browser.store=WKWebsiteDataStore.nonPersistent()
+        browser.mount()
+        browser.window.contentView?.layoutSubtreeIfNeeded()
+        defer {browser.close()}
+        let parent=NSWindow(contentRect:NSRect(x:0,y:0,width:500,height:320),styleMask:.titled,backing:.buffered,defer:false)
+        let ss="12345678",dx="000006050222"
+        let base=URL(string:"https://img.duxiu.com/jpgfs/book/base/\(ss)/test/preview.shtml?url=https%3A%2F%2Fbook.duxiu.com%2FbookDetail.jsp%3Fdxid%3D\(dx)")!
+        let html="""
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'">
+        <div id="toc">简略摘要 …… 1</div>
+        <div role="tree" aria-label="图书目录" data-ssid="\(ss)" data-dxid="\(dx)">
+          <div role="treeitem" aria-level="1">第一编</div>
+          <div role="treeitem" aria-level="2" data-body-page="8">第一章</div>
+          <div role="treeitem" aria-level="3" data-body-page="8">第一节</div>
+        </div>
+        """
+        browser.web.loadHTMLString(html,baseURL:base)
+        let end=Date().addingTimeInterval(10)
+        while browser.web.isLoading || browser.committed==0 {
+            guard Date()<end else {throw ReaderFailure("阅读页测试超时")}
+            try await Task.sleep(nanoseconds:100_000_000)
+        }
+        var checks=[String]()
+        func fetch(_ ss:String,_ dx:String) async throws -> ZhejiangDirectoryResult {
+            try await browser.fetchDirectory(ssid:ss,fields:["DX号":dx],on:parent,progress:{_ in})
+        }
+        for (sid,did) in [(ss,""),("",dx)] {
+            let result=try await fetch(sid,did)
+            guard result.ssid==ss,result.text=="第一编\n\t第一章\t8\n\t\t第一节\t8" else {throw ReaderFailure("阅读页目录与预期不符")}
+            checks.append(sid.isEmpty ? "已开阅读页按 DX 复核同册并保留无页码上级":"已开阅读页按 SS 复核同册并保留同页父子")
+        }
+        guard (try? await fetch(ss,"000006050223"))==nil else {throw ReaderFailure("异册阅读页未拒绝")}
+        checks.append("不采纳冲突的双号")
+        for (js,reason) in [("document.querySelector('[role=tree]').dataset.ssid='87654321'","冲突"),
+                            ("document.body.insertAdjacentHTML('afterbegin','<input type=password>')","验证")] {
+            _=await browser.runScript(js,[:])
+            do {_=try await fetch(ss,dx)}
+            catch where error.localizedDescription.contains(reason) {checks.append("阅读页中止导入 · "+reason);continue}
+            throw ReaderFailure("未能阻止不可靠的目录")
+        }
+        return checks
     }
 }

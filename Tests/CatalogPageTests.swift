@@ -89,10 +89,21 @@ import AppKit
         const tree=document.querySelector('ul');
         for(const [name,value] of [['data-dxid','99999999'],['aria-label','其他书目'],['aria-busy','true']]){
           const prior=tree.getAttribute(name);
-          tree.setAttribute(name,value);if(visibleTree())return false;
+          tree.setAttribute(name,value);
+          if(name==='data-dxid'?visibleTree()?.state!=='conflict':visibleTree())return false;
           if(prior===null)tree.removeAttribute(name);else tree.setAttribute(name,prior);
         }
         tree.lastChild.removeAttribute('data-body-page');if(visibleTree())return false;
+        tree.firstChild.removeAttribute('data-body-page');
+        tree.lastChild.setAttribute('data-body-page','8');
+        const grouped=visibleTree();
+        if(grouped?.rows[0]?.page!==0||grouped.rows[1].page!==8)return false;
+        tree.lastChild.setAttribute('aria-level','1');
+        if(visibleTree())return false;
+        tree.innerHTML=Array.from({length:3014},(_,i)=>'<li role="treeitem" aria-label="条目'+i+'" aria-level="1" data-body-page="1" aria-setsize="3014">单</li>').join('');
+        if(visibleTree()?.rows.length!==3014)return false;
+        document.body.innerHTML='<div id="toc"><p>甲部 …… 1</p><p>同名 …… 2</p><p>乙部 …… 2</p><p>同名 …… 2</p></div>';
+        if(read().rows.length!==4)return false;
         const chapter=(begin=false,expand=true)=>{\(CatalogPage.chapterSearch)};
         const keyword='标题';
         const template='<label><input id="slt6" type="radio" checked>目次</label><input type="text" id="topsw" value="标题"><a>在结果中检索</a>'+
@@ -124,15 +135,58 @@ import AppKit
         if(chapter().state!=='mismatch')return false;
         document.body.innerHTML=template+'<input type="password">';
         if(chapter().state!=='verify')return false;
+        const state=()=>\(CatalogPage.readerState);
+        document.body.innerHTML='<input type="password"><div id="ztree" param="a"></div>';
+        if(state()!=='verify')return false;
+        document.body.innerHTML='<div id="toc"><p>'+('甲'.repeat(250))+' …… 1</p></div>';
+        if(read().rows[0]?.title.length!==250)return false;
+        const openBook=()=>{\(CatalogPage.openDirectoryReader)};
+        document.body.innerHTML='<a href="readDetail.jsp?dxid='+dx+'&ssid=87654321">试读</a>';
+        const entry=document.querySelector('a');
+        let opened=0;entry.onclick=e=>{e.preventDefault();opened++};
+        if(openBook())return false;
+        entry.href='readDetail.jsp?dxid='+dx+'&dxNumber='+dx;
+        if(openBook())return false;
+        entry.href='https://example.org/readDetail.jsp?dxid='+dx;
+        if(openBook())return false;
+        entry.href='readDetail.jsp?dxid='+dx+'&ssid='+ss;
+        if(!openBook()||opened!==1)return false;
+        let status=403;
+        const fetch=async (url,options)=>{
+          if(url.origin!==location.origin||options.redirect!=='error'||options.credentials!=='same-origin')throw Error();
+          return new Response('abc',{status,headers:{'Content-Length':status===200?'2097153':'3'}});
+        };
         const getXML=async()=>{\(CatalogPage.catalogXML)};
         document.body.innerHTML='<div id="ztree" param="https://example.org/cat/cat2xml.dll?fixture"></div>';
         if((await getXML())!==null)return false;
         document.getElementById('ztree').setAttribute('param','/unrelated?fixture');
         if((await getXML())!==null)return false;
-        return true;
+        document.getElementById('ztree').setAttribute('param','/cat/cat2xml.dll?fixture');
+        if(state()!=='tree'||(await getXML())!=='denied')return false;
+        status=404;if((await getXML())!==null)return false;
+        status=200;if((await getXML())!=='oversize')return false;
+        status=201;return (await getXML())==='YWJj';
         """
         web.callAsyncJavaScript(directoryTest,arguments:[:],in:nil,in:.defaultClient){r in
             guard (try? r.get()) as? Bool==true else {print("Directory fixtures failed",r);exit(1)}
+            self.checkLongTree()
+        }
+    }
+    func checkLongTree() {
+        let js="""
+        const ss='12345678',dx='000000123456';
+        document.body.innerHTML='<div role="tree" aria-label="图书目录" data-ssid="'+ss+'">'+
+          Array.from({length:3014},(_,i)=>'<div role="treeitem" aria-label="'+(i<2?'分组'+i:i<4?'同名':'条目'+i)+
+          '" aria-level="'+(i===0?1:i%1100===1?2:3)+'" '+(i<2?'':'data-body-page="'+(1+Math.floor(i/1100))+'"')+'>条目</div>').join('')+'</div>';
+        if(\(CatalogPage.readerState)!=='directory')return null;
+        return \(CatalogPage.visibleBookTree);
+        """
+        web.callAsyncJavaScript(js,arguments:[:],in:nil,in:.defaultClient){r in
+            do {
+                let rows=try ZhejiangBookmarkCodec.rows(from:r.get())
+                guard rows.count==3014,rows[2]==rows[3],rows.last?.page==3 else {exit(2)}
+                try ZhejiangBookmarkCodec.directoryText(rows).write(toFile:CommandLine.arguments[1],atomically:true,encoding:.utf8)
+            } catch {print(error);exit(3)}
             self.checkDrive()
         }
     }

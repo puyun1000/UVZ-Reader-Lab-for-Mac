@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// One directory entry read from the book's detail page inside the reader's
 /// own authenticated Zhejiang Library session. Depth is 0-based.
@@ -25,34 +26,33 @@ enum ZhejiangBookmarkCodec {
         return value
     }
 
-    private static func integer(_ value: Any?) -> Int? {
-        if let number = value as? NSNumber { return number.intValue }
-        if let text = value as? String { return Int(text) }
-        return nil
-    }
-
+    // Reject bad targets as a unit. Dropping a parent or clamping a page
+    // would silently change where the remaining tree points.
     static func rows(from payload: Any?) throws -> [ZhejiangDirectoryRow] {
         guard let root = payload as? [String: Any],
-              let raw = root["rows"] as? [[String: Any]] else { return [] }
-        var result: [ZhejiangDirectoryRow] = []
-        for item in raw {
-            guard let source = item["title"] as? String else { continue }
-            var title = source
-                .components(separatedBy: .controlCharacters).joined(separator: " ")
-                .replacingOccurrences(of: "\u{00a0}", with: " ")
-                .replacingOccurrences(of: "|", with: "｜")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            while let range = title.range(of: "[ \\t]{2,}", options: .regularExpression) {
-                title.replaceSubrange(range, with: " ")
+              let raw = root["rows"] as? [[String: Any]] else {return []}
+        guard raw.count<=10000 else {throw ReaderFailure("目录超过一万项，未截取部分目录。")}
+        func integer(_ value:Any?) -> Int? {
+            if let number=value as? NSNumber {
+                guard CFGetTypeID(number) != CFBooleanGetTypeID() else {return nil}
+                return Int(number.stringValue)
             }
-            guard !title.isEmpty, title.count <= 200 else { continue }
-            let depth = min(32, max(0, integer(item["depth"]) ?? 0))
-            let page = min(99999, max(0, integer(item["page"]) ?? 0))
-            if let last = result.last, last.title == title, last.page == page, last.depth == depth {
-                continue
-            }
-            result.append(ZhejiangDirectoryRow(title: title, depth: depth, page: page))
-            if result.count >= 3000 { break }
+            return (value as? String).flatMap(Int.init)
+        }
+        var result=[ZhejiangDirectoryRow](), bytes=0
+        for (i,item) in raw.enumerated() {
+            let invalid=ReaderFailure("第 \(i+1) 项的标题、层级或页码无效，未导入部分目录。")
+            guard let source=item["title"] as? String,let depth=integer(item["depth"]),
+                  let page=integer(item["page"]),(0...99999).contains(page),
+                  (0...32).contains(depth),depth<=(result.last?.depth ?? -1)+1 else {throw invalid}
+            let title=source.components(separatedBy:.controlCharacters).joined(separator:" ")
+                .replacingOccurrences(of:"\u{00a0}",with:" ")
+                .replacingOccurrences(of:"|",with:"｜")
+                .trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !title.isEmpty,title.count<=1000 else {throw invalid}
+            bytes+=title.utf8.count+depth+1+(page==0 ? 0:String(page).count+1)
+            guard bytes<=2097153 else {throw ReaderFailure("目录超过 2 MB，未截取部分目录。")}
+            result.append(ZhejiangDirectoryRow(title:title.replacingOccurrences(of:" +",with:" ",options:.regularExpression),depth:depth,page:page))
         }
         return result
     }
@@ -284,11 +284,11 @@ extension CatalogPage {
       const blockSel = blockTags.join(',').toLowerCase();
       const parseLine = (raw, allowBare) => {
         const text = clean(raw);
-        if (!text || text.length > 240 || noise.test(text)) return null;
+        if (!text || noise.test(text)) return null;
         const m = text.match(/^(.*?)(?:[\s.．·…⋯\-—_]+)[（(]?([0-9]{1,5})[）)]?\s*$/);
         if (m) {
           const title = clean(m[1]).replace(/[\s.．·…⋯\-—_]+$/, '');
-          if (title.length >= 1 && title.length <= 200 && !/^[0-9]+$/.test(title)) return {title, page: Number(m[2])};
+          if (title.length >= 1 && !/^[0-9]+$/.test(title)) return {title, page: Number(m[2])};
         }
         if (allowBare && /^(?:第[0-9０-９一二三四五六七八九十百千零〇两]+[章节篇部卷回集]|Chapter\s+\d+|(?:序|序言|前言|后记|跋|附录|参考文献|索引|致谢|绪论|导论|结语)(?:\s|$|：|:))/.test(text)) {
           return {title: text, page: 0};
@@ -311,21 +311,22 @@ extension CatalogPage {
             return clean(el.innerText).length > 0;
           });
           const indents = blocks.map(styleOf);
-          const positive = indents.filter(v => v > 0);
-          const base = positive.length ? Math.min(...positive) : 0;
+          const base = indents.reduce((a,b)=>Math.min(a,b),Infinity);
           const out = [];
           blocks.forEach((el, i) => {
             el.innerText.split(/\r?\n+/).forEach(line => {
               const parsed = parseLine(line, allowBare);
               if (!parsed) return;
               let depth = 0;
-              if (indents[i] > 0) depth = Math.min(10, Math.max(0, Math.round((indents[i] - base) / 16)));
+              if (indents[i] > 0) depth = Math.max(0, Math.round((indents[i] - base) / 16));
               let nesting = 0, p = el.parentElement;
-              while (p && p !== container && nesting < 14) {
+              while (p && p !== container && nesting < 35) {
                 if (/^(UL|OL|DL|TABLE|TBODY)$/.test(p.tagName)) nesting += 1;
                 p = p.parentElement;
               }
-              if (nesting > 0) depth = Math.max(depth, Math.min(10, nesting - 1));
+              if (nesting > 0) depth = Math.max(depth, nesting - 1);
+              // Decorative margins are not evidence for skipping levels.
+              depth = Math.min(depth,out.length ? out[out.length-1].depth+1 : 0);
               out.push({title: parsed.title, page: parsed.page, depth});
             });
           });
@@ -361,13 +362,9 @@ extension CatalogPage {
         rows = scanDoc(doc);
         if (rows.length) break;
       }
-      const seen = new Set();
-      rows = rows.filter(r => {
-        const key = r.depth + '\t' + r.title + '\t' + r.page;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }).slice(0, 3000);
+      // Preserve repeated labels in distinct branches and flag oversized
+      // results instead of silently importing a prefix.
+      if(rows.length>10000 || rows.some(row=>Array.from(row.title).length>1000))return {state:'oversize',rows:[]};
       return rows.length ? {state: 'directory', rows} : {state: 'none', rows: []};
     })()
     """#
@@ -383,27 +380,41 @@ extension CatalogPage {
       const trees=Array.from(document.querySelectorAll('[role=tree]')).filter(e=>
         visible(e)&&/^(?:图书|圖書|本书|本書|全书|全書)?目[录錄]$/.test((e.getAttribute('aria-label')||'').trim()) &&
         !e.closest('nav,header,footer,aside[aria-label*=推荐]'));
-      if(trees.length!==1)return null;
+      if(!trees.length)return null;
+      if(trees.length!==1)return {state:'ambiguous'};
       const tree=trees[0];
-      if(tree.matches('[aria-busy=true]')||tree.querySelector('[aria-expanded=false],[aria-busy=true],[role=tree]'))return null;
+      if(tree.matches('[aria-busy=true],[aria-expanded=false]')||tree.querySelector('[aria-expanded=false],[aria-busy=true],[role=tree]'))return null;
       for(const e of [tree,...tree.querySelectorAll('[data-ssid],[data-dxnumber],[data-dxid]')]){
         for(const [name,id] of [['data-ssid',ss],['data-dxnumber',dx],['data-dxid',dx]])
-          if(e.hasAttribute(name)&&e.getAttribute(name)!==id)return null;
+          if(e.hasAttribute(name)&&e.getAttribute(name)!==id)return {state:'conflict'};
       }
       const nodes=Array.from(tree.querySelectorAll('[role=treeitem]'));
-      if(nodes.length<2||nodes.length>3000)return null;
+      if(nodes.length<1||nodes.length>10000)return null;
+      const containers=new Map();
       const rows=[];
       for(const el of nodes){
-        if(!visible(el))return null;
-        const depth=Number(el.getAttribute('aria-level'))-1;
-        const title=(el.getAttribute('aria-label')||'').trim();
+        if(!visible(el) || el.closest('[aria-hidden=true]'))return null;
+        let level=1;
+        for(let p=el.parentElement;p && p!==tree;p=p.parentElement){
+          if(p.matches('[role=treeitem]'))level++;
+        }
+        const depth=el.hasAttribute('aria-level') ? Number(el.getAttribute('aria-level'))-1 : level-1;
+        if(level>1 && depth!==level-1)return null;
+        const label=el.getAttribute('aria-label')||'';
+        const title=(label||(!el.querySelector('[role=treeitem],[role=group]') ? el.innerText:'')).trim();
         const page=el.getAttribute('data-body-page')||'';
-        if(!title||title.length>200||!Number.isInteger(depth)||depth<0||depth>32||
-           depth>(rows.length ? rows[rows.length-1].depth+1:0)||!/^[1-9]\d{0,4}$/.test(page))return null;
-        if(el.hasAttribute('aria-setsize')&&Number(el.getAttribute('aria-setsize'))!==el.parentElement.querySelectorAll(':scope > [role=treeitem]').length)return null;
+        if(!title||Array.from(title).length>1000||!Number.isInteger(depth)||depth<0||depth>32||
+           depth>(rows.length ? rows[rows.length-1].depth+1:0)||!/^(?:0|[1-9]\d{0,4})?$/.test(page))return null;
+        const prior=rows[rows.length-1];
+        if(prior && prior.page===0 && depth!==prior.depth+1)return null;
+        if(el.hasAttribute('aria-setsize')){
+          const parent=el.parentElement;
+          if(!containers.has(parent))containers.set(parent,parent.querySelectorAll(':scope > [role=treeitem]').length);
+          if(Number(el.getAttribute('aria-setsize'))!==containers.get(parent))return null;
+        }
         rows.push({title,depth,page:Number(page)});
       }
-      return {rows};
+      return rows[rows.length-1].page===0 ? null : {rows};
     })()
     """#
 
@@ -419,7 +430,10 @@ extension CatalogPage {
     const timer=setTimeout(()=>control.abort(),8000);
     try {
         const response=await fetch(url,{credentials:'same-origin',redirect:'error',signal:control.signal});
-        if(!response.ok || Number(response.headers.get('Content-Length'))>2097152)return null;
+        if([401,403,429].includes(response.status))return 'denied';
+        if(response.status===204 || response.status===404 || response.status===410)return null;
+        if(!response.ok)return 'unavailable';
+        if(Number(response.headers.get('Content-Length'))>2097152)return 'oversize';
         const reader=response.body.getReader();
         const chunks=[];
         let total=0;
@@ -427,11 +441,11 @@ extension CatalogPage {
             const {done,value}=await reader.read();
             if(done)break;
             total+=value.length;
-            if(total>2097152){await reader.cancel();return null}
+            if(total>2097152){await reader.cancel();return 'oversize'}
             for(let i=0;i<value.length;i+=8192)chunks.push(String.fromCharCode(...value.subarray(i,i+8192)));
         }
-        return btoa(chunks.join(''));
-    } finally {clearTimeout(timer)}
+        return total ? btoa(chunks.join('')) : null;
+    } catch {return 'unavailable'} finally {clearTimeout(timer)}
     """#
     static let sameLibraryBook = #"""
     const ids=new URL(location.href).searchParams;
@@ -445,13 +459,29 @@ extension CatalogPage {
     }
     return found;
     """#
+    static let readerState = #"""
+    (() => {
+      const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+      if(Array.from(document.querySelectorAll('input[type=password]')).some(visible) ||
+          /登录已失效|会话已过期|安全验证|请输入验证码|拖动滑块|访问过于频繁|请完成验证/.test((document.body?.innerText||'').slice(0,1500)))return 'verify';
+      if(document.querySelector('#ztree[param]'))return 'tree';
+      if(document.readyState==='complete' && Array.from(document.querySelectorAll('[role=tree]')).some(e=>visible(e)&&/目[录錄]$/.test((e.getAttribute('aria-label')||'').trim())))return 'directory';
+      if(document.readyState==='complete' && document.querySelector('#pageinfo,[role=tree]'))return 'viewer';
+      return 'waiting';
+    })()
+    """#
     static let openDirectoryReader = #"""
     const entries=Array.from(document.links).filter(a=>{
-        const href=a.getAttribute('href')||'';
-        return a.getClientRects().length && /^(目录页|目錄頁|全文阅读|在线阅读|電子全文|电子全文)$/.test(a.innerText.trim()) &&
-            /readDetail\.jsp/i.test(href) && Array.from(href.matchAll(/[?&](?:dxNumber|dxid)=([0-9]+)/ig),m=>m[1]).join()===dx;
+        if(!a.getClientRects().length||getComputedStyle(a).visibility==='hidden'||
+           !/^(目录页|目錄頁|全文阅读|全文閱讀|在线阅读|線上閱讀|電子全文|电子全文|试读|試讀|在线试读|線上試讀)$/.test(a.innerText.trim()))return false;
+        let u;try{u=new URL(a.href)}catch{return false}
+        if(u.origin!==location.origin||u.protocol!=='https:'||u.username||u.password||u.port||
+           !/\/readDetail\.jsp$/i.test(u.pathname))return false;
+        const ids=Array.from(u.searchParams).filter(([key])=>/^(?:dxNumber|dxid)$/i.test(key));
+        const books=Array.from(u.searchParams).filter(([key])=>/^(?:ssid|ssNumber)$/i.test(key));
+        return ids.length===1 && ids[0][1]===dx && books.length<=1 && books.every(([,v])=>v===ss);
     });
-    const link=entries.find(e=>/全文|阅读/.test(e.innerText)) || entries[0];
+    const link=entries.find(e=>/全文|阅读|閱讀/.test(e.innerText)) || entries[0];
     if(!link)return false;
     link.click();return true;
     """#

@@ -165,6 +165,17 @@ if args.count==7 && args[1]=="--verify-public-directory" {
     }
     NSApp.run()
 }
+if args.count==2,args[1]=="--verify-reader-tree" {
+    _=NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        do {
+            let checks=try await CatalogBrowser.verifyReaderTree()
+            try emit(["checks":checks,"passed":checks.count]);exit(0)
+        } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
+    }
+    NSApp.run()
+}
 // End-to-end diagnostic. Only the throwaway copy can reach the save code.
 if (5...6).contains(args.count) && args[1]=="--verify-native-workflow" {
     _=NSApplication.shared
@@ -909,20 +920,25 @@ if args.count == 2,args[1] == "--online-model-tests" {
             ["title":" 第一章  绪论\t","depth":0,"page":1],
             ["title":"第一章  绪论","depth":0,"page":1],
             ["title":"第一节 背景","depth":1,"page":"2"],
-            ["title":"","depth":0,"page":3],
-            ["title":"附录|资料","depth":99,"page":-4],
-            ["title":String(repeating:"长",count:240),"depth":0,"page":1]
+            ["title":"附录|资料","depth":0,"page":0]
         ]]
         let rows=try ZhejiangBookmarkCodec.rows(from:payload)
-        try check(rows.count == 3 && rows[0] == ZhejiangDirectoryRow(title:"第一章 绪论",depth:0,page:1),"清洗空白并合并连续重复条目")
-        try check(rows[1] == ZhejiangDirectoryRow(title:"第一节 背景",depth:1,page:2),"字符串页码与层级解析")
-        try check(rows[2] == ZhejiangDirectoryRow(title:"附录｜资料",depth:32,page:0),"竖线转全角、层级封顶、负页码归零")
+        let longTitle=String(repeating:"长",count:240)
+        let longRows=try ZhejiangBookmarkCodec.rows(from:["rows":[["title":longTitle,"depth":0,"page":1]]])
+        try check(longRows.first?.title==longTitle,"长标题完整保留")
+        try check((try? ZhejiangBookmarkCodec.rows(from:["rows":[["title":String(repeating:"长",count:1001),"depth":0,"page":1]]]))==nil,"超限目录不截断导入")
+        try check(rows.count == 4 && rows[1]==rows[0] && rows[0] == ZhejiangDirectoryRow(title:"第一章 绪论",depth:0,page:1),"清洗空白并保留连续重复条目")
+        try check(rows[2] == ZhejiangDirectoryRow(title:"第一节 背景",depth:1,page:2),"字符串页码与层级解析")
+        try check(rows[3] == ZhejiangDirectoryRow(title:"附录｜资料",depth:0,page:0),"竖线转全角，保留分组")
+        for bad in [["title":"页号异常","depth":0,"page":-4],["title":"层级异常","depth":33,"page":3],["title":"","depth":0,"page":3],["title":"非法数字","depth":0,"page":true],["title":"非整数","depth":0,"page":1.2]] as [[String:Any]] {
+            try check((try? ZhejiangBookmarkCodec.rows(from:["rows":[bad]]))==nil,"拒绝错误条目，避免截短目录或误设页号")
+        }
         try check(try ZhejiangBookmarkCodec.rows(from:["rows":"not-an-array"]).isEmpty,"结构不符返回空目录")
         // 重新编码为五段记录并复用书签转换
         let lines=ZhejiangBookmarkCodec.archiveLines(rows)
-        try check(lines == "第一章 绪论|01|1|0|6\n第一节 背景|0101|2|0|6\n附录｜资料|\(String(repeating:"01",count:33))|0|0|0","五段记录保留层级、页码与类型")
+        try check(lines == "第一章 绪论|01|1|0|6\n第一章 绪论|01|1|0|6\n第一节 背景|0101|2|0|6\n附录｜资料|01|0|0|0","五段记录保留层级、页码与类型")
         let text=ZhejiangBookmarkCodec.directoryText(rows)
-        try check(text == "第一章 绪论\t1\n\t第一节 背景\t2\n" + String(repeating:"\t",count:32) + "附录｜资料","目录文本复用TAB层级与页号")
+        try check(text == "第一章 绪论\t1\n第一章 绪论\t1\n\t第一节 背景\t2\n附录｜资料","目录文本复用TAB层级与页号")
         try check(rows.allSatisfy { $0.title.count <= 200 && $0.depth <= 32 && $0.page >= 0 },"条目清洗结果满足边界约束")
         try check(try ZhejiangBookmarkCodec.rows(from:["state":"none"]).isEmpty,"无目录结果返回空条目")
         try check(!CatalogPage.directory.isEmpty && CatalogPage.directory.contains("bookDetail"),"详情页目录脚本已内置")
