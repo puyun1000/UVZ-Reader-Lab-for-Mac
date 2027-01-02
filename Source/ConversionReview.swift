@@ -139,9 +139,20 @@ struct ConversionReview: Codable {
         guard digits.count==book.pages.count,let pdf else {blocked=true;return}
         let observed=Set(digits.compactMap{$0})
         if !book.usesPDGNumbering && digits.count>=4 {
+            // Both sides of the cut must be directly visible. One or two
+            // unreadable leaves further away may be bridged only by measured
+            // numbers with the same offset. Stop at the first contradiction.
+            func supported(_ index:Int,_ number:Int,_ direction:Int)->Bool {
+                for distance in 1...3 {
+                    let j=index+distance*direction
+                    guard digits.indices.contains(j),!book.pages[j].key.isSupplement else {return false}
+                    if let other=digits[j] {return other==number+distance*direction}
+                }
+                return false
+            }
             for i in 2..<(digits.count-1) {
                 guard let left=digits[i-1],let right=digits[i],left>1,right>left+1,
-                      right<1_000_000,digits[i-2]==left-1,digits[i+1]==right+1 else {continue}
+                      right<1_000_000,supported(i-1,left,-1),supported(i,right,1) else {continue}
                 let gap=ConversionGap(first:left+1,last:right-1,beforeIndex:i)
                 guard gap.count<=50 else {blocked=true;findings.append("物理第 \(i+1) 页前读数跳变过大。");continue}
                 gaps.append(gap)

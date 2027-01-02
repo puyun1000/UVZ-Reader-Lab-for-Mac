@@ -8,6 +8,19 @@ import PDFKit
 @_silgen_name("lab_deflate_dense")
 private func denseDeflate(_ input:UnsafePointer<UInt8>,_ stride:Int,_ height:Int,_ channels:Int,_ output:UnsafeMutablePointer<UInt8>,_ capacity:Int)->Int
 
+// Read the winner only after concurrentPerform has joined every worker.
+// A fixed tie-break keeps the result independent of completion order.
+private final class CompressionTrials: @unchecked Sendable {
+    private let lock=NSLock()
+    private(set) var best:(cost:Int,mode:Int,bytes:Data)?
+    func offer(_ bytes:Data,mode:Int) {
+        let cost=bytes.count+(mode==1 ? 0:112)
+        lock.lock();defer {lock.unlock()}
+        if let best,(best.cost,best.mode)<=(cost,mode) {return}
+        best=(cost,mode,bytes)
+    }
+}
+
 struct ExportImage {
     let bytes: Data
     let width: Int, height: Int, bits: Int
@@ -17,7 +30,7 @@ struct ExportImage {
     let dpiX: Double,dpiY: Double
     let usedFallbackDPI: Bool
     var icc: Data? = nil
-    var fax=false,predictor=false,adaptive=false
+    var fax=false,predictor=false,adaptive=false,indexedBW=false
     var pageSize: CGSize {
         let w = Double(width)*72/dpiX,h = Double(height)*72/dpiY
         return (5...8).contains(orientation) ? CGSize(width:h,height:w) : CGSize(width:w,height:h)
@@ -73,12 +86,31 @@ struct ExportImage {
                 for i in 0..<w*h { b[i*3]=a[i*4];b[i*3+1]=a[i*4+1];b[i*3+2]=a[i*4+2] }
             } }
         }
-        // Preserve monochrome scans losslessly in 1 bit when their decoded samples are binary.
-        var bits = 8
-        if gray,pixels.allSatisfy({$0 == 0 || $0 == 255}) {
-            let row = (w+7)/8;var packed = Data(repeating:255,count:row*h)
-            for y in 0..<h { for x in 0..<w where pixels[y*w+x] == 0 { packed[y*row+x/8] &= ~(UInt8(1) << (7-x%8)) } }
-            pixels = packed;bits = 1
+        // Indexed PNGs commonly decode to RGB. Keep their RGB endpoints
+        // exactly, falling back on the first non-binary or coloured sample.
+        var bits=8
+        if gray || optimize {
+            let step=gray ? 1:3
+            let binary=pixels.withUnsafeBytes { raw -> Bool in
+                let src=raw.bindMemory(to:UInt8.self)
+                for i in Swift.stride(from:0,to:src.count,by:step) {
+                    let v=src[i]
+                    if v != 0 && v != 255 {return false}
+                    if step==3 && (src[i+1] != v || src[i+2] != v) {return false}
+                }
+                return true
+            }
+            if binary {
+                let row=(w+7)/8
+                var plane=Data(repeating:255,count:row*h)
+                plane.withUnsafeMutableBytes { dst in pixels.withUnsafeBytes { raw in
+                    let src=raw.bindMemory(to:UInt8.self),out=dst.bindMemory(to:UInt8.self)
+                    for y in 0..<h {for x in 0..<w where src[(y*w+x)*step]==0 {
+                        out[y*row+x/8] &= ~(UInt8(1) << (7-x%8))
+                    }}
+                }}
+                pixels=plane;bits=1
+            }
         }
         var packed = Data(count:exportDeflateBound(pixels.count))
         let capacity = packed.count
@@ -89,35 +121,37 @@ struct ExportImage {
             if bits==1,let g4=group4(pixels,w,h),g4.count+96<packed.count {
                 packed=g4;fax=true
             }
-            let row=pixels.count/h,limit=packed.count
-            var alternative=Data(count:limit)
-            let size=alternative.withUnsafeMutableBytes {dst in pixels.withUnsafeBytes {src in
-                compressRows(src.baseAddress!.assumingMemoryBound(to:UInt8.self),row,h,dst.baseAddress!.assumingMemoryBound(to:UInt8.self),limit)
-            }}
-            if size>0,size+112<limit {alternative.count=size;packed=alternative;fax=false;predictor=true}
-            let bound=packed.count
-            var candidate=Data(count:bound)
-            let length=candidate.withUnsafeMutableBytes {dst in pixels.withUnsafeBytes {src in
-                compressAdaptive(src.baseAddress!.assumingMemoryBound(to:UInt8.self),row,h,gray ? 1:3,
-                                 dst.baseAddress!.assumingMemoryBound(to:UInt8.self),bound)
-            }}
-            if length>0,length+(predictor ? 0:112)<bound {
-                candidate.count=length;packed=candidate;fax=false;predictor=true;adaptive=true
-            }
-            // A strong raw trial is useful for packed bitonal data. Paeth
-            // is an additional reversible PNG filter for 8-bit samples.
-            for channels in (bits==1 ? [0] : [0,gray ? 1:3]) {
-                let maximum=packed.count
-                var trial=Data(count:maximum)
-                let actual=trial.withUnsafeMutableBytes { dst in pixels.withUnsafeBytes { src in
-                    denseDeflate(src.baseAddress!.assumingMemoryBound(to:UInt8.self),row,h,channels,
-                                 dst.baseAddress!.assumingMemoryBound(to:UInt8.self),maximum)
+            let row=pixels.count/h,limit=packed.count,source=pixels,bpp=(gray || bits==1) ? 1:3
+            // Only parallelize independent filters on a single immutable page.
+            // Keep PDF output, cancellation and all decoder access serial.
+            let modes=bits==1 ? 3:4
+            let trials=CompressionTrials()
+            let trial: @Sendable (Int)->Void = { mode in
+                var data=Data(count:limit)
+                let n=data.withUnsafeMutableBytes { dst in source.withUnsafeBytes { src -> Int in
+                    let input=src.baseAddress!.assumingMemoryBound(to:UInt8.self)
+                    let out=dst.baseAddress!.assumingMemoryBound(to:UInt8.self)
+                    switch mode {
+                    case 0:return compressRows(input,row,h,out,limit)
+                    case 1:return denseDeflate(input,row,h,0,out,limit)
+                    case 2:return compressAdaptive(input,row,h,bpp,out,limit)
+                    default:return denseDeflate(input,row,h,bpp,out,limit)
+                    }
                 }}
-                guard actual>0,actual+(channels>0 && !predictor ? 112:0)<maximum else {continue}
-                trial.count=actual;packed=trial;fax=false;predictor=channels>0;adaptive=predictor
+                guard n>0,n<limit else {return}
+                data.count=n
+                trials.offer(data,mode:mode)
+            }
+            if (65536...12582912).contains(source.count),ProcessInfo.processInfo.activeProcessorCount>=4 {
+                DispatchQueue.concurrentPerform(iterations:modes,execute:trial)
+            } else {
+                for mode in 0..<modes {trial(mode)}
+            }
+            if let best=trials.best,best.cost < limit+(fax ? 96:0) {
+                packed=best.bytes;fax=false;predictor=best.mode != 1;adaptive=best.mode>=2
             }
         }
-        return Self(bytes:packed,width:w,height:h,bits:bits,colors:gray ? 1 : 3,jpeg:false,orientation:orientation,dpiX:dpi(dx),dpiY:dpi(dy),usedFallbackDPI:missing,fax:fax,predictor:predictor,adaptive:adaptive)
+        return Self(bytes:packed,width:w,height:h,bits:bits,colors:(gray || bits==1) ? 1 : 3,jpeg:false,orientation:orientation,dpiX:dpi(dx),dpiY:dpi(dy),usedFallbackDPI:missing,fax:fax,predictor:predictor,adaptive:adaptive,indexedBW:!gray && bits==1)
     }
     private static func jpegICC(_ bytes: Data) -> Data? {
         var at = 2,parts: [Int:Data] = [:],total = 0
@@ -165,6 +199,7 @@ final class PDFExportWriter {
     func append(_ image: ExportImage) throws {
         let page = allocate(),content = allocate(),raster = allocate(),size = image.pageSize
         var color = image.colors == 1 ? "/DeviceGray" : "/DeviceRGB"
+        if image.indexedBW {color="[/Indexed /DeviceRGB 1 <000000FFFFFF>]"}
         if let icc = image.icc { let id = allocate();try stream(id,"/N \(image.colors) /Alternate \(color)",icc);color = "[/ICCBased \(id) 0 R]" }
         try stream(raster,"/Type /XObject /Subtype /Image /Width \(image.width) /Height \(image.height) /ColorSpace \(color) /BitsPerComponent \(image.bits) /Filter \(image.filter)",image.bytes)
         let matrix = image.drawingMatrix

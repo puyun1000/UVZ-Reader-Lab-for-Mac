@@ -355,7 +355,14 @@ enum PageInspection {
                 let supported=candidates[i].filter { n in
                     func present(_ d:Int)->Bool {candidates.indices.contains(i+d) && candidates[i+d].contains(n+d)}
                     let l=present(-1),r=present(1)
-                    return (l && r) || (l && present(-2)) || (r && present(2))
+                    if (l && r) || (l && present(-2)) || (r && present(2)) {return true}
+                    // One missing reading next to an otherwise measured pair.
+                    // Do not invent a value at the unreadable position.
+                    return [-1,1].contains { d in
+                        guard present(3*d),eligible(i+d),eligible(i+2*d) else {return false}
+                        return (initial[i+d]==nil && present(2*d)) ||
+                               (initial[i+2*d]==nil && present(d))
+                    }
                 }
                 if supported.count==1 {numbers[i]=supported.first}
                 else if supported.count>1 {

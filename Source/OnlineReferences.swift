@@ -75,7 +75,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let baseRow=NSStackView(views:[CenteredTextField(labelWithString:"正文第 1 页所在物理页"),base,NSView()])
         baseRow.isHidden=true
         let controls = NSStackView(views: [storeButton,numberButton,CenteredTextField(labelWithString:"SS号"), ssid, query, bookmarkButton, portalButton]);controls.spacing=8;controls.heightAnchor.constraint(equalToConstant:28).isActive=true
-        let explanation = CenteredTextField(wrappingLabelWithString: "按号取书签可用 WBFan、SQLite 或授权服务。浙图查询和本机原工具可单独使用。")
+        let explanation = CenteredTextField(wrappingLabelWithString: "按号取书签支持 WBFan、SQLite、授权服务或联动本机 5.3.4。查询结果先核对，再添加到草稿。")
         explanation.font = .systemFont(ofSize:12);explanation.textColor = .secondaryLabelColor
         let scroll=ocrTextScroll(text,editable:true,font:.monospacedSystemFont(ofSize:13,weight:.regular));scroll.borderType = .bezelBorder
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant:240).isActive=true;scroll.setContentHuggingPriority(.init(1),for:.vertical)
@@ -104,7 +104,9 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
     private var unshifted:String?
     private var storeConfig:StorePanel?
     private final class StorePanel:NSObject {
-        let source=NSSegmentedControl(labels:["SQLite 书签库","在线服务","WBFan"],trackingMode:.selectOne,target:nil,action:nil)
+        let source=NSSegmentedControl(labels:["SQLite 书签库","在线服务","WBFan","联动 5.3.4"],trackingMode:.selectOne,target:nil,action:nil)
+        let mapRow=NSStackView()
+        let help=CenteredTextField(labelWithString:"对照表可选，前两列为 SS、DX，以逗号或制表符分隔。")
         let file=NSButton(),mapping=NSButton(),server=CenteredTextField()
         var db=UserDefaults.standard.url(forKey:"BookmarkStoreFile")
         var map=UserDefaults.standard.url(forKey:"BookmarkMapFile")
@@ -117,7 +119,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             panel.messageText="按号取书签"
 
             let defaults=UserDefaults.standard
-            source.selectedSegment=(defaults.object(forKey:"BookmarkSource") as? Int).flatMap{(0...2).contains($0) ? $0:nil} ?? (defaults.bool(forKey:"BookmarkUseRemote") ? 1:db != nil ? 0:2)
+            source.selectedSegment=(defaults.object(forKey:"BookmarkSource") as? Int).flatMap{(0...3).contains($0) ? $0:nil} ?? (defaults.bool(forKey:"BookmarkUseRemote") ? 1:db != nil ? 0:2)
             source.target=self;source.action=#selector(refresh)
             server.placeholderString="https://…/bookmark 或 https://…/目录/{SS}"
             server.stringValue=UserDefaults.standard.string(forKey:"BookmarkStoreServer") ?? ""
@@ -127,8 +129,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
                 (b.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingMiddle
             }
             let clear=NSButton(title:"移除",target:self,action:#selector(removeMap))
-            let mapRow=NSStackView(views:[mapping,clear])
-            let help=CenteredTextField(labelWithString:"对照表可选，前两列为 SS、DX，以逗号或制表符分隔。")
+            mapRow.addArrangedSubview(mapping);mapRow.addArrangedSubview(clear)
             help.font = .systemFont(ofSize:11);help.textColor = .secondaryLabelColor
             feedback.font = .systemFont(ofSize:12)
             feedback.widthAnchor.constraint(equalToConstant:410).isActive=true
@@ -148,12 +149,17 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         }
         @objc func refresh() {
             clearFeedback()
+            let bridge=source.selectedSegment==3
+            mapRow.isHidden=bridge;help.isHidden=bridge
             let form=source.selectedSegment==2
             panel.informativeText=form ? "仅向 wbfan.site 提交一次 SS 号，计入网站额度。DX 优先使用本册双号或对照表。缺少对应关系时，可在浙图读秀或移动图书馆核号。":"普通服务仅发送 SS。授权 XML 地址支持 /{SS}、/{DX}、?ssid={SS}、?dxNumber={DX}，仅发送对应编号。DX 查询需返回同册双号。"
+            if bridge {
+                panel.informativeText="可直接填写 SS 或 DX。需要本机原工具、Wine 和 .NET。仅传入编号，原工具将自行联网，部分通信使用明文 HTTP。"
+            }
             file.isHidden=source.selectedSegment != 0;server.isHidden=source.selectedSegment != 1
             file.title=db?.lastPathComponent ?? "选择 SQLite 书签库…";file.toolTip=db?.path
             mapping.title=map?.lastPathComponent ?? "选择 SS、DX 对照表…";mapping.toolTip=map?.path
-            panel.buttons.first?.title=file.isHidden ? "联网查询":"本机查询"
+            panel.buttons.first?.title=bridge ? (NumberDirectory.installed ? "联动查询…":"配置联动…"):(file.isHidden ? "联网查询":"本机查询")
         }
         @objc func removeMap(){map=nil;refresh()}
         @objc func selectFile(_ sender:NSButton) {
@@ -206,7 +212,14 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             do {
                 let kind=choice.selectedSegment==0 ? "SS":"DX"
                 let value=numberField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+                if ui.source.selectedSegment==3,!NumberDirectory.installed {configureBridge();return}
                 try NumberDirectory.validate(kind,value)
+                if ui.source.selectedSegment==3 {
+                    let expected=kind=="SS" ? sourceSSID:knownDX
+                    guard expected.isEmpty || expected==value else {throw ReaderFailure("输入的书号与本书不符。")}
+                    confirmBridge(kind,value)
+                    return
+                }
                 let online=ui.source.selectedSegment==1
                 if ui.source.selectedSegment==2 {
                     guard (kind=="DX" ? knownDX:sourceSSID).isEmpty || (kind=="DX" ? knownDX:sourceSSID)==value else {throw ReaderFailure("输入的书号与本书不符。")}
@@ -582,6 +595,16 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
             } catch {status.stringValue=error.localizedDescription}
         }
     }
+    private func confirmBridge(_ kind:String,_ value:String) {
+        guard NumberDirectory.installed else {configureBridge();return}
+        let consent=NSAlert()
+        consent.messageText="用《自动解压合成PDF》5.3.4 查询书签"
+        consent.informativeText="将启动本机 Windows 工具。Reader Lab 仅传入所选书号，不发送图书或账号。原工具会访问第三方服务，部分通信使用明文 HTTP。请确认有权使用并核对册次。"
+        consent.addButton(withTitle:"启动并查询");consent.addButton(withTitle:"取消")
+        guard consent.runModal() == .alertFirstButtonReturn else {return}
+        UserDefaults.standard.set(3,forKey:"BookmarkSource")
+        requestNumber(kind,value)
+    }
     @objc private func lookupNumber() {
         guard task==nil else{return}
         defer {numberField.removeFromSuperview()}
@@ -609,12 +632,7 @@ final class OnlineReferences: NSObject,NSWindowDelegate {
         let value=numberField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         do {try NumberDirectory.validate(kind,value)} catch {status.stringValue=error.localizedDescription;return}
         if response == .alertThirdButtonReturn {
-            guard NumberDirectory.installed else {configureBridge();return}
-            let consent=NSAlert()
-            consent.messageText="用《自动解压合成PDF》5.3.4 查询书签"
-            consent.informativeText="将启动本机 Windows 工具。Reader Lab 仅传入所选书号，不发送图书或账号。原工具会访问第三方服务，部分通信使用明文 HTTP。请确认有权使用并核对册次。"
-            consent.addButton(withTitle:"启动并查询");consent.addButton(withTitle:"取消")
-            if consent.runModal() == .alertFirstButtonReturn {requestNumber(kind,value)}
+            confirmBridge(kind,value)
         } else if let saved,response == .alertFirstButtonReturn {
             requestNumber(kind,value,library:saved)
         } else {

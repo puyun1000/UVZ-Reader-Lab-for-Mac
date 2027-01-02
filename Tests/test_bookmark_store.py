@@ -146,6 +146,11 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_text('\n'.join('%s%d\t%d'%(title,n,n) for n in range(1,7)))
         verify(run('--verify-bookmark-shift',other,source,'0')['differentBook']==warning,'异书提示与繁简核对 '+title)
     verify(hashlib.sha256(book.read_bytes()).digest()==initial,'原书未改动')
+    result=run('--verify-bookmark-shift',other,source,'0')
+    verify(result['matched']==0 and '6 项繁简转换后同名' in result['summary'],'繁简同名不增加原文一致数')
+    source.write_text(source.read_text().replace('图书目录4\t4','图书目录4\t5'))
+    result=run('--verify-bookmark-shift',other,source,'0')
+    verify('5 项繁简转换后同名' in result['summary'] and '第 4 行' in result['summary'],'繁简同名不能掩盖错页')
     sample=d/'review.uvz'
     with zipfile.ZipFile(sample,'w') as z:
         for n in ['cov001','bok001','fow001','att001','bac001']+['%06d'%i for i in range(1,12)]:

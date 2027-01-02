@@ -66,7 +66,7 @@ enum FolioVision {
         return results
     }
     static let chinese=glyphs(["Songti SC","STSong","PingFangSC-Light","Kaiti SC"],"〇一二三四五六七八九")
-    static let western=glyphs(["TimesNewRomanPSMT","TimesNewRomanPS-ItalicMT","ArialMT","HelveticaNeue","Georgia","Baskerville-Italic"],"0123456789")
+    static let western=glyphs(["TimesNewRomanPSMT","TimesNewRomanPS-ItalicMT","ArialMT","HelveticaNeue","Georgia","Baskerville-Italic","Arial-BoldMT","HelveticaNeue-Bold","TimesNewRomanPS-BoldMT"],"0123456789")
     static func vertical(_ image:CGImage)->Int? {
         let w=image.width,h=image.height
         guard w>=250,h>=350,h>w else {return nil}
@@ -92,8 +92,8 @@ enum FolioVision {
         let ink=plane.rows(col,band)
         for count in 1...5 {
             let size=Double(col.count)
-            guard Double(band.count)/size>=Double(count)-1.12,Double(band.count)/size<=Double(count)*1.29 else {continue}
-            for pitch in [1.04,1.10,1.16,1.22] {
+            guard Double(band.count)/size>=Double(count)-1.12,Double(band.count)/size<=Double(count)*1.46 else {continue}
+            for pitch in [1.04,1.10,1.16,1.22,1.32,1.42] {
                 for pad in [0.03,0.18,0.42,0.49] {
                     let top=Double(band.lowerBound)-size*pad
                     let end=top+size*pitch*Double(count)
@@ -146,12 +146,90 @@ enum FolioVision {
         }
         return best
     }
+    // These are candidates, never standalone readings. Headers often have a
+    // tall divider or a slash that joins the number to the running title.
+    static func narrow(_ image:CGImage, samples:inout [CGImage])->Set<Int> {
+        let w=image.width,h=image.height
+        guard w>=300,h>w else {return []}
+        var result=Set<Int>()
+        let side=w*27/100
+        for x in [0,w-side] {
+            if let crop=image.cropping(to:CGRect(x:x,y:h/2,width:side,height:h*45/100)),let p=Plane(crop) {
+                let all=0..<p.h
+                let columns=TextRecognition.runs(p.cols(0..<p.w,all),threshold:2,gap:max(1,w/450))
+                for col in columns where col.count>=max(6,w/94) && col.count<=w/25 && col.lowerBound>1 && col.upperBound<p.w-1 {
+                    let bands=TextRecognition.runs(p.rows(col,all),threshold:1,gap:col.count)
+                    guard bands.count==1,let b=bands.first,b.lowerBound>p.h/3,b.count<col.count*6 else {continue}
+                    if let n=columnDigits(p,col,b),n>0 {result.insert(n)}
+                }
+            }
+            // Some side heads print the folio underneath a vertical series
+            // title. Only use an isolated final cluster in a narrow margin.
+            let edge=w/7
+            if let crop=image.cropping(to:CGRect(x:x==0 ? 0:w-edge,y:h/12,width:edge,height:h/2)),let p=Plane(crop) {
+                let all=0..<p.h
+                for col in TextRecognition.runs(p.cols(0..<p.w,all),threshold:2,gap:max(1,w/450))
+                    where col.count>=max(6,w/100) && col.count<=w/25 && col.lowerBound>1 && col.upperBound<p.w-1 {
+                    let bands=TextRecognition.runs(p.rows(col,all),threshold:1,gap:col.count*3/2)
+                        .filter{$0.count>col.count/4}
+                    guard bands.count==2,bands[0].count>col.count*4,
+                          let b=bands.last,b.count<=col.count*6,b.upperBound<p.h-col.count else {continue}
+                    if let n=columnDigits(p,col,b),n>0 {result.insert(n)}
+                }
+            }
+            for y in [0,h-h/7] {
+                guard let crop=image.cropping(to:CGRect(x:x,y:y,width:side,height:h/7)),let p=Plane(crop) else {continue}
+                let all=0..<p.h
+                let projection=p.cols(0..<p.w,all,cut:214)
+                var rows=Array(repeating:0,count:p.h)
+                for a in projection.indices where projection[a]<w/23 {
+                    for b in all where p.p[b*p.w+a]<214 {rows[b]+=1}
+                }
+                let bands=TextRecognition.runs(rows,threshold:max(2,w/510),gap:2)
+                for band in (y==0 ? bands:Array(bands.reversed())).prefix(4) {
+                    let size=band.count
+                    guard size>=max(7,w/115),size<=w/25 else {continue}
+                    let cols=p.cols(0..<p.w,band,cut:218)
+                    let parts=TextRecognition.runs(cols,threshold:1,gap:1).filter{$0.count>=size/6}
+                    let outer=x==0 ? parts:Array(parts.reversed())
+                    guard let first=outer.first,first.lowerBound>2,first.upperBound<p.w-2 else {continue}
+                    // Take only the whole outside group, never each possible
+                    // prefix of the digits. Ignore a neighbouring rule.
+                    var span=first
+                    for piece in outer.dropFirst().prefix(4) {
+                        let rect=min(piece.lowerBound,first.lowerBound)..<max(first.upperBound,piece.upperBound)
+                        guard piece.count<=size,rect.count<=size*4,
+                              rect.count-span.count-piece.count<=size/5 else {break}
+                        span=rect
+                    }
+                    guard span.count>=size/2,span.count<=size*4 else {continue}
+                    // Trim the number itself. A tall divider in the same
+                    // row must not determine the character height.
+                    let ink=p.rows(span,band,cut:212)
+                    guard let top=ink.firstIndex(where:{$0>1}),let bottom=ink.lastIndex(where:{$0>1}),
+                          bottom-top>=max(5,size/3) else {continue}
+                    let body=top..<(bottom+1)
+                    if let (digits,_)=decimal(p,span,body,minimum:0.71),let n=Int(digits),n>0,n<10000 {
+                        result.insert(n)
+                    }
+                    if samples.count<8 {
+                        let pad=max(1,size/10)
+                        if let im=crop.cropping(to:CGRect(x:span.lowerBound-pad,y:top-pad,width:span.count+2*pad,height:body.count+2*pad)) {samples.append(im)}
+                    }
+                    break
+                }
+            }
+        }
+        return result
+    }
     // Isolate the outer number from the running head, including small pale
     // scans. Do not supply an expected number to the recognition request.
     static func isolatedNumbers(_ image:CGImage)->Set<Int> {
         let w=image.width,h=image.height,band=h/8
         guard w>=300,band>=45 else {return []}
         var samples=[CGImage]()
+        var extra=[CGImage]()
+        let geometry=narrow(image,samples:&extra)
         for y in [0,h-band] {
             guard let strip=image.cropping(to:CGRect(x:0,y:y,width:w,height:band)),
                   let p=Plane(strip,limit:CGFloat(w)) else {continue}
@@ -172,7 +250,8 @@ enum FolioVision {
                 if samples.count>=8 {break}
             }
         }
-        guard !samples.isEmpty else {return []}
+        samples.append(contentsOf:extra)
+        guard !samples.isEmpty else {return geometry}
         let height=96*samples.count
         guard let ctx=CGContext(data:nil,width:384,height:height,bitsPerComponent:8,bytesPerRow:384,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0) else {return []}
         ctx.setFillColor(gray:1,alpha:1);ctx.fill(CGRect(x:0,y:0,width:384,height:height))
@@ -184,8 +263,8 @@ enum FolioVision {
         if let buf=ctx.data?.assumingMemoryBound(to:UInt8.self) {
             for j in 0..<(384*height) {buf[j]=UInt8(clamping:(Int(buf[j])-86)*2)}
         }
-        guard let chart=ctx.makeImage(),let observations=try? TextRecognition.request(chart,options:.init(language:"en-US",layout:"horizontal"),correction:false) else {return []}
-        return Set(observations.compactMap { item -> Int? in
+        guard let chart=ctx.makeImage(),let observations=try? TextRecognition.request(chart,options:.init(language:"en-US",layout:"horizontal"),correction:false) else {return geometry}
+        return geometry.union(observations.compactMap { item -> Int? in
             let value=item.text.trimmingCharacters(in:CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"|｜:：·•")))
             guard item.confidence>=0.85,value.count<=4,value.utf8.allSatisfy({(48...57).contains($0)}),
                   let n=Int(value),n>0,n<10000 else {return nil}

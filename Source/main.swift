@@ -193,7 +193,7 @@ if args.count==7 && args[1]=="--verify-bookmark-store" {
             panel.adoptDirectory()
             guard editor.textView.string.hasSuffix(panel.text.string) else {throw ReaderFailure("未添加到草稿。")}
             let rows=try ContentsTextCodec.chapters(panel.text.string,book:book)
-            try emit(["count":rows.count,"ss":panel.ssid.stringValue,"originalCount":book.chapters.count,"matchedBeforeShift":check.orderedMatches,"offset":delta,"pages":rows.map(\.page),"levels":rows.map(\.level)])
+            try emit(["count":rows.count,"ss":panel.ssid.stringValue,"originalCount":book.chapters.count,"matchedBeforeShift":check.orderedMatches,"titles":rows.map(\.title),"offset":delta,"pages":rows.map(\.page),"levels":rows.map(\.level)])
             exit(0)
         } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
     }
@@ -242,7 +242,7 @@ if args.count==4 && args[1]=="--review-number-directory" {
         let raw=try String(contentsOfFile:args[3],encoding:.utf8)
         let result=try BookmarkReconciliation(raw,book:book,base:1)
         let check=try BookmarkReview(result.text,book:book)
-        try emit(["levels":result.levels,"auxiliary":result.auxiliary,"offsets":result.offsets,"sections":result.sections,"matched":check.orderedMatches,"text":result.text])
+        try emit(["levels":result.levels,"auxiliary":result.auxiliary,"offsets":result.offsets,"sections":result.sections,"matched":check.orderedMatches,"text":result.text,"review":check.summary])
         exit(0)
     } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
 }

@@ -58,6 +58,17 @@ with tempfile.TemporaryDirectory() as td:
         f=root/(k+'.pdf');make(f,nums)
         run('--convert-pdf',f,root/(k+'-out.pdf'),'--confirmed-missing=3',reject=True)
         check(not (root/(k+'-out.pdf')).exists(),k+' rejected')
+    for label,nums,wanted in [
+        ('faint neighbour',[51,52,None,None,55,57,58,59],[56]),
+        ('inner insert',[51,52,53,None,54,55,56],[]),
+        ('no right endpoint',[51,52,53,None,56,57,58],[]),
+        ('conflicting evidence',[51,52,51,None,55,57,58,59],[]),
+        ('long blank',[51,52,None,None,None,56,58,59],[])
+    ]:
+        f=root/(label+'.pdf')
+        make(f,nums)
+        audit=run('--audit-conversion',f)
+        check([g['first'] for g in audit['gaps']]==wanted and (not wanted or not audit['blocked']),label)
     f=root/'mixed.uvz'
     b=io.BytesIO();Image.new('RGB',(480,720),'#faeabc').save(b,format='JPEG')
     with zipfile.ZipFile(f,'w') as z:

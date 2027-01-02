@@ -49,7 +49,7 @@ struct BookmarkReview {
         let lines=source.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n")
         let map=PageAddressing(book,base:base)
         var targets=[Target](),prior = -1,count=0,reverse=0,last=0
-        var matches=0,difference:Int?
+        var matches=0,scriptMatches=0,difference:Int?
         for (i,line) in lines.enumerated() where !line.trimmingCharacters(in:.whitespaces).isEmpty {
             count+=1
             let level=line.prefix(while:{$0=="\t"}).count
@@ -77,9 +77,14 @@ struct BookmarkReview {
             // parents and children, or different punctuation into one row.
             if count<=book.chapters.count {
                 let row=book.chapters[count-1]
-                if row.pageIndex+1==physical,row.level==level,
-                   row.title.trimmingCharacters(in:.whitespacesAndNewlines)==title {
+                let original=row.title.trimmingCharacters(in:.whitespacesAndNewlines)
+                let sameTarget=row.pageIndex+1==physical && row.level==level
+                let transform=StringTransform("Traditional-Simplified")
+                if sameTarget,original==title {
                     matches+=1
+                } else if sameTarget,let simplified=original.applyingTransform(transform,reverse:false),
+                          simplified==title.applyingTransform(transform,reverse:false) {
+                    scriptMatches+=1
                 } else if difference==nil {difference=i+1}
             } else if difference==nil {difference=i+1}
             if address.group==5,address.number>0 {
@@ -111,16 +116,17 @@ struct BookmarkReview {
             message="序言与正文同号，请核对序言是否应跳到物理第 \(page) 页。"+message
         } else if let shift {
             message+=" · \(pairs.count) 项同名，"+(shift==0 ? "跳页一致":"建议偏移 \(Self.signed(shift)) 页")
-        } else if pairs.isEmpty {
+        } else if !targets.isEmpty && pairs.isEmpty {
             message+=reference.isEmpty ? " · 无原目录可比，请核对原页":" · 未匹配到唯一同名项，请确认册次"
-        } else {message+=" · \(pairs.count) 项同名，证据不足或偏移不一致"}
+        } else if !pairs.isEmpty {message+=" · \(pairs.count) 项同名，证据不足或偏移不一致"}
         self.orderedMatches=matches
         if !book.chapters.isEmpty {
+            if scriptMatches>0 {message+=" · \(scriptMatches) 项繁简转换后同名、同层、同页"}
             if count != book.chapters.count {
                 message+=" · 原目录 \(book.chapters.count) 项，条数不同，请核对册次及缺项"
             } else if let difference {
                 message+=" · 逐项一致 \(matches)/\(count)，请从第 \(difference) 行核对题名、层级和跳页"
-            } else {
+            } else if scriptMatches==0 {
                 message+=" · 题名、层级、跳页逐项一致"
             }
         }
